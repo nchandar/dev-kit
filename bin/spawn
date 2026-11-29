@@ -430,8 +430,11 @@ stop_session() { # only the opencode session this spawn created; never changes s
 # the worker env and must not outlive the run's view
 record_view() { echo "$vtab" > "$T/run/$id.tab"; echo "$VIEW_BE" > "$T/run/$id.be"; }
 drop_launch() { [ -z "${VIEW_RUN_DIR:-}" ] || rm -f "$VIEW_RUN_DIR/$id.launch" "$VIEW_RUN_DIR/$id.launch".tmp.*; }
+# a view signal: one ledger row per decision point, a stable event name and fields, never brief text
+# or env values. A logging failure must never fail the spawn.
+view_signal() { "$here/ledger" -t "$task" view "$id $1" "$2" "${3:-}" 2>/dev/null || true; }
 # any exit, signals included, must not leave an orphan worker, an open tab or a held slot
-wpid=""; guard=""; vtab=""; vpane=""; vdone=0; idone=0; istarted=0
+wpid=""; guard=""; vtab=""; vpane=""; vdone=0; idone=0; istarted=0; vhow=failed; vstate_prev=; vsig_n=0
 cleanup() { local rc=$? c
   trap - EXIT
   reap_delete # a signal that landed in stop_session left its delete running
@@ -440,6 +443,7 @@ cleanup() { local rc=$? c
     kill -TERM -- "-$wpid" 2>/dev/null; kill -TERM "$wpid" 2>/dev/null; sleep 1
     kill -KILL -- "-$wpid" 2>/dev/null; kill -KILL "$wpid" 2>/dev/null
     "$here/ledger" -t "$task" spawn "$id killed" "interrupted (exit $rc)" "$hf" killed 2>/dev/null || true
+    view_signal view-fail "reason=interrupted (exit $rc)"; vhow=killed
     echo "killed $rc $(date +%s)" > "$st"
   fi
   if [ "$imode" = 1 ] && [ "$istarted" = 1 ] && [ "$idone" != 1 ]; then # before the tab exists an early exit keeps its real status
@@ -451,7 +455,8 @@ cleanup() { local rc=$? c
   fi
   declare -F iso_check >/dev/null && iso_check # killed and interrupted runs are compared here too; it exists only once the worktree run begins
   if [ "$view" = 1 ] && [ "$vdone" != 1 ] && [ -n "$vtab" ]; then # the tab is closed or recorded on every path
-    if [ -n "${DEVKIT_VIEW_KEEP:-}" ]; then record_view; else view_close "$vtab"; fi
+    if [ -n "${DEVKIT_VIEW_KEEP:-}" ]; then record_view; view_signal view-close "window=$vtab how=kept"
+    else view_close "$vtab"; view_signal view-close "window=$vtab how=$vhow"; fi
   fi
   drop_launch # the launcher holds worker env: no exit path keeps it (a hard kill runs no trap)
   [ -z "$slot" ] || rm -rf "$slot"
@@ -531,15 +536,30 @@ vtab=""; vpane=""
 if [ $imode = 1 ]; then # the worker is the TUI in this tab; nothing tails a log
   : > "$log"; istarted=1
   if ! view_open "$id" "$cli" "$shape" "$wd" tui "$log" "$sid" "" "${ienv[@]}"; then
-    echo "spawn: interactive tab create failed; $id not started (no silent headless fallback; DEVKIT_MODE=headless forces it)" >&2; icreate=failed; fi
+    echo "spawn: interactive tab create failed; $id not started (no silent headless fallback; DEVKIT_MODE=headless forces it)" >&2; icreate=failed
+  else view_signal view-open "view=$VIEW_BE window=$vtab block=$vpane label=$id · $cli · $shape"; fi
 elif [ $view = 1 ]; then
   : > "$log"
-  view_open "$id" "$cli" "$shape" "$wd" tail "$log" "$sid" "$(brieftext | head -1)" || view=0
+  if view_open "$id" "$cli" "$shape" "$wd" tail "$log" "$sid" "$(brieftext | head -1)"; then
+    view_signal view-open "view=$VIEW_BE window=$vtab block=$vpane label=$id · $cli · $shape"
+  else view_signal view-fail "reason=tab create failed: $VIEW_ERR"; view=0; fi
 fi
+# one prompt, and a readiness refusal keeps its own signal (state and real wait, no brief text)
+prompt_view() { local t0 err rc st
+  t0=$(date +%s)
+  err=$(view_prompt "$@" 2>&1); rc=$?
+  if [ $rc -ne 0 ]; then
+    case $err in *"agent not ready (state="*)
+      st=${err#*agent not ready (state=}; st=${st%%)*}
+      view_signal view-notready "state=$st waited=$(( $(date +%s) - t0 ))s";;
+    esac
+  fi
+  printf '%s' "$err"
+  return $rc; }
 if [ $imode = 1 ]; then
   # start the TUI, hand it one line pointing at the full prompt file; the handoff file is the only DONE signal
   make_prompt "$(brieftext)" > "$T/briefs/$id.prompt"
-  istate=; ireason=; rc=0
+  istate=; ireason=; rc=0; ifailed=
   # a failing call's own text goes in front of the generic hint, so the handoff says why; silence keeps the old message
   if [ "${icreate:-}" = failed ]; then istate=failed
     ireason="tab create failed: $VIEW_ERR"
@@ -547,17 +567,33 @@ if [ $imode = 1 ]; then
     herr_out=$(herror "$hout")
     ireason="agent start failed: $cli not ready (trust dialog, login or update prompt?)"
     [ -z "$herr_out" ] || ireason="agent start failed: $herr_out; $cli not ready (trust dialog, login or update prompt?)"
-  elif ! hout=$(view_prompt "$id" "Read $T/briefs/$id.prompt and follow it. $todorule" 2>&1); then istate=failed
+  elif ! hout=$(prompt_view "$id" "Read $T/briefs/$id.prompt and follow it. $todorule"); then istate=failed
     herr_out=$(herror "$hout")
     ireason="agent prompt rejected (agent blocked or gone)"
     [ -z "$herr_out" ] || ireason="agent prompt rejected: $herr_out; agent blocked or gone"
   fi
+  [ -z "$istate" ] || { view_signal view-fail "reason=$ireason"; ifailed=1; }
   # an errored state read is "still working" unless the pane is gone: a flaky call must not end the run on a partial handoff
   idle_agent() { local o; if o=$(view_state "$id" "$vpane"); then [ "$o" != working ]; else ! view_alive "$vpane"; fi; }
+  # one state read per poll: rex answers state and alive as two calls, so a second state read would make
+  # three (AC9). The cache is rex-only on purpose: herdr's call sequence must stay byte-identical.
+  # A readable state is also the one view-state signal point: only a change logs, 40 rows per worker.
+  pstate=; pok=0; pcycle=-1; cycle=0
+  probe_state() { local n
+    if [ "${VIEW_BE}" = rex ] && [ "$pcycle" = "$cycle" ]; then return "$pok"; fi
+    pcycle=$cycle
+    if pstate=$(view_state "$id" "$vpane"); then pok=0; else pok=1; pstate=; fi
+    n=$(view_norm_state "$VIEW_BE" "$pstate")
+    if [ "$n" != "${vstate_prev:-unknown}" ]; then
+      [ "$vsig_n" -ge 40 ] || { vsig_n=$((vsig_n+1)); view_signal view-state "from=${vstate_prev:-unknown} to=$n via=$VIEW_BE"; } # pitfall-ok: decimal-arith internal counter
+      vstate_prev=$n
+    fi
+    return "$pok"; }
   # the idle guard counts only idle or done: blocked (a dialog waits for a person) and unknown are never nudged, and an errored read is not idle
-  quit_agent() { local o; o=$(view_state "$id" "$vpane") || return 1; case $o in idle|done) return 0;; esac; return 1; }
+  quit_agent() { probe_state || return 1; case $pstate in idle|done) return 0;; esac; return 1; }
   t0=$(date +%s); gone=0; agone=0
   while [ -z "$istate" ]; do
+    cycle=$((cycle+1)) # pitfall-ok: decimal-arith internal counter
     # done = a handoff that ends with its ## Checklist; an early partial handoff keeps the run open
     # (DEVKIT_IDLE_WAIT=0 also takes any handoff once the agent stops working, the old rule)
     if [ -s "$hf" ] && { grep -q '^## Checklist' "$hf" || { [ "$DEVKIT_IDLE_WAIT" -le 0 ] && idle_agent; }; }; then sleep "$DEVKIT_GRACE"; istate=done; break; fi # grace: the worker may still be writing
@@ -572,7 +608,7 @@ if [ $imode = 1 ]; then
         if [ $(( now - idle_since )) -ge "$DEVKIT_IDLE_WAIT" ]; then # pitfall-ok: decimal-arith epoch seconds are decimal
           if [ "$idlenudged" = 0 ]; then
             idlenudged=1; idle_since=$now
-            view_prompt "$id" "You stopped without a final handoff. Finish the work, then write your handoff, ending with its ## Checklist section, to $hf." >/dev/null 2>&1
+            prompt_view "$id" "You stopped without a final handoff. Finish the work, then write your handoff, ending with its ## Checklist section, to $hf." >/dev/null 2>&1
             "$here/ledger" -t "$task" spawn "$id nudge" "idle ${DEVKIT_IDLE_WAIT}s with no final handoff; asked the worker to finish" "$hf" nudged 2>/dev/null || true
           else istate=failed; ireason="idle without final handoff (idle ${DEVKIT_IDLE_WAIT}s after a nudge)"; break; fi
         fi
@@ -581,7 +617,7 @@ if [ $imode = 1 ]; then
     if [ "$nudged" = 0 ] && [ "$DEVKIT_NUDGE_WAIT" -gt 0 ] && [ $(( $(date +%s) - t0 )) -ge "$DEVKIT_NUDGE_WAIT" ]; then # pitfall-ok: decimal-arith epoch seconds are decimal
       nudged=1 # once only: a second nudge would read as noise to a busy agent
       if ! view_read "$vpane" 60 "$log" | grep -qE "$todoseen"; then
-        view_prompt "$id" "No task list is visible. Open your host todo list now (TaskCreate, TodoWrite, update_plan or todowrite) with the checklist from $T/briefs/$id.prompt, then continue." >/dev/null 2>&1
+        prompt_view "$id" "No task list is visible. Open your host todo list now (TaskCreate, TodoWrite, update_plan or todowrite) with the checklist from $T/briefs/$id.prompt, then continue." >/dev/null 2>&1
         "$here/ledger" -t "$task" spawn "$id nudge" "no task list on screen after ${DEVKIT_NUDGE_WAIT}s; re-sent the checklist instruction" "$T/briefs/$id.prompt" nudged 2>/dev/null || true
       fi
     fi
@@ -589,11 +625,12 @@ if [ $imode = 1 ]; then
     else gone=$((gone+1)); if [ "$gone" -ge 3 ]; then istate=failed; ireason="pane gone (the tab or CLI exited without a handoff)"; [ ! -s "$hf" ] || istate=done; break; fi; fi # pitfall-ok: decimal-arith internal counter
     # an agent that is unknown while its pane stays open will never write a handoff: fail early, not at the timeout
     if [ ! -s "$hf" ]; then
-      if view_state "$id" "$vpane" >/dev/null 2>&1; then agone=0
+      if probe_state; then agone=0
       else agone=$((agone+1)); if [ "$agone" -ge 3 ]; then istate=failed; ireason="agent gone (unknown to the view backend, pane still open, no handoff)"; break; fi; fi # pitfall-ok: decimal-arith internal counter
     fi
     sleep "$DEVKIT_POLL"
   done
+  [ "$istate" != done ] && [ -z "${ifailed:-}" ] && view_signal view-fail "reason=$ireason"
   [ "$istate" = done ] || [ -s "$hf" ] || { view_read "$vpane" 20 "$log" | strip_ctl; echo "$ireason"; } > "$log" # reason last: the handoff keeps only the log tail
   [ "$istate" = done ] || [ ! -s "$hf" ] || [ -z "$ireason" ] || echo "$ireason" >> "$log" # a kept draft still gets the reason on record
   [ "$istate" = done ] || rc=1
@@ -648,12 +685,14 @@ if [ $imode = 1 ]; then
   idone=1
   if [ $state = done ]; then
     [ "${DEVKIT_VIEW_NOTIFY:-}" != all ] || view_notify "$id done" "$cli $shape: $hf" done
-    if [ -n "${DEVKIT_VIEW_KEEP:-}" ]; then record_view; else sleep "$DEVKIT_VIEW_CLOSE_DELAY"; view_close "$vtab"; fi
+    if [ -n "${DEVKIT_VIEW_KEEP:-}" ]; then record_view; view_signal view-close "window=$vtab how=kept"
+    else sleep "$DEVKIT_VIEW_CLOSE_DELAY"; view_close "$vtab"; view_signal view-close "window=$vtab how=done"; fi
     stop_session # a done worker must not keep acting in its opencode session
   else # the stub already holds the pane read; notify, then close so no stale tab is left (KEEP records it for --close-views)
     view_notify "$id $state" "$cli $shape: $hf" request
     stop_session
-    if [ -n "${DEVKIT_VIEW_KEEP:-}" ]; then [ -z "$vtab" ] || record_view; elif [ -n "$vtab" ]; then view_close "$vtab"; fi
+    if [ -n "${DEVKIT_VIEW_KEEP:-}" ]; then [ -z "$vtab" ] || { record_view; view_signal view-close "window=$vtab how=kept"; }
+    elif [ -n "$vtab" ]; then view_close "$vtab"; view_signal view-close "window=$vtab how=$state"; fi
   fi
   vdone=1
 elif [ $view = 1 ]; then
@@ -665,8 +704,8 @@ elif [ $view = 1 ]; then
     view_notify "$id $state" "$cli $shape: $hf" request
   fi
   # a headless worker's tab is not interactive; the error goes to the caller and the handoff, so close it on failure too
-  if [ -n "${DEVKIT_VIEW_KEEP:-}" ]; then record_view
-  else sleep "$DEVKIT_VIEW_CLOSE_DELAY"; view_close "$vtab"; fi
+  if [ -n "${DEVKIT_VIEW_KEEP:-}" ]; then record_view; view_signal view-close "window=$vtab how=kept"
+  else sleep "$DEVKIT_VIEW_CLOSE_DELAY"; view_close "$vtab"; view_signal view-close "window=$vtab how=$state"; fi
   vdone=1
 fi
 [ $state = done ]

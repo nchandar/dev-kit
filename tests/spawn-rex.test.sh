@@ -53,6 +53,11 @@ case "${1:-}" in
   block) case "${2:-}" in
     call) case " $* " in *" program_status "*) ;; *) exit 3;; esac
       [ -z "${STUB_STATUS_FAIL:-}" ] || exit 4
+      if [ -n "${STUB_TOGGLE:-}" ]; then # a state that flips on every call, for the signal cap
+        if [ "$(cat "$STUB_TOGGLE" 2>/dev/null)" = working ]; then st=idle; else st=working; fi
+        printf '%s\n' "$st" > "$STUB_TOGGLE"
+        printf '{"records":[{"id":"","state":"%s","app":"claude"}]}\n' "$st"; exit 0
+      fi
       if [ -n "${STUB_STATUS_JSON:-}" ]; then [ ! -s "$STUB_STATUS_JSON" ] || cat "$STUB_STATUS_JSON"; exit 0; fi
       st=${STUB_AGENT_STATUS:-idle}
       [ -z "${STUB_STATUS_FILE:-}" ] || [ ! -s "$STUB_STATUS_FILE" ] || st=$(cat "$STUB_STATUS_FILE")
@@ -114,6 +119,10 @@ irun() { : > "$REX_LOG"; : > "$HERDR_LOG"; : > "$OSA_LOG"; rm -f "$REX_LOG.dead"
 waitlog() { local n=0; while [ $n -lt 200 ] && ! grep -q "$1" "${2:-$REX_LOG}" 2>/dev/null; do sleep 0.05; n=$((n+1)); done; } # sleep-ok: bounded poll (200 tries) for a rex log line
 waitlive() { local n=0; while [ $n -lt 600 ] && ! grep -q "$1" "${2:-$REX_LOG}" 2>/dev/null && kill -0 "$3" 2>/dev/null; do sleep 0.05; n=$((n+1)); done; grep -q "$1" "${2:-$REX_LOG}" 2>/dev/null; } # sleep-ok: bounded poll (600 tries) for a line while its spawn lives
 waitfile() { local n=0; while [ $n -lt 200 ] && [ ! -s "$1" ]; do sleep 0.05; n=$((n+1)); done; } # sleep-ok: bounded poll (200 tries) for a non-empty file
+# the run's own ledger: event name plus fields, never a call count
+vhas() { awk -F'\t' -v ev="$1 $2" -v pat="$3" '$2=="view" && $3==ev && index($4,pat){f=1} END{exit !f}' "$TD/ledger.tsv"; }
+vcount() { awk -F'\t' -v ev="$1 $2" '$2=="view" && $3==ev{n++} END{print n+0}' "$TD/ledger.tsv"; }
+vwaited() { awk -F'\t' -v ev="$1 view-notready" '$2=="view" && $3==ev{print $4}' "$TD/ledger.tsv" | sed -n 's/.*waited=\([0-9][0-9]*\)s.*/\1/p' | head -1; }
 
 # --- happy path: one window, launcher env, prompt, handoff, close
 sec_happy() {
@@ -238,6 +247,39 @@ DEVKIT_VIEW=off DEVKIT_MODE=interactive irun "$spawn" s5 claude "$t/brief.md" 2>
 ok "select: DEVKIT_MODE=interactive with no backend exits 2" '[ $rc -eq 2 ]'
 }
 
+# --- signals: one ledger row per view decision point, read from the run's own ledger
+sec_signals() {
+STUB_AGENT_STATUS=idle STUB_DROP=1 irun "$spawn" v1 claude "$t/brief.md"; rc=$?
+ok "signals: a done run opens with backend, window, block and label" 'vhas v1 view-open "view=rex window=win1 block=blk1 label=v1 · claude · ship"'
+ok "signals: the first observed state is a change from unknown" 'vhas v1 view-state "from=unknown to=idle via=rex"'
+ok "signals: a done run closes with how=done" 'vhas v1 view-close "window=win1 how=done"'
+ok "signals: no row carries brief text" '! grep -q "do the thing" $TD/ledger.tsv'
+echo working > "$base/v2.status"
+( sleep 1; echo idle > "$base/v2.status.new"; mv "$base/v2.status.new" "$base/v2.status" ) >/dev/null 2>&1 & # sleep-ok: the case's own scripted state flip
+STUB_STATUS_FILE="$base/v2.status" STUB_DROP=2 DEVKIT_TIMEOUT=20 irun "$spawn" v2 claude "$t/brief.md"; rc=$?
+ok "signals: a state change logs from=working to=idle via=rex" 'vhas v2 view-state "from=unknown to=working via=rex" && vhas v2 view-state "from=working to=idle via=rex"'
+ok "signals: the state-change run still ends done on the handoff" '[ $rc -eq 0 ] && grep -q "^done" $TD/run/v2.status'
+STUB_STATUS_FAIL=1 DEVKIT_VIEW_READY=1 irun "$spawn" v3 claude "$t/brief.md" 2>/dev/null; rc=$?
+ok "signals: the not-ready gate records the state it saw" 'vhas v3 view-notready "state=unknown"'
+ok "signals: the not-ready gate records the real wait, at least 1s" '[ "$(vwaited v3)" -ge 1 ]'
+ok "signals: a prompt failure records its reason" 'vhas v3 view-fail "reason=agent prompt rejected"'
+ok "signals: the failed run closes with how=failed" 'vhas v3 view-close "window=win1 how=failed"'
+STUB_OPEN_FAIL=1 STUB_OPEN_OUT="boom: no server" irun "$spawn" v4 claude "$t/brief.md" 2>/dev/null; rc=$?
+ok "signals: an open failure records the reason and no window" 'vhas v4 view-fail "reason=tab create failed: boom: no server" && ! vhas v4 view-close "window="'
+echo idle > "$base/v5.toggle"
+STUB_TOGGLE="$base/v5.toggle" DEVKIT_POLL=0 DEVKIT_IDLE_WAIT=0 DEVKIT_NUDGE_WAIT=0 DEVKIT_TIMEOUT=4 irun "$spawn" v5 claude "$t/brief.md" 2>/dev/null; rc=$?
+ok "signals: view-state stops at 40 rows per worker" '[ $rc -ne 0 ] && [ "$(vcount v5 view-state)" -eq 40 ]'
+}
+
+# --- poll cost (AC9): a poll cycle spends one state call and one alive call, never a third
+sec_poll() {
+STUB_AGENT_STATUS=idle DEVKIT_POLL=1 DEVKIT_IDLE_WAIT=5 DEVKIT_NUDGE_WAIT=0 DEVKIT_TIMEOUT=4 irun "$spawn" pc1 claude "$t/brief.md" 2>/dev/null; rc=$?
+sn=$(grep -n "^send-key" "$REX_LOG" | tail -1 | cut -d: -f1)
+st_n=$(awk -v n="${sn:-0}" 'NR>n && /^block call .* program_status/' "$REX_LOG" | wc -l | tr -d ' ')
+al_n=$(awk -v n="${sn:-0}" 'NR>n && /^block inspect/' "$REX_LOG" | wc -l | tr -d ' ')
+ok "poll cost: state=$st_n alive=$al_n, at most 2 per cycle" '[ $rc -ne 0 ] && [ "$al_n" -ge 2 ] && [ "$st_n" -le "$al_n" ] && [ $(( al_n - st_n )) -le 1 ]'
+}
+
 # --- one section: own scratch repo, DEVKIT_DIR, task and logs; a section that dies without a count fails the suite
 section() { # name fn: counters named past the section bodies so a body cannot clobber them
   ( sec_pass=0; sec_fail=0
@@ -256,13 +298,13 @@ section() { # name fn: counters named past the section bodies so a body cannot c
 group() { for s in "$@"; do section "$s" "sec_$s"; done; }
 
 group happy failures ready &
-group idle gone drop &
-group timeout keep hostile &
+group idle gone drop poll &
+group timeout keep hostile signals &
 group select &
 wait
 
 # fixed merge order: the log order and the count do not depend on which group finished first
-for s in happy failures ready idle gone drop timeout keep hostile select; do
+for s in happy failures ready idle gone drop timeout keep hostile select signals poll; do
   cat "$t/$s.log"
   if read -r sec_pass sec_fail < "$t/$s.cnt" 2>/dev/null; then pass=$((pass+sec_pass)); fail=$((fail+sec_fail)); else fail=$((fail+1)); echo "FAIL section $s crashed"; fi
 done
