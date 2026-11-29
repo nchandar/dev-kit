@@ -289,13 +289,19 @@ ok "poll cost: state=$st_n alive=$al_n, at most 2 per cycle" '[ $rc -ne 0 ] && [
 
 # --- doctor: an optional rex line, its version, and a WARN for a missing subcommand
 sec_doctor() {
-out=$( export PATH="$hs:$PATH"; "$spawn" --doctor 2>&1 ); rc=$?
+# the doctor asks the real CLIs for --help and --version, and a clean HOME makes the real ones start services
+# or hang: it runs on stub CLIs, the system tools and the rex stub only (same isolation as spawn.test.sh)
+ds="$base/ds"; mkdir -p "$ds"
+for c in claude codex opencode; do
+  printf '#!/bin/sh\ncase "$1 $2" in "service status") echo http://127.0.0.1:1; exit 0;; esac\necho "stub 1"\necho "-p --permission-mode --allowedTools --add-dir --no-session-persistence --model --dangerously-skip-permissions"\necho "-C -s --skip-git-repo-check --ephemeral -o -m --dangerously-bypass-approvals-and-sandbox --auto --title"\n' > "$ds/$c"; chmod +x "$ds/$c"
+done
+mkdir -p "$base/h"
+out=$( export PATH="$ds:$hs:/usr/bin:/bin" HOME="$base/h"; "$spawn" --doctor 2>&1 ); rc=$?
 ok "doctor: rex is reported with its version and ok" 'echo "$out" | grep -qE "^rex +rex 9\.9\.9 +ok$"'
-p=""; for d in ${PATH//:/ }; do [ -x "$d/rex" ] || p="$p:$d"; done
-out=$( PATH="${p#:}" "$spawn" --doctor 2>&1 ); rc=$?
+out=$( export PATH="$ds:/usr/bin:/bin" HOME="$base/h"; "$spawn" --doctor 2>&1 ); rc=$?
 ok "doctor: a missing rex is not an error (optional tool)" '[ $rc -eq 0 ] && echo "$out" | grep -q "^rex.*not installed (optional)"'
 printf 'Commands:\n  new       Create a window\n  inspect   Inspect a session\nOther:\n  capture\n  send-key\n' > "$base/help.txt"
-out=$( export PATH="$hs:$PATH"; STUB_REX_HELP="$base/help.txt" "$spawn" --doctor 2>&1 ); rc=$?
+out=$( export PATH="$ds:$hs:/usr/bin:/bin" HOME="$base/h"; STUB_REX_HELP="$base/help.txt" "$spawn" --doctor 2>&1 ); rc=$?
 ok "doctor: an old rex warns by name without failing" 'echo "$out" | grep -qE "^rex +.*WARN lacks .block call." && [ $rc -eq 0 ]'
 }
 

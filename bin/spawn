@@ -44,7 +44,19 @@ doctor() { local bad=0 cli v h f need
       grep -Eq '"todo"[[:space:]]*:[[:space:]]*true' "$oc_cfg" 2>/dev/null || echo "          WARN opencode todo panel is off: set experimental.todo to true in $oc_cfg (or run install.sh), then 'opencode service restart'"
     fi
     if [ $cli = opencode ]; then opencode service status 2>&1 | grep -q '^http' || echo "          WARN opencode v2 needs its background service: run 'opencode service start' once in a normal terminal"; fi
-  done; return $bad; }
+  done
+  # rex is an optional view backend: absent is fine, an old one that lacks a command the Rex view calls only warns
+  if command -v rex >/dev/null 2>&1; then
+    v=$(rex --version 2>/dev/null | head -1 | tr -d '\r'); miss=""
+    rex --help 2>&1 | grep -qE '(^|[[:space:]])capture([[:space:]]|$)' || miss="$miss capture"
+    rex --help 2>&1 | grep -qE '(^|[[:space:]])send-key([[:space:]]|$)' || miss="$miss send-key"
+    rex window --help 2>&1 | grep -qE '(^|[[:space:]])new([[:space:]]|$)' || miss="$miss window-new"
+    rex session --help 2>&1 | grep -qE '(^|[[:space:]])inspect([[:space:]]|$)' || miss="$miss session-inspect"
+    rex block --help 2>&1 | grep -qE '(^|[[:space:]])call([[:space:]]|$)' || miss="$miss block-call"
+    if [ -n "$miss" ]; then printf '%-9s %-22s WARN lacks' rex "$v"; for f in $miss; do printf " '%s'" "$(printf '%s' "$f" | tr '-' ' ')"; done; echo
+    else printf '%-9s %-22s ok\n' rex "$v"; fi
+  else printf '%-9s not installed (optional)\n' rex; fi
+  return $bad; }
 [ "${1:-}" = --doctor ] && { doctor; exit $?; }
 if [ "${1:-}" = --close-views ]; then # close views kept open by DEVKIT_VIEW_KEEP=1 (herdr tab or Rex window)
   task=${DEVKIT_TASK:-}
