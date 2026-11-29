@@ -10,8 +10,8 @@ ok() { if eval "$2"; then pass=$((pass+1)); echo "ok   $1"; else fail=$((fail+1)
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
 run="$t/run"; mkdir -p "$run"
 export REX_SESSION=ses_t VIEW_RUN_DIR="$run"
-export VLOG="$t/rex.log" SLOG="$t/sleep.log" OLOG="$t/osascript.log"
-: > "$VLOG"; : > "$SLOG"; : > "$OLOG"
+export VLOG="$t/rex.log" OLOG="$t/osascript.log"
+: > "$VLOG"; : > "$OLOG"
 hs="$t/stub"; mkdir -p "$hs"
 cat > "$hs/rex" <<'S'
 #!/usr/bin/env bash
@@ -37,7 +37,7 @@ S
 chmod +x "$hs/rex"
 cat > "$hs/sleep" <<'S'
 #!/bin/sh
-printf 'sleep %s\n' "$*" >> "$SLOG"
+printf 'sleep %s\n' "$*" >> "$VLOG"
 S
 chmod +x "$hs/sleep"
 cat > "$hs/osascript" <<'S'
@@ -54,6 +54,7 @@ chmod +x "$hs/fakecli"
 # helpers: each case runs in its own subshell, so VIEW_BE and the backend globals never leak
 runx() { ( export PATH="$hs:$PATH"; . "$here/bin/view-rex" || exit 99; . "$here/bin/view" || exit 99; VIEW_BE=rex; "$@" ); }
 ox() { ( export PATH="$hs:$PATH"; . "$here/bin/view-rex" || exit 99; . "$here/bin/view" || exit 99; VIEW_BE=rex; view_open "$@"; printf 'rc=%s tab=%s pane=%s err=%s' "$?" "$vtab" "$vpane" "$VIEW_ERR" ); }
+px() { ( export PATH="$hs:$PATH"; . "$here/bin/view-rex" || exit 99; . "$here/bin/view" || exit 99; VIEW_BE=rex; view_open px claude ship /w tui /log "" ""; view_prompt px "$1" ); }
 xopen() { ( export PATH="$hs:$PATH"; . "$here/bin/view-rex" || exit 99; . "$here/bin/view" || exit 99; VIEW_BE=rex; export DEVKIT_DRYRUN=1; view_open "$@"; printf 'rc=%s tab=%s pane=%s err=%s' "$?" "$vtab" "$vpane" "$VIEW_ERR" ); }
 stfile() { printf '%s' "$1" > "$t/status.json"; export STUB_STATUS_FILE="$t/status.json"; }
 
@@ -133,5 +134,41 @@ ok "rex notify: osascript gets the title and body"       'grep -q "c1 done" "$OL
 nos="$t/no-osascript"; mkdir -p "$nos"; ln -s "$(command -v dirname)" "$nos/dirname"
 out=$( ( PATH="$nos"; . "$here/bin/view-rex" || exit 99; . "$here/bin/view" || exit 99; VIEW_BE=rex; view_notify t b request ); echo "rc=$?" )
 ok "rex notify: no osascript is a quiet no-op"           '[ "$out" = "rc=0" ]'
+
+# --- start: the launcher is the only env path, written atomically and safe against quoting
+: > "$VLOG"
+( export PATH="$hs:$PATH"; . "$here/bin/view-rex" || exit 99; . "$here/bin/view" || exit 99; VIEW_BE=rex
+  view_open l1 fakecli ship /w tui /log "" "" --env "A=has space" "B=a'b" --env "C=\$(touch $t/pwned)" "D=*?[x]"
+  view_start l1 fakecli blk1 --auto "two words" 'q"uote'
+  OUT="$t/out" ARGS="$t/args" sh "$run/l1.launch" ) >/dev/null 2>&1
+mode=$(stat -f %Lp "$run/l1.launch" 2>/dev/null || stat -c %a "$run/l1.launch" 2>/dev/null)
+ok "rex start: writes one launcher, mode 0700, no temp file left" '[ "$mode" = 700 ] && [ -f "$run/l1.launch" ] && ! ls "$run"/l1.launch.tmp.* >/dev/null 2>&1'
+ok "rex start: the launcher is a sh script that execs the cli" 'head -n 1 "$run/l1.launch" | grep -qx "#!/bin/sh" && grep -q "^exec .fakecli. .--auto. .two words. .q.uote.$" "$run/l1.launch"'
+ok "rex start: hostile env values reach the cli byte for byte" '[ "$(cat "$t/out")" = "has space|a'\''b|\$(touch $t/pwned)|*?[x]" ]'
+ok "rex start: a \$(...) value is never run"             '[ ! -e "$t/pwned" ]'
+ok "rex start: args with spaces and quotes stay one word each" '[ "$(cat "$t/args")" = "$(printf "%s\n" --auto "two words" "q\"uote")" ]'
+: > "$VLOG"
+out=$( ( unset VIEW_RUN_DIR; . "$here/bin/view-rex" || exit 99; view_rex_start b1 claude blk1 --auto ); rc=$?; echo "rc=$rc" )
+ok "rex start: without VIEW_RUN_DIR it fails and writes nothing" '[ "$out" = "rc=1" ]'
+out=$( ( export PATH="$hs:$PATH"; . "$here/bin/view-rex" || exit 99; . "$here/bin/view" || exit 99; VIEW_BE=rex; export DEVKIT_DRYRUN=1; view_start d1 claude blk1 --auto ) )
+ok "rex start: a dry run prints the plan, writes no launcher" 'echo "$out" | grep -q "^launch .*d1.launch exec claude --auto$" && [ ! -e "$run/d1.launch" ]'
+out=$( ( export PATH="$hs:$PATH"; . "$here/bin/view-rex" || exit 99; . "$here/bin/view" || exit 99; VIEW_BE=rex; export DEVKIT_DRYRUN=1; view_prompt d1 "hello there" ) )
+ok "rex prompt: a dry run prints the plan, no call"      '[ "$out" = "send d1 hello there; send-key d1 enter" ]'
+out=$( ( export PATH="$hs:$PATH"; . "$here/bin/view-rex" || exit 99; . "$here/bin/view" || exit 99; VIEW_BE=rex; view_open b2 claude ship /w tui /log "" "" --env "NOEQUALS"; rc=$?; echo "rc=$rc err=$VIEW_ERR" ) )
+ok "rex open: a pair without = is rejected by name"      '[ "$out" = "rc=1 err=bad env pair without =: NOEQUALS" ]'
+
+# --- prompt: send, a real pause, then enter; the call's own rc is the failure
+: > "$VLOG"
+( export PATH="$hs:$PATH"; . "$here/bin/view-rex" || exit 99; . "$here/bin/view" || exit 99; VIEW_BE=rex
+  view_open p1 claude ship /w tui /log "" ""; view_prompt p1 "hello there" ) >/dev/null 2>&1
+ok "rex prompt: send, sleep 0.5, then send-key enter"     '[ "$(tail -n 3 "$VLOG")" = "$(printf "send -s ses_t -b blk1 hello there\nsleep 0.5\nsend-key -s ses_t -b blk1 enter")" ]'
+: > "$VLOG"
+STUB_SEND_FAIL=1 px "hello there" >/dev/null 2>&1; rc=$?
+ok "rex prompt: a failed send exits non-zero, no key sent" '[ $rc -ne 0 ] && [ "$(tail -n 1 "$VLOG")" = "send -s ses_t -b blk1 hello there" ]'
+: > "$VLOG"
+STUB_KEY_FAIL=1 px "hello there" >/dev/null 2>&1; rc=$?
+ok "rex prompt: a failed enter exits non-zero"            '[ $rc -ne 0 ]'
+out=$(runx view_prompt p9 "x"); rc=$?
+ok "rex prompt: no block from open means no send, rc 1"   '[ -z "$out" ] && [ $rc -ne 0 ]'
 
 echo "$pass passed, $fail failed"; [ $fail -eq 0 ]

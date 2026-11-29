@@ -12,8 +12,23 @@ view_rex_err() { printf '%s' "$1" | head -n 10 | tr '\n' ' ' | cut -c1-400 | sed
 view_rex_open() { # <id> <cli> <shape> <cwd> <tui|tail> <log> <sid> <title> [--env] <K=V>...
   local id=$1 cli=$2 shape=$3 cwd=$4 mode=$5 log=$6 sid=$7
   shift 7
-  vtab= vpane= VIEW_ERR= view_rex_block=
+  vtab= vpane= VIEW_ERR= view_rex_block= view_rex_envs=
+  local -a envs=()
   case ${1:-} in '') ;; *) shift;; esac # <title>: the brief's first line, not used by rex
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --env) shift; [ $# -eq 0 ] || { envs+=("$1"); shift; };;
+      *=*) envs+=("$1"); shift;;
+      *) shift;;
+    esac
+  done
+  local pair k
+  for pair in ${envs[@]+"${envs[@]}"}; do # env values are saved quoted here, once, and only written by start
+    case $pair in *=*) ;; *) VIEW_ERR="bad env pair without =: $pair"; return 1;; esac
+    k=${pair%%=*}
+    case $k in ''|[0-9]*|*[!A-Za-z0-9_]*) VIEW_ERR="bad env name: $k"; return 1;; esac
+    view_rex_envs="$view_rex_envs export $k=$(view_rex_q "${pair#*=}")"$'\n'
+  done
   local label="$id · $cli · $shape" launcher="${VIEW_RUN_DIR:-}/$id.launch"
   local -a cmd
   if [ "$mode" = tui ]; then # wait up to 60 s for start's launcher, then exec it
@@ -45,6 +60,31 @@ view_rex_open() { # <id> <cli> <shape> <cwd> <tui|tail> <log> <sid> <title> [--e
   [ -n "$vpane" ] || { VIEW_ERR=$(view_rex_err "$out"); VIEW_ERR="${VIEW_ERR:+$VIEW_ERR; }rex answered but gave no block"; return 1; }
   view_rex_block=$vpane
   return 0
+}
+
+view_rex_start() { # <id> <cli> <pane> [args...]: write the launcher the bootstrap is waiting for
+  local id=$1 cli=$2 a tmp
+  shift 3
+  if [ -n "${DEVKIT_DRYRUN:-}" ]; then printf 'launch %s/%s.launch exec %s' "${VIEW_RUN_DIR:-}" "$id" "$cli"; printf ' %s' "$@"; echo; return 0; fi
+  [ -n "${VIEW_RUN_DIR:-}" ] || return 1
+  tmp="$VIEW_RUN_DIR/$id.launch.tmp.$$"
+  {
+    printf '#!/bin/sh\n'
+    [ -z "${view_rex_envs:-}" ] || printf '%s' "$view_rex_envs"
+    printf 'exec %s' "$(view_rex_q "$cli")"
+    for a in "$@"; do printf ' %s' "$(view_rex_q "$a")"; done
+    printf '\n'
+  } > "$tmp" || return 1
+  chmod 700 "$tmp" || { rm -f "$tmp"; return 1; }
+  mv -f "$tmp" "$VIEW_RUN_DIR/$id.launch" || { rm -f "$tmp"; return 1; }
+}
+
+view_rex_prompt() { # <id> <text>: one send, a short pause, then enter so a TUI does not read it as a paste
+  if [ -n "${DEVKIT_DRYRUN:-}" ]; then printf 'send %s %s; send-key %s enter\n' "$1" "$2" "$1"; return 0; fi
+  [ -n "${REX_SESSION:-}" ] && [ -n "${view_rex_block:-}" ] || return 1
+  rex --timeout 3s send -s "$REX_SESSION" -b "$view_rex_block" "$2" 2>&1 >/dev/null || return 1
+  sleep 0.5
+  rex --timeout 3s send-key -s "$REX_SESSION" -b "$view_rex_block" enter 2>&1 >/dev/null
 }
 
 view_rex_state() { # <id> <block>: the raw word, or empty with rc 1 when the call or the app-level record is missing
