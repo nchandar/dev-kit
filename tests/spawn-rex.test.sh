@@ -1,0 +1,262 @@
+#!/usr/bin/env bash
+# Tests for bin/spawn with the Rex view backend: a stub rex and a stub CLI, no tokens, no real rex or window.
+# The scenarios mirror tests/spawn-interactive.test.sh (same states, same failure outcomes) on the Rex driver.
+# Sections are independent (own scratch repo, DEVKIT_DIR, task and logs) and run side by side; the logs
+# merge in a fixed order so the output and the passed/failed count stay deterministic.
+# Usage: tests/spawn-rex.test.sh
+set -u
+unset DEVKIT_DEPTH DEVKIT_MODEL DEVKIT_SAFE DEVKIT_DRYRUN DEVKIT_MAX_WORKERS DEVKIT_MAX_DEPTH DEVKIT_CHILD_WAIT DEVKIT_TIMEOUT DEVKIT_VIEW DEVKIT_VIEW_KEEP DEVKIT_VIEW_NOTIFY DEVKIT_MODE DEVKIT_POLL DEVKIT_GRACE DEVKIT_IDLE_WAIT DEVKIT_NUDGE_WAIT DEVKIT_VIEW_READY REX_SESSION VIEW_RUN_DIR
+unset CLAUDE_CODE_SESSION_ID # a developer's real session pointer must not leak into scratch repos
+for i in 0 1 2 3 4 5 6 7 8 9; do unset "GIT_CONFIG_KEY_$i" "GIT_CONFIG_VALUE_$i"; done
+export REX_SESSION=ses_s4 DEVKIT_VIEW=rex
+here=$(cd "$(dirname "$0")/.." && pwd); spawn="$here/bin/spawn"
+pass=0; fail=0
+t=$(mktemp -d); trap 'pkill -f "$t/stub/claude" 2>/dev/null; rm -rf "$t"' EXIT
+export DEVKIT_VIEW_CLOSE_DELAY=0 DEVKIT_POLL=1 DEVKIT_GRACE=0
+echo "do the thing" > "$t/brief.md"
+# one prebuilt scratch repo: each section copies it, so no section builds or mutates a repo the others use
+tmpl="$t/tmpl"
+( cd "$t" && mkdir tmpl && cd tmpl && git init -q && echo base > f.txt && git add -A \
+  && git -c user.name=t -c user.email=t@t commit -qm init && git remote add origin "$t/remote.git" ) \
+  || { echo "could not build the scratch repo template"; exit 1; }
+
+# stub rex: records every call; window new answers JSON and runs the command (the bootstrap waits for the
+# launcher, then execs the stub CLI); send drops the handoff and follows the same STUB_* knobs the herdr stub has
+hs="$t/stub"; mkdir -p "$hs"
+cat > "$hs/rex" <<'S'
+#!/usr/bin/env bash
+[ "${1:-}" = --timeout ] && shift 2
+echo "$*" >> "$REX_LOG"
+[ "${1:-}" != new ] || { echo "FORBIDDEN new $*" >> "$REX_LOG"; exit 9; }
+[ ! -e "$REX_LOG.dead" ] || exit 1 # STUB_DIE: rex is gone once the prompt was sent
+case "${1:-}" in
+  session) [ "${2:-}" = inspect ] || exit 3; [ -z "${STUB_REX_DOWN:-}" ] || exit 1;;
+  window) case "${2:-}" in
+    new) [ -z "${STUB_OPEN_FAIL:-}" ] || { echo "${STUB_OPEN_OUT:-boom: window new}" >&2; exit 1; }
+      shift 2; wid=${STUB_WID:-win1} bid=${STUB_BID:-blk1} cwd=; cmd=()
+      while [ $# -gt 0 ]; do case $1 in
+        -s|-c) [ "$1" = -c ] && cwd=$2; shift 2;;
+        --) shift; while [ $# -gt 0 ]; do cmd+=("$1"); shift; done;;
+        *) shift;;
+      esac; done
+      [ -z "${STUB_NO_BLOCK:-}" ] || bid=
+      if [ -z "$bid" ]; then echo "{\"window_id\":\"$wid\",\"block_ids\":[]}"
+      else echo "{\"window_id\":\"$wid\",\"block_ids\":[\"$bid\"]}"; fi
+      if [ ${#cmd[@]} -gt 0 ]; then # like a real window: run the bootstrap now, detached from this call
+        ( cd "$cwd" 2>/dev/null && exec "${cmd[@]}" ) >/dev/null 2>&1 &
+        echo $! > "$REX_LOG.win.$wid"
+      fi;;
+    close) wid=${!#}; p="$REX_LOG.win.$wid"
+      [ ! -s "$p" ] || { kill "$(cat "$p")" 2>/dev/null; rm -f "$p"; };;
+    *) exit 3;;
+  esac;;
+  block) case "${2:-}" in
+    call) case " $* " in *" program_status "*) ;; *) exit 3;; esac
+      [ -z "${STUB_STATUS_FAIL:-}" ] || exit 4
+      st=${STUB_AGENT_STATUS:-idle}
+      [ -z "${STUB_STATUS_FILE:-}" ] || [ ! -s "$STUB_STATUS_FILE" ] || st=$(cat "$STUB_STATUS_FILE")
+      printf '{"records":[{"id":"","state":"%s","app":"claude"}]}\n' "$st";;
+    inspect) [ -z "${STUB_GONE:-}" ] || exit 1;;
+    *) exit 3;;
+  esac;;
+  capture) printf '%s\n' "${STUB_PANE:-last screen line}";;
+  send) [ -z "${STUB_SEND_FAIL:-}" ] || exit 5
+    txt=${!#}
+    i=0; while [ $i -lt 200 ] && [ ! -e "$REX_LOG.cli.up" ]; do sleep 0.05; i=$((i+1)); done # sleep-ok: bounded wait for the launcher's CLI
+    [ -z "${STUB_AFTER_SEND_STATUS:-}" ] || [ -z "${STUB_STATUS_FILE:-}" ] || printf '%s\n' "$STUB_AFTER_SEND_STATUS" > "$STUB_STATUS_FILE"
+    pf=$(printf '%s' "$txt" | sed -n 's/^Read \(.*\) and follow it.*/\1/p')
+    [ -z "${STUB_EDIT:-}" ] || echo edited >> f.txt
+    # STUB_FIX: the idle nudge (a prompt naming the final handoff) makes the worker finish
+    if [ -n "${STUB_FIX:-}" ] && printf '%s' "$txt" | grep -q "without a final handoff"; then
+      fh=$(printf '%s' "$txt" | sed -n 's/.* to \(\/[^ ]*\)\.$/\1/p'); printf 'fixed\n## Checklist\n- [x] 1. done\n' > "$fh"
+    fi
+    if [ -n "${STUB_DROP:-}" ] && [ -f "$pf" ]; then
+      hf=$(sed -n 's/.*to this absolute path: \(.*\)$/\1/p' "$pf" | head -1)
+      hbody='stub handoff\n## Checklist\n- [x] 1. done\n'; [ -z "${STUB_DRAFT:-}${STUB_LATE:-}" ] || hbody='stub handoff\n'
+      if [ "$STUB_DROP" = 0 ]; then printf "$hbody" > "$hf"
+      else ( sleep "$STUB_DROP"; printf "$hbody" > "$hf" ) >/dev/null 2>&1 & fi
+      [ -z "${STUB_LATE:-}" ] || ( sleep "$STUB_LATE"; printf '\n## Checklist\n- [x] 1. done\n' >> "$hf" ) >/dev/null 2>&1 &
+    fi;;
+  send-key) [ -z "${STUB_KEY_FAIL:-}" ] || exit 6; [ -z "${STUB_DIE:-}" ] || touch "$REX_LOG.dead";;
+  *) exit 3;;
+esac
+:
+S
+chmod +x "$hs/rex"
+# stub CLI: logs argv, env and cwd; headless writes the handoff; the TUI waits to be killed with its window
+cat > "$hs/claude" <<'S'
+#!/usr/bin/env bash
+printf 'argv: %s\n' "$*" >> "$REX_LOG.cli"
+printf 'env: task=%s depth=%s worker=%s dir=%s safe=%s model=%s cwd=%s\n' "${DEVKIT_TASK:-}" "${DEVKIT_DEPTH:-}" "${DEVKIT_WORKER:-}" "${DEVKIT_DIR:-}" "${DEVKIT_SAFE:-}" "${DEVKIT_MODEL:-}" "$PWD" >> "$REX_LOG.cli"
+: > "$REX_LOG.cli.up"
+case " $* " in
+  *" -p "*) hf=$(printf '%s\n' "$*" | sed -n 's/.*to this absolute path: \(.*\)$/\1/p' | head -1)
+    [ -z "$hf" ] || printf 'headless handoff\n## Checklist\n- [x] 1. done\n' > "$hf";;
+esac
+while :; do sleep 0.2; done # sleep-ok: the stub TUI lives until the stub window close kills it
+S
+chmod +x "$hs/claude"
+cat > "$hs/herdr" <<'S'
+#!/usr/bin/env bash
+echo "$*" >> "$HERDR_LOG"
+exit 1 # down, so DEVKIT_VIEW=herdr/unset selects headless or fails loudly; its calls still show in the log
+S
+chmod +x "$hs/herdr"
+cat > "$hs/osascript" <<'S'
+#!/usr/bin/env bash
+echo "osascript $*" >> "$OSA_LOG"
+S
+chmod +x "$hs/osascript"
+irun() { : > "$REX_LOG"; : > "$HERDR_LOG"; : > "$OSA_LOG"; rm -f "$REX_LOG.dead" "$REX_LOG.cli" "$REX_LOG.cli.up"; ( export PATH="$hs:$PATH"; "$@" ); }
+# bounded polls replace fixed sleeps: they end as soon as the thing happens, so the wait is a guard, not a cost
+waitlog() { local n=0; while [ $n -lt 200 ] && ! grep -q "$1" "${2:-$REX_LOG}" 2>/dev/null; do sleep 0.05; n=$((n+1)); done; } # sleep-ok: bounded poll (200 tries) for a rex log line
+waitlive() { local n=0; while [ $n -lt 600 ] && ! grep -q "$1" "${2:-$REX_LOG}" 2>/dev/null && kill -0 "$3" 2>/dev/null; do sleep 0.05; n=$((n+1)); done; grep -q "$1" "${2:-$REX_LOG}" 2>/dev/null; } # sleep-ok: bounded poll (600 tries) for a line while its spawn lives
+waitfile() { local n=0; while [ $n -lt 200 ] && [ ! -s "$1" ]; do sleep 0.05; n=$((n+1)); done; } # sleep-ok: bounded poll (200 tries) for a non-empty file
+
+# --- happy path: one window, launcher env, prompt, handoff, close
+sec_happy() {
+STUB_DROP=0 irun "$spawn" c1 claude "$t/brief.md"; rc=$?
+ok "rex: interactive run succeeds and writes the handoff" '[ $rc -eq 0 ] && grep -q "^done" $TD/run/c1.status && grep -q "^## Checklist" $TD/handoffs/c1.md'
+wn=$(grep '^window new' "$REX_LOG")
+ok "rex: window new names the session, label, cwd, no focus, keep-open, json" 'echo "$wn" | grep -q -- "-s ses_s4 c1 · claude · ship -c $tp --focus=false --keep-open --json --"'
+ok "rex: the session is inspected, never rex new" 'grep -q "^session inspect ses_s4$" "$REX_LOG" && ! grep -q "^FORBIDDEN" "$REX_LOG"'
+ok "rex: the launcher starts the CLI in the workdir with DEVKIT_TASK, DEPTH and WORKER" 'grep -q "^env: task=$TA depth=1 worker=c1 .* cwd=$tp$" "$REX_LOG.cli"'
+ok "rex: one prompt line points at the prompt file, then enter" 'grep -q "^send -s ses_s4 -b blk1 Read $TD/briefs/c1.prompt and follow it" "$REX_LOG" && grep -q "^send-key -s ses_s4 -b blk1 enter$" "$REX_LOG"'
+ok "rex: the handoff drop closes the window; a done run sends no notification" 'grep -q "^window close -s ses_s4 win1$" "$REX_LOG" && ! grep -q "osascript" "$OSA_LOG"'
+ok "rex: no .tab/.be is recorded when the window closes, and the launcher is gone" '[ ! -e $TD/run/c1.tab ] && [ ! -e $TD/run/c1.be ] && [ ! -e $TD/run/c1.launch ] && ! ls $TD/run/c1.launch.tmp.* >/dev/null 2>&1'
+}
+
+# --- open and prompt failures: loud, same outcome as the herdr path, no keystroke
+sec_failures() {
+STUB_OPEN_FAIL=1 STUB_OPEN_OUT='boom: no server' irun "$spawn" n1 claude "$t/brief.md" 2>/dev/null; rc=$?
+ok "rex: an open failure is a loud failed run, never a quiet headless one" '[ $rc -ne 0 ] && grep -q "^failed" $TD/run/n1.status && grep -q "tab create failed: boom: no server" $TD/handoffs/n1.md && ! grep -q "^send" "$REX_LOG"'
+ok "rex: an open failure has no window to close and no launcher left" '! grep -q "^window close" "$REX_LOG" && [ ! -e $TD/run/n1.launch ]'
+STUB_NO_BLOCK=1 irun "$spawn" n3 claude "$t/brief.md" 2>/dev/null; rc=$?
+ok "rex: a window with no block fails, closes the window it opened" '[ $rc -ne 0 ] && grep -q "^failed" $TD/run/n3.status && grep -q "rex answered but gave no block" $TD/handoffs/n3.md && grep -q "^window close -s ses_s4 win1$" "$REX_LOG"'
+STUB_SEND_FAIL=1 irun "$spawn" p1 claude "$t/brief.md" 2>/dev/null; rc=$?
+ok "rex: a failed send is agent prompt rejected, with no enter sent" '[ $rc -ne 0 ] && grep -q "^failed" $TD/run/p1.status && grep -q "agent prompt rejected" $TD/handoffs/p1.md && grep -q "^send " "$REX_LOG" && ! grep -q "^send-key" "$REX_LOG"'
+ok "rex: a prompt failure still closes the window and removes the launcher" 'grep -q "^window close -s ses_s4 win1$" "$REX_LOG" && [ ! -e $TD/run/p1.launch ]'
+}
+
+# --- readiness gate: the state must be idle or done before any keystroke
+sec_ready() {
+STUB_AGENT_STATUS=blocked DEVKIT_VIEW_READY=1 irun "$spawn" rb1 claude "$t/brief.md" 2>/dev/null; rc=$?
+ok "rex: a blocked agent at the readiness deadline fails with state=blocked" '[ $rc -ne 0 ] && grep -q "^failed" $TD/run/rb1.status && grep -q "agent not ready (state=blocked)" $TD/handoffs/rb1.md'
+ok "rex: a blocked agent gets no keystroke at all" '! grep -q "^send " "$REX_LOG" && ! grep -q "^send-key" "$REX_LOG"'
+STUB_AGENT_STATUS=working DEVKIT_VIEW_READY=1 irun "$spawn" rb2 claude "$t/brief.md" 2>/dev/null; rc=$?
+ok "rex: still working at the readiness deadline fails with state=working" '[ $rc -ne 0 ] && grep -q "agent not ready (state=working)" $TD/handoffs/rb2.md'
+STUB_STATUS_FAIL=1 DEVKIT_VIEW_READY=1 irun "$spawn" rb3 claude "$t/brief.md" 2>/dev/null; rc=$?
+ok "rex: an unreadable state at the deadline fails with state=unknown" '[ $rc -ne 0 ] && grep -q "agent not ready (state=unknown)" $TD/handoffs/rb3.md'
+echo blocked > "$base/rb4.status"
+( sleep 1; echo idle > "$base/rb4.status.new"; mv "$base/rb4.status.new" "$base/rb4.status" ) >/dev/null 2>&1 & # sleep-ok: the case's own scripted state flip
+STUB_STATUS_FILE="$base/rb4.status" STUB_DROP=0 DEVKIT_VIEW_READY=5 irun "$spawn" rb4 claude "$t/brief.md"; rc=$?
+ok "rex: a blocked agent that turns idle before the deadline is prompted and finishes" '[ $rc -eq 0 ] && grep -q "^done" $TD/run/rb4.status && grep -q "^send " "$REX_LOG"'
+}
+
+# --- idle guard: nudge once, then fail; blocked is never nudged
+sec_idle() {
+DEVKIT_NUDGE_WAIT=0 DEVKIT_IDLE_WAIT=1 DEVKIT_TIMEOUT=20 STUB_DROP=0 STUB_DRAFT=1 STUB_FIX=1 irun "$spawn" e1 claude "$t/brief.md" 2>/dev/null; rc=$?
+ok "rex: idle + draft handoff is nudged once, then finishes done" '[ $rc -eq 0 ] && grep -q "^done" $TD/run/e1.status && grep -q "^## Checklist" $TD/handoffs/e1.md && [ $(grep -c "^send " "$REX_LOG") -eq 2 ]'
+ok "rex: the nudge names the handoff path and is ledgered" 'grep "^send " "$REX_LOG" | tail -1 | grep -q "without a final handoff.*$TD/handoffs/e1.md" && grep -q "e1 nudge" $TD/ledger.tsv'
+DEVKIT_NUDGE_WAIT=0 DEVKIT_IDLE_WAIT=1 DEVKIT_TIMEOUT=20 STUB_DROP=0 STUB_DRAFT=1 irun "$spawn" e2 claude "$t/brief.md" 2>/dev/null; rc=$?
+ok "rex: idle + no final handoff fails after one nudge, the draft kept" '[ $rc -ne 0 ] && grep -q "^failed" $TD/run/e2.status && grep -q "idle without final handoff" $TD/handoffs/e2.log && grep -q "^stub handoff$" $TD/handoffs/e2.md && [ $(grep -c "^send " "$REX_LOG") -eq 2 ]'
+echo idle > "$base/ig3.status"
+DEVKIT_NUDGE_WAIT=0 DEVKIT_IDLE_WAIT=1 DEVKIT_TIMEOUT=3 STUB_STATUS_FILE="$base/ig3.status" STUB_AFTER_SEND_STATUS=blocked STUB_DROP=0 STUB_DRAFT=1 irun "$spawn" e3 claude "$t/brief.md" 2>/dev/null; rc=$?
+ok "rex: a blocked agent is never nudged; the timeout ends it" '[ $rc -ne 0 ] && grep -q "^timeout" $TD/run/e3.status && [ $(grep -c "^send " "$REX_LOG") -eq 1 ]'
+}
+
+# --- pane gone and server gone
+sec_gone() {
+STUB_GONE=1 DEVKIT_TIMEOUT=20 irun "$spawn" g1 claude "$t/brief.md" 2>/dev/null; rc=$?
+ok "rex: a gone block with no handoff is failed, with a capture stub" '[ $rc -ne 0 ] && grep -q "^failed" $TD/run/g1.status && grep -q "pane gone" $TD/handoffs/g1.md && grep -q "last screen line" $TD/handoffs/g1.md'
+ok "rex: a gone block still closes the window and removes the launcher" 'grep -q "^window close -s ses_s4 win1$" "$REX_LOG" && [ ! -e $TD/run/g1.launch ]'
+STUB_DIE=1 DEVKIT_TIMEOUT=20 irun "$spawn" g2 claude "$t/brief.md" 2>/dev/null; rc=$?
+ok "rex: rex dying mid-run is a failed state with a reason, not a hang" '[ $rc -ne 0 ] && grep -q "^failed" $TD/run/g2.status && [ ! -e $TD/run/g2.timedout ] && [ -z "$(ls -d $DEVKIT_DIR/run/slot.* 2>/dev/null)" ]'
+}
+
+# --- handoff timing
+sec_drop() {
+STUB_DROP=1 irun "$spawn" d1 claude "$t/brief.md"; rc=$?
+ok "rex: a handoff dropped a second later finishes the run" '[ $rc -eq 0 ] && grep -q "^done" $TD/run/d1.status && [ $(grep -c "^send " "$REX_LOG") -eq 1 ]'
+STUB_DROP=0 STUB_DRAFT=1 STUB_LATE=2 STUB_AFTER_SEND_STATUS=working irun "$spawn" d2 claude "$t/brief.md"; rc=$?
+ok "rex: an early partial handoff while working does not finish the run" '[ $rc -eq 0 ] && grep -q "^## Checklist" $TD/handoffs/d2.md'
+}
+
+# --- timeout and TERM
+sec_timeout() {
+STUB_AFTER_SEND_STATUS=working DEVKIT_TIMEOUT=2 irun "$spawn" t1 claude "$t/brief.md" 2>/dev/null; rc=$?
+ok "rex: timeout is the timeout state, .timedout written, exit non-zero" '[ $rc -ne 0 ] && grep -q "^timeout" $TD/run/t1.status && [ -e $TD/run/t1.timedout ]'
+ok "rex: the timeout notifies before it closes the window, no stale .tab" 'grep -q "osascript.*t1 timeout" "$OSA_LOG" && grep -q "^window close -s ses_s4 win1$" "$REX_LOG" && [ ! -e $TD/run/t1.tab ]'
+ok "rex: a timeout leaves no launcher behind" '[ ! -e $TD/run/t1.launch ] && ! ls $TD/run/t1.launch.tmp.* >/dev/null 2>&1'
+: > "$REX_LOG"
+( export PATH="$hs:$PATH"; exec "$spawn" i1 claude "$t/brief.md" ) 2>/dev/null &
+sp=$!; waitlive "^send " "$REX_LOG" "$sp"; kill -TERM $sp; wait $sp 2>/dev/null; waitlog "^window close"
+ok "TERM: the window is closed, killed recorded, the capture becomes the handoff stub" 'grep -q "^window close -s ses_s4 win1$" "$REX_LOG" && grep -q "^killed" $TD/run/i1.status && grep -q "last screen line" $TD/handoffs/i1.md'
+ok "TERM: the launcher and its temp files are removed, the slot freed" '[ ! -e $TD/run/i1.launch ] && ! ls $TD/run/i1.launch.tmp.* >/dev/null 2>&1 && [ -z "$(ls -d $DEVKIT_DIR/run/slot.* 2>/dev/null)" ]'
+}
+
+# --- kept windows record their backend; --close-views dispatches on it, defaulting to herdr
+sec_keep() {
+STUB_DROP=0 DEVKIT_VIEW_KEEP=1 irun "$spawn" k1 claude "$t/brief.md"; rc=$?
+ok "rex: DEVKIT_VIEW_KEEP keeps the window and records .tab and .be" '[ $rc -eq 0 ] && ! grep -q "^window close" "$REX_LOG" && [ "$(cat $TD/run/k1.tab)" = win1 ] && [ "$(cat $TD/run/k1.be)" = rex ]'
+irun "$spawn" --close-views
+ok "rex: --close-views closes a kept record through rex window close" 'grep -q "^window close -s ses_s4 win1$" "$REX_LOG" && [ ! -e $TD/run/k1.tab ] && [ ! -e $TD/run/k1.be ]'
+echo X:t9 > "$TD/run/old.tab"
+irun "$spawn" --close-views
+ok "rex: a .tab with no .be still closes through herdr (an old record)" 'grep -q "^tab close X:t9$" "$HERDR_LOG" && [ ! -e $TD/run/old.tab ]'
+}
+
+# --- the env reaches the worker only through the quoted launcher; nothing is evaluated
+sec_hostile() {
+DEVKIT_SAFE='$(touch '"$t"'/pwned2)' STUB_DROP=0 irun "$spawn" --model '$(touch '"$t"'/pwned)' h1 claude "$t/brief.md"; rc=$?
+ok "rex: an env value and a model with \$(...) still finish the run" '[ $rc -eq 0 ] && grep -q "^done" $TD/run/h1.status'
+ok "rex: no hostile env value or model is ever executed" '[ ! -e "$t/pwned" ] && [ ! -e "$t/pwned2" ]'
+ok "rex: the CLI received the values byte for byte" 'grep -q -F -- "--model \$(touch $t/pwned)" "$REX_LOG.cli" && grep -q -F "safe=\$(touch $t/pwned2)" "$REX_LOG.cli"'
+ok "rex: the hostile run removes its launcher too" '[ ! -e $TD/run/h1.launch ]'
+}
+
+# --- selection: the default stays herdr; a forced Rex with no session or no server is loud
+sec_select() {
+( unset DEVKIT_VIEW; STUB_DROP=0 irun "$spawn" s1 claude "$t/brief.md" ); rc=$?
+ok "select: with DEVKIT_VIEW unset and herdr down the run is headless and calls no rex" '[ $rc -eq 0 ] && grep -q "^done" $TD/run/s1.status && [ ! -s "$REX_LOG" ] && grep -q "^tab list$" "$HERDR_LOG"'
+DEVKIT_VIEW=off irun "$spawn" s2 claude "$t/brief.md"; rc=$?
+ok "select: DEVKIT_VIEW=off is headless even with rex up" '[ $rc -eq 0 ] && [ ! -s "$REX_LOG" ] && grep -q "^done" $TD/run/s2.status'
+( unset REX_SESSION; DEVKIT_VIEW=rex irun "$spawn" s3 claude "$t/brief.md" ) 2>/dev/null; rc=$?
+ok "select: DEVKIT_VIEW=rex without REX_SESSION exits 2, calls nothing" '[ $rc -eq 2 ] && [ ! -s "$REX_LOG" ]'
+STUB_REX_DOWN=1 DEVKIT_VIEW=rex irun "$spawn" s4 claude "$t/brief.md" 2>/dev/null; rc=$?
+ok "select: a forced rex with no server exits 2, never falls back" '[ $rc -eq 2 ] && [ ! -e $TD/run/s4.status ]'
+DEVKIT_VIEW=off DEVKIT_MODE=interactive irun "$spawn" s5 claude "$t/brief.md" 2>/dev/null; rc=$?
+ok "select: DEVKIT_MODE=interactive with no backend exits 2" '[ $rc -eq 2 ]'
+}
+
+# --- one section: own scratch repo, DEVKIT_DIR, task and logs; a section that dies without a count fails the suite
+section() { # name fn: counters named past the section bodies so a body cannot clobber them
+  ( sec_pass=0; sec_fail=0
+    name=$1; base="$t/$1"
+    mkdir -p "$base"
+    cp -R "$tmpl" "$base/repo" || { echo "FAIL section $name could not copy the scratch repo"; sec_fail=1; }
+    cd "$base/repo" 2>/dev/null || { echo "FAIL section $name could not enter its scratch repo"; sec_fail=1; }
+    tp=$(pwd -P)
+    DEVKIT_DIR="$base/.devkit"; export DEVKIT_DIR
+    export REX_LOG="$base/rex.log" HERDR_LOG="$base/herdr.log" OSA_LOG="$base/osa.log"
+    TA=$("$here/bin/ledger" start rex x) && export DEVKIT_TASK=$TA && TD="$DEVKIT_DIR/tasks/$TA"
+    ok() { if eval "$2"; then sec_pass=$((sec_pass+1)); echo "ok   $1"; else sec_fail=$((sec_fail+1)); echo "FAIL $1   [$2]"; fi; }
+    if type "$2" >/dev/null 2>&1; then "$2"; else echo "FAIL section $name has no such section function"; sec_fail=1; fi
+    echo "$sec_pass $sec_fail" > "$t/$1.cnt" ) > "$t/$1.log" 2>&1
+}
+group() { for s in "$@"; do section "$s" "sec_$s"; done; }
+
+group happy failures ready &
+group idle gone drop &
+group timeout keep hostile &
+group select &
+wait
+
+# fixed merge order: the log order and the count do not depend on which group finished first
+for s in happy failures ready idle gone drop timeout keep hostile select; do
+  cat "$t/$s.log"
+  if read -r sec_pass sec_fail < "$t/$s.cnt" 2>/dev/null; then pass=$((pass+sec_pass)); fail=$((fail+sec_fail)); else fail=$((fail+1)); echo "FAIL section $s crashed"; fi
+done
+# one cross-section rule: rex new must never be called in any scenario
+if grep -rq '^FORBIDDEN' "$t"/*/rex.log 2>/dev/null; then fail=$((fail+1)); echo "FAIL rex new was called in a scenario"; else pass=$((pass+1)); echo "ok   rex: no scenario ever calls rex new"; fi
+echo "$pass passed, $fail failed"; [ $fail -eq 0 ]

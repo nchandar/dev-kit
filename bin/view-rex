@@ -78,9 +78,24 @@ view_rex_start() { # <id> <cli> <pane> [args...]: write the launcher the bootstr
   mv -f "$tmp" "$VIEW_RUN_DIR/$id.launch" || { rm -f "$tmp"; return 1; }
 }
 
-view_rex_prompt() { # <id> <text>: one send, a short pause, then enter so a TUI does not read it as a paste
+view_rex_prompt() { # <id> <text>: wait for idle or done, then one send, a short pause and enter
   if [ -n "${DEVKIT_DRYRUN:-}" ]; then printf 'send %s %s; send-key %s enter\n' "$1" "$2" "$1"; return 0; fi
   [ -n "${REX_SESSION:-}" ] && [ -n "${view_rex_block:-}" ] || return 1
+  # a blocked dialog or a still-starting TUI must never get a keystroke: wait for the app-level state to be
+  # idle or done; an empty DEVKIT_VIEW_READY counts as unset, like bin/defaults
+  local ready=${DEVKIT_VIEW_READY:-60} st= i=0 max
+  case $ready in ''|*[!0-9]*) ready=60;; esac
+  max=$((ready*2)) # pitfall-ok: decimal-arith ready is digits-only checked above
+  while :; do
+    st=$(view_rex_state "$1" "$view_rex_block") || st=
+    case $st in idle|done) break;; esac
+    if [ "$i" -ge "$max" ]; then
+      VIEW_ERR="agent not ready (state=${st:-unknown})"
+      printf '%s\n' "$VIEW_ERR" >&2
+      return 1
+    fi
+    sleep 0.5; i=$((i+1)) # pitfall-ok: decimal-arith internal counter
+  done
   rex --timeout 3s send -s "$REX_SESSION" -b "$view_rex_block" "$2" 2>&1 >/dev/null || return 1
   sleep 0.5
   rex --timeout 3s send-key -s "$REX_SESSION" -b "$view_rex_block" enter 2>&1 >/dev/null

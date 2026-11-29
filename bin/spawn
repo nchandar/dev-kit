@@ -6,11 +6,12 @@
 #        bin/spawn --doctor                                  which CLIs are installed and still accept our flags
 #        bin/spawn --prune [-t TASK] [--yes] [--discard] [ID ...]  remove accepted workers' worktrees (dry run unless --yes)
 # Needs DEVKIT_TASK (from `ledger start`). Per-task files live in .devkit/tasks/<task>/; worker slots are repo-wide.
-# Herdr view (default when herdr is up): DEVKIT_VIEW=off disables, DEVKIT_VIEW_KEEP=1 keeps tabs (also failed ones; otherwise every failed, timed-out or killed worker closes its tab after notifying), DEVKIT_VIEW_NOTIFY=all notifies on success,
-#   spawn --close-views closes kept tabs. Failures print the id, state and last log lines to stderr.
+# View: herdr when it is up (default), a Rex window with DEVKIT_VIEW=rex (auto inside a Rex pane). DEVKIT_VIEW=off disables,
+#   DEVKIT_VIEW_KEEP=1 keeps tabs/windows (also failed ones; otherwise every failed, timed-out or killed worker closes its view after notifying), DEVKIT_VIEW_NOTIFY=all notifies on success,
+#   spawn --close-views closes kept views. Failures print the id, state and last log lines to stderr.
 #   The opencode adapter names its session (ses_dk_*), so its tab attaches to that live session with
 #   `opencode -s <id>` instead of tailing the log; other CLIs, or an attach that never finds the session, tail the log.
-# Interactive (DEVKIT_MODE=auto|interactive|headless): with herdr up, claude runs as its normal TUI in a herdr tab (visible todo panel), started with `herdr agent start`.
+# Interactive (DEVKIT_MODE=auto|interactive|headless): with a view backend up, claude runs as its normal TUI in a herdr tab or Rex window (visible todo panel).
 #   The brief goes in <task>/briefs/<id>.prompt and the agent gets one line pointing at it; the handoff file is the only DONE signal. Headless stays the fallback.
 # Workers skip permissions (DEVKIT_SAFE=1 for restricted modes). The push guard is a guardrail, not a sandbox: it stops an accidental push to a named remote, and a worker can still reach one with an explicit URL or without the git config env. Env knobs (defaults in bin/defaults, table in ARCHITECTURE.md): DEVKIT_MAX_WORKERS (repo-wide), DEVKIT_MAX_DEPTH (nesting), DEVKIT_CHILD_WAIT (nested spawns only), DEVKIT_TIMEOUT (zero turns it off), plus DEVKIT_MODEL, DEVKIT_DRYRUN (print the command only), DEVKIT_DIR
 set -u
@@ -45,7 +46,7 @@ doctor() { local bad=0 cli v h f need
     if [ $cli = opencode ]; then opencode service status 2>&1 | grep -q '^http' || echo "          WARN opencode v2 needs its background service: run 'opencode service start' once in a normal terminal"; fi
   done; return $bad; }
 [ "${1:-}" = --doctor ] && { doctor; exit $?; }
-if [ "${1:-}" = --close-views ]; then # close herdr tabs kept open by DEVKIT_VIEW_KEEP=1
+if [ "${1:-}" = --close-views ]; then # close views kept open by DEVKIT_VIEW_KEEP=1 (herdr tab or Rex window)
   task=${DEVKIT_TASK:-}
   [ -n "$task" ] || task=$("$here/ledger" current 2>/dev/null) || task=
   if [ -z "$task" ]; then
@@ -53,7 +54,11 @@ if [ "${1:-}" = --close-views ]; then # close herdr tabs kept open by DEVKIT_VIE
     case $m in *"is closed (or gone)"*) echo "spawn: ${m#ledger: }" >&2;; *) echo "spawn: no task. Set DEVKIT_TASK" >&2;; esac
     exit 2
   fi
-  for f in "$("$here/ledger" -t "$task" path)"/run/*.tab; do [ -f "$f" ] || continue; view_close "$(cat "$f")"; rm -f "$f"; done; exit 0
+  for f in "$("$here/ledger" -t "$task" path)"/run/*.tab; do [ -f "$f" ] || continue
+    be=${f%.tab}.be; [ -f "$be" ] || be=herdr; [ ! -f "$be" ] || be=$(cat "$be")
+    case $be in rex|herdr|headless) ;; *) be=herdr;; esac # one word from our own file, never a dispatch target from disk
+    view_close "$(cat "$f")" "$be"; rm -f "$f" "${f%.tab}.be"
+  done; exit 0
 fi
 if [ "${1:-}" = --prune ]; then # remove accepted workers' worktrees; dry run unless --yes, --discard waives only the merged check
   shift; ptask=${DEVKIT_TASK:-}; ptask_set=0; prune_yes=0; prune_discard=0; pids=
@@ -153,6 +158,7 @@ if [ -z "$task" ]; then
 fi
 H=$("$here/ledger" base); mkdir -p "$H/run"; H=$(cd "$H" && pwd)
 T=$H/tasks/$task; [ -d "$T" ] || { echo "spawn: unknown task '$task'" >&2; exit 2; }
+VIEW_RUN_DIR=$T/run; export VIEW_RUN_DIR # a Rex launcher lands beside the run files; --close-views reads them there
 hf=$T/handoffs/$id.md; log=$T/handoffs/$id.log; st=$T/run/$id.status
 # opencode sessions must start with "ses"; a per-run suffix keeps re-spawns from inheriting an old session
 sid="ses_dk_$(printf '%s-%s' "${task:-t}" "$id" | tr -c 'A-Za-z0-9' '_')_$(date +%s)"
@@ -420,6 +426,10 @@ stop_session() { # only the opencode session this spawn created; never changes s
   wait "$dpid" 2>/dev/null
   pkill -P "$dwd" 2>/dev/null; kill "$dwd" 2>/dev/null; wait "$dwd" 2>/dev/null
   dpid=""; dwd=""; return 0; }
+# a kept view records the backend that opened it, so --close-views can dispatch; the launcher holds
+# the worker env and must not outlive the run's view
+record_view() { echo "$vtab" > "$T/run/$id.tab"; echo "$VIEW_BE" > "$T/run/$id.be"; }
+drop_launch() { [ -z "${VIEW_RUN_DIR:-}" ] || rm -f "$VIEW_RUN_DIR/$id.launch" "$VIEW_RUN_DIR/$id.launch".tmp.*; }
 # any exit, signals included, must not leave an orphan worker, an open tab or a held slot
 wpid=""; guard=""; vtab=""; vpane=""; vdone=0; idone=0; istarted=0
 cleanup() { local rc=$? c
@@ -441,8 +451,9 @@ cleanup() { local rc=$? c
   fi
   declare -F iso_check >/dev/null && iso_check # killed and interrupted runs are compared here too; it exists only once the worktree run begins
   if [ "$view" = 1 ] && [ "$vdone" != 1 ] && [ -n "$vtab" ]; then # the tab is closed or recorded on every path
-    if [ -n "${DEVKIT_VIEW_KEEP:-}" ]; then echo "$vtab" > "$T/run/$id.tab"; else view_close "$vtab"; fi
+    if [ -n "${DEVKIT_VIEW_KEEP:-}" ]; then record_view; else view_close "$vtab"; fi
   fi
+  drop_launch # the launcher holds worker env: no exit path keeps it (a hard kill runs no trap)
   [ -z "$slot" ] || rm -rf "$slot"
   # $idclaim covers a signal between mkdir and the pid write; the pid check covers a lost variable
   c=$T/run/$id.claim; if [ -n "$idclaim" ] || [ "$(cat "$c/pid" 2>/dev/null)" = "$$" ]; then rm -rf "$c"; fi
@@ -637,12 +648,12 @@ if [ $imode = 1 ]; then
   idone=1
   if [ $state = done ]; then
     [ "${DEVKIT_VIEW_NOTIFY:-}" != all ] || view_notify "$id done" "$cli $shape: $hf" done
-    if [ -n "${DEVKIT_VIEW_KEEP:-}" ]; then echo "$vtab" > "$T/run/$id.tab"; else sleep "$DEVKIT_VIEW_CLOSE_DELAY"; view_close "$vtab"; fi
+    if [ -n "${DEVKIT_VIEW_KEEP:-}" ]; then record_view; else sleep "$DEVKIT_VIEW_CLOSE_DELAY"; view_close "$vtab"; fi
     stop_session # a done worker must not keep acting in its opencode session
   else # the stub already holds the pane read; notify, then close so no stale tab is left (KEEP records it for --close-views)
     view_notify "$id $state" "$cli $shape: $hf" request
     stop_session
-    if [ -n "${DEVKIT_VIEW_KEEP:-}" ]; then [ -z "$vtab" ] || echo "$vtab" > "$T/run/$id.tab"; elif [ -n "$vtab" ]; then view_close "$vtab"; fi
+    if [ -n "${DEVKIT_VIEW_KEEP:-}" ]; then [ -z "$vtab" ] || record_view; elif [ -n "$vtab" ]; then view_close "$vtab"; fi
   fi
   vdone=1
 elif [ $view = 1 ]; then
@@ -654,7 +665,7 @@ elif [ $view = 1 ]; then
     view_notify "$id $state" "$cli $shape: $hf" request
   fi
   # a headless worker's tab is not interactive; the error goes to the caller and the handoff, so close it on failure too
-  if [ -n "${DEVKIT_VIEW_KEEP:-}" ]; then echo "$vtab" > "$T/run/$id.tab"
+  if [ -n "${DEVKIT_VIEW_KEEP:-}" ]; then record_view
   else sleep "$DEVKIT_VIEW_CLOSE_DELAY"; view_close "$vtab"; fi
   vdone=1
 fi

@@ -165,7 +165,8 @@ ok "rex prompt: a dry run prints the plan, no call"      '[ "$out" = "send d1 he
 out=$( ( export PATH="$hs:$PATH"; . "$here/bin/view-rex" || exit 99; . "$here/bin/view" || exit 99; VIEW_BE=rex; view_open b2 claude ship /w tui /log "" "" --env "NOEQUALS"; rc=$?; echo "rc=$rc err=$VIEW_ERR" ) )
 ok "rex open: a pair without = is rejected by name"      '[ "$out" = "rc=1 err=bad env pair without =: NOEQUALS" ]'
 
-# --- prompt: send, a real pause, then enter; the call's own rc is the failure
+# --- prompt: wait for an idle/done state, then send, a real pause, then enter; the call's own rc is the failure
+stfile '{"records":[{"state":"idle","app":"claude"}]}'
 : > "$VLOG"
 ( export PATH="$hs:$PATH"; . "$here/bin/view-rex" || exit 99; . "$here/bin/view" || exit 99; VIEW_BE=rex
   view_open p1 claude ship /w tui /log "" ""; view_prompt p1 "hello there" ) >/dev/null 2>&1
@@ -178,5 +179,12 @@ STUB_KEY_FAIL=1 px "hello there" >/dev/null 2>&1; rc=$?
 ok "rex prompt: a failed enter exits non-zero"            '[ $rc -ne 0 ]'
 out=$(runx view_prompt p9 "x"); rc=$?
 ok "rex prompt: no block from open means no send, rc 1"   '[ -z "$out" ] && [ $rc -ne 0 ]'
+# readiness: a blocked dialog gets no keystroke, and the reason names the state
+stfile '{"records":[{"state":"blocked","app":"claude"}]}'; : > "$VLOG"
+out=$(DEVKIT_VIEW_READY=1 px "hello there" 2>&1); rc=$?
+ok "rex prompt: a blocked agent at the deadline is refused by name" '[ $rc -ne 0 ] && echo "$out" | grep -q "agent not ready (state=blocked)"'
+ok "rex prompt: a blocked agent gets no send and no enter" '! grep -q "^send" "$VLOG"'
+stfile '{"records":[{"state":"done","app":"claude"}]}'
+ok "rex prompt: a done state is ready and sends"          '[ "$(px "hello there" 2>/dev/null; echo rc=$?)" = "rc=0" ] && grep -q "^send " "$VLOG"'
 
 echo "$pass passed, $fail failed"; [ $fail -eq 0 ]
