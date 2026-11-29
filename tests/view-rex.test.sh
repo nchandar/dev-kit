@@ -32,7 +32,6 @@ case "${1:-}" in
   send-key) [ -z "${STUB_KEY_FAIL:-}" ] || exit 6;;
   close) :;;
 esac
-exit 0
 S
 chmod +x "$hs/rex"
 cat > "$hs/sleep" <<'S'
