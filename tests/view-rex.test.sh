@@ -88,6 +88,8 @@ ok "rex open tail: the window closes itself by label when the spawn goes" 'grep 
 ok "rex open tail: DEVKIT_VIEW_KEEP keeps it open"       '! grep -q "window close -s" "$VLOG"'
 : > "$VLOG"; ox t3 opencode ship /w tail /log/t3.log ses_x "x" >/dev/null
 ok "rex open tail: opencode attaches to its session, then falls back to the log" 'grep -q "exec opencode -s .ses_x." "$VLOG" && grep -q "exec tail -n +1 -f ./log/t3.log." "$VLOG"'
+out=$( ( unset VIEW_RUN_DIR; ox t9 sh ship /w tail /log/t9.log "" "" ) )
+ok "rex open tail: needs no VIEW_RUN_DIR (no launcher)"  'echo "$out" | grep -q "^rc=0 tab=win1 pane=blk1 err=$"'
 
 # --- dry run: the plan, no call, no launcher
 : > "$VLOG"; out=$(xopen d1 claude ship /w tui /log "" "")

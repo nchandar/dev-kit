@@ -51,7 +51,7 @@ view_rex_open() { # <id> <cli> <shape> <cwd> <tui|tail> <log> <sid> <title> [--e
     return 0
   fi
   [ -n "${REX_SESSION:-}" ] || { VIEW_ERR="REX_SESSION is not set"; return 1; }
-  [ -n "${VIEW_RUN_DIR:-}" ] || { VIEW_ERR="VIEW_RUN_DIR is not set; no launcher path"; return 1; }
+  [ "$mode" != tui ] || [ -n "${VIEW_RUN_DIR:-}" ] || { VIEW_ERR="VIEW_RUN_DIR is not set; no launcher path"; return 1; }
   local out
   out=$(rex --timeout 3s window new -s "$REX_SESSION" "$label" -c "$cwd" --focus=false --keep-open --json -- "${cmd[@]}" 2>&1)
   local flat; flat=$(printf '%s' "$out" | tr '\n\r\t' '   ') # rex prints pretty JSON; parse it as one line
