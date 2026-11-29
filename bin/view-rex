@@ -6,9 +6,6 @@
 # one value as a safe single-quoted shell word; no eval, so $(...) and quotes stay literal
 view_rex_q() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 
-# rex's own error text as one line: first 10 lines, at most 400 chars
-view_rex_err() { printf '%s' "$1" | head -n 10 | tr '\n' ' ' | cut -c1-400 | sed 's/[[:space:]]*$//'; }
-
 view_rex_open() { # <id> <cli> <shape> <cwd> <tui|tail> <log> <sid> <title> [--env] <K=V>...
   local id=$1 cli=$2 shape=$3 cwd=$4 mode=$5 log=$6 sid=$7
   shift 7
@@ -30,18 +27,19 @@ view_rex_open() { # <id> <cli> <shape> <cwd> <tui|tail> <log> <sid> <title> [--e
     view_rex_envs="$view_rex_envs export $k=$(view_rex_q "${pair#*=}")"$'\n'
   done
   local label="$id · $cli · $shape" launcher="${VIEW_RUN_DIR:-}/$id.launch"
+  local attach= closer= watch=
   local -a cmd
   if [ "$mode" = tui ]; then # wait up to 60 s for start's launcher, then exec it
     cmd=(sh -c 'for i in $(seq 1 600); do [ -f "$1" ] && exec sh "$1"; sleep 0.1; done; exit 1' sh "$launcher")
   elif [ "$cli" = opencode ]; then # attach to the live session, else follow the log; close the window only if this spawn dies
-    local attach="for i in \$(seq 1 60); do opencode session list 2>/dev/null | grep -q $(view_rex_q "^$sid") && exec opencode -s $(view_rex_q "$sid"); sleep 0.5; done; exec tail -n +1 -f $(view_rex_q "$log")"
-    local closer="rex --timeout 3s window close -s $(view_rex_q "${REX_SESSION:-}") $(view_rex_q "$label")"
-    local watch="( while kill -0 $$ 2>/dev/null; do sleep 1; done; $closer >/dev/null 2>&1 ) >/dev/null 2>&1 & $attach"
+    attach="for i in \$(seq 1 60); do opencode session list 2>/dev/null | grep -q $(view_rex_q "^$sid") && exec opencode -s $(view_rex_q "$sid"); sleep 0.5; done; exec tail -n +1 -f $(view_rex_q "$log")"
+    closer="rex --timeout 3s window close -s $(view_rex_q "${REX_SESSION:-}") $(view_rex_q "$label")"
+    watch="( while kill -0 $$ 2>/dev/null; do sleep 1; done; $closer >/dev/null 2>&1 ) >/dev/null 2>&1 & $attach"
     [ -n "${DEVKIT_VIEW_KEEP:-}" ] && watch=$attach
     cmd=(sh -c "$watch")
   else
-    local closer="rex --timeout 3s window close -s $(view_rex_q "${REX_SESSION:-}") $(view_rex_q "$label")"
-    local watch="tail -n +1 -f $(view_rex_q "$log") & tp=\$!; while kill -0 $$ 2>/dev/null; do sleep 1; done; kill \$tp 2>/dev/null; $closer >/dev/null 2>&1"
+    closer="rex --timeout 3s window close -s $(view_rex_q "${REX_SESSION:-}") $(view_rex_q "$label")"
+    watch="tail -n +1 -f $(view_rex_q "$log") & tp=\$!; while kill -0 $$ 2>/dev/null; do sleep 1; done; kill \$tp 2>/dev/null; $closer >/dev/null 2>&1"
     [ -n "${DEVKIT_VIEW_KEEP:-}" ] && watch="tail -n +1 -f $(view_rex_q "$log")"
     cmd=(sh -c "$watch")
   fi
@@ -58,7 +56,7 @@ view_rex_open() { # <id> <cli> <shape> <cwd> <tui|tail> <log> <sid> <title> [--e
   vtab=$(printf '%s' "$flat" | sed -n 's/.*"window_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)
   vpane=$(printf '%s' "$flat" | sed -n 's/.*"block_ids"[[:space:]]*:[[:space:]]*\[[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)
   VIEW_ERR=
-  [ -n "$vpane" ] || { VIEW_ERR=$(view_rex_err "$out"); VIEW_ERR="${VIEW_ERR:+$VIEW_ERR; }rex answered but gave no block"; return 1; }
+  [ -n "$vpane" ] || { VIEW_ERR=$(herror "$out"); VIEW_ERR="${VIEW_ERR:+$VIEW_ERR; }rex answered but gave no block"; return 1; }
   view_rex_block=$vpane
   return 0
 }
