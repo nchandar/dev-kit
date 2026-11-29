@@ -54,8 +54,9 @@ view_rex_open() { # <id> <cli> <shape> <cwd> <tui|tail> <log> <sid> <title> [--e
   [ -n "${VIEW_RUN_DIR:-}" ] || { VIEW_ERR="VIEW_RUN_DIR is not set; no launcher path"; return 1; }
   local out
   out=$(rex --timeout 3s window new -s "$REX_SESSION" "$label" -c "$cwd" --focus=false --keep-open --json -- "${cmd[@]}" 2>&1)
-  vtab=$(printf '%s' "$out" | sed -n 's/.*"window_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)
-  vpane=$(printf '%s' "$out" | sed -n 's/.*"block_ids"[[:space:]]*:[[:space:]]*\[[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)
+  local flat; flat=$(printf '%s' "$out" | tr '\n\r\t' '   ') # rex prints pretty JSON; parse it as one line
+  vtab=$(printf '%s' "$flat" | sed -n 's/.*"window_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)
+  vpane=$(printf '%s' "$flat" | sed -n 's/.*"block_ids"[[:space:]]*:[[:space:]]*\[[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)
   VIEW_ERR=
   [ -n "$vpane" ] || { VIEW_ERR=$(view_rex_err "$out"); VIEW_ERR="${VIEW_ERR:+$VIEW_ERR; }rex answered but gave no block"; return 1; }
   view_rex_block=$vpane

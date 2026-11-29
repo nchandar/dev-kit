@@ -63,6 +63,13 @@ ok "rex open tui: parses window and block, exits 0"      'echo "$out" | grep -q 
 ok "rex open tui: explicit session, label, cwd, no focus, keep open, json" 'grep -q "^window new -s ses_t o1 · claude · ship -c /w --focus=false --keep-open --json -- sh -c " "$VLOG"'
 ok "rex open tui: the command waits up to 60 s then runs the launcher" 'grep -q "600" "$VLOG" && grep -q "exec sh" "$VLOG" && grep -qF "$run/o1.launch" "$VLOG"'
 ok "rex open: never runs rex new"                        '! grep -qE "^new( |$)" "$VLOG"'
+: > "$VLOG"; out=$(STUB_WIN_OUT='{
+  "window_id": "win9",
+  "block_ids": [
+    "blk9"
+  ]
+}' ox o9 claude ship /w tui /log "" "")
+ok "rex open: pretty-printed --json is parsed too"       'echo "$out" | grep -q "^rc=0 tab=win9 pane=blk9 err=$"'
 : > "$VLOG"; out=$(STUB_WIN_OUT='{"window_id":"win1","block_ids":[]}' ox o2 claude ship /w tui /log "" "")
 ok "rex open: a window with no block fails, tab kept, err named" 'echo "$out" | grep -q "^rc=1 tab=win1 pane= err=.*rex answered but gave no block$"'
 : > "$VLOG"; out=$(STUB_WIN_FAIL=1 STUB_WIN_OUT="boom: no server" ox o3 claude ship /w tui /log "" "")
