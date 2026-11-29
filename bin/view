@@ -1,0 +1,38 @@
+# View driver: shows a worker in a view backend. Sourced by bin/spawn, never run by itself.
+# view_X dispatches to view_${VIEW_BE}_X; VIEW_BE is herdr or headless in this slice (rex comes later).
+#   view_pick                                  sets VIEW_BE (herdr when it answers, else headless)
+#   view_open <id> <cli> <shape> <cwd> <tui|tail> <log> <sid> <title> [env pair...]
+#     tui opens a pane that will run the CLI (the env pairs ride along); tail opens a pane that follows
+#     <log> and attaches the opencode session <sid>. <title> is the brief's first line. Sets vtab, vpane
+#     and VIEW_ERR; rc non-zero means no pane.
+#   view_start <id> <cli> <pane> [args...]     start the CLI in the pane
+#   view_prompt <id> <text>                    one prompt line
+#   view_state <id> <pane>                     prints the backend's state word; rc is the call's
+#   view_state <id> <pane> <cli> <state> <msg> publishes the final state to the view (panel decoration)
+#   view_alive <pane>                          rc 0 while the pane exists
+#   view_read <pane> <lines> <log>             last <lines> of output
+#   view_close <tab>                           closes the view
+#   view_notify <title> <body> <sound>         desktop notification
+view_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd) || return 2
+. "$view_dir/view-herdr" || return 2
+. "$view_dir/view-headless" || return 2
+unset view_dir
+VIEW_BE=
+view_pick() { # sets VIEW_BE; rc 0 when a visible backend answered, 1 when the view is headless
+  VIEW_BE=headless
+  if [ "${1:-}" = plan ]; then VIEW_BE=herdr; return 0; fi # an interactive dry run prints a plan without probing
+  case "${DEVKIT_VIEW:-}" in off|0|false|no) return 1;; esac
+  herdr tab list >/dev/null 2>&1 || return 1
+  VIEW_BE=herdr; return 0
+}
+# a backend's error text as one line: first 10 lines, at most 400 chars
+herror() { printf '%s' "$1" | head -n 10 | tr '\n' ' ' | cut -c1-400 | sed 's/[[:space:]]*$//'; }
+view_open() { "view_${VIEW_BE}_open" "$@"; }
+view_start() { "view_${VIEW_BE}_start" "$@"; }
+view_prompt() { "view_${VIEW_BE}_prompt" "$@"; }
+view_state() { "view_${VIEW_BE}_state" "$@"; }
+view_alive() { "view_${VIEW_BE}_alive" "$@"; }
+view_read() { "view_${VIEW_BE}_read" "$@"; }
+# a tab id recorded in run/<id>.tab with no backend picked is a herdr tab id until the rex slice adds run/<id>.be
+view_close() { "view_${VIEW_BE:-herdr}_close" "$@"; }
+view_notify() { "view_${VIEW_BE}_notify" "$@"; }
