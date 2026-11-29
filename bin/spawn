@@ -250,7 +250,7 @@ if [ -n "${DEVKIT_DRYRUN:-}" ] && [ "$DEVKIT_MODE" = interactive ]; then view=1;
 elif view_pick; then view=1; fi
 if [ "$DEVKIT_MODE" != headless ]; then
   case "$ilist" in *" $cli "*) [ $view = 0 ] || imode=1;; esac
-  if [ $imode = 0 ] && [ "$DEVKIT_MODE" = interactive ]; then echo "spawn: DEVKIT_MODE=interactive needs a running view backend (DEVKIT_VIEW not off) and one of:$ilist" >&2; exit 2; fi
+  if [ $imode = 0 ] && [ "$DEVKIT_MODE" = interactive ]; then echo "spawn: DEVKIT_MODE=interactive needs a running view backend, herdr or rex (DEVKIT_VIEW not off) and one of:$ilist" >&2; exit 2; fi
 fi
 # the pane runs the command in its own shell and the log path sits inside single quotes there: a quote
 # or control byte in the repo or DEVKIT_DIR path would inject a command, so refuse before any side effect

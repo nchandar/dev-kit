@@ -1,6 +1,9 @@
 # View driver: shows a worker in a view backend. Sourced by bin/spawn, never run by itself.
-# view_X dispatches to view_${VIEW_BE}_X; VIEW_BE is herdr or headless in this slice (rex comes later).
-#   view_pick                                  sets VIEW_BE (herdr when it answers, else headless)
+# view_X dispatches to view_${VIEW_BE}_X; VIEW_BE is rex, herdr or headless (bin/view-rex is optional so far).
+#   view_pick                                  sets VIEW_BE from DEVKIT_VIEW:
+#     unset|herdr -> herdr when it answers, else headless (today's rule); off|0|false|no -> headless;
+#     rex -> rex, else exit 2; auto -> rex, else herdr, else headless; any other value exits 2
+#   view_norm_state <backend> <raw>            prints working|idle|blocked|unknown; pure, no calls
 #   view_open <id> <cli> <shape> <cwd> <tui|tail> <log> <sid> <title> [env pair...]
 #     tui opens a pane that will run the CLI (the env pairs ride along); tail opens a pane that follows
 #     <log> and attaches the opencode session <sid>. <title> is the brief's first line. Sets vtab, vpane
@@ -16,14 +19,36 @@
 view_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd) || return 2
 . "$view_dir/view-herdr" || return 2
 . "$view_dir/view-headless" || return 2
+[ ! -f "$view_dir/view-rex" ] || . "$view_dir/view-rex" || return 2
 unset view_dir
 VIEW_BE=
+# a forced rex or a bad DEVKIT_VIEW must never fall back silently: the message says what to do and exit 2
+# ends spawn (view_pick runs at spawn's top level, never in a subshell). herdr keeps today's fallback.
+view_pick_bad() { echo "spawn: $1" >&2; exit 2; }
+view_probe_rex() { # a Rex session that answers; no session, no rex or a failed probe is just "no"
+  [ -n "${REX_SESSION:-}" ] || return 1
+  rex --timeout 3s ls -s "$REX_SESSION" >/dev/null 2>&1
+}
 view_pick() { # sets VIEW_BE; rc 0 when a visible backend answered, 1 when the view is headless
   VIEW_BE=headless
   if [ "${1:-}" = plan ]; then VIEW_BE=herdr; return 0; fi # an interactive dry run prints a plan without probing
-  case "${DEVKIT_VIEW:-}" in off|0|false|no) return 1;; esac
-  herdr tab list >/dev/null 2>&1 || return 1
-  VIEW_BE=herdr; return 0
+  case "${DEVKIT_VIEW:-}" in
+    off|0|false|no) return 1;;
+    rex) view_probe_rex || view_pick_bad "DEVKIT_VIEW=rex needs a live Rex session: set REX_SESSION (rex ls lists sessions) and keep rex on PATH, or set DEVKIT_VIEW=herdr|off"
+         VIEW_BE=rex; return 0;;
+    auto) if view_probe_rex; then VIEW_BE=rex; return 0; fi
+          herdr tab list >/dev/null 2>&1 || return 1
+          VIEW_BE=herdr; return 0;;
+    herdr|'') herdr tab list >/dev/null 2>&1 || return 1 # today's rule, unchanged: herdr when it answers, else headless
+         VIEW_BE=herdr; return 0;;
+    *) view_pick_bad "DEVKIT_VIEW must be auto, rex, herdr or off (also 0/false/no); got '${DEVKIT_VIEW}'";;
+  esac
+}
+view_norm_state() { # <backend> <raw>: the only words spawn acts on; anything unrecognized is unknown (never nudges)
+  case "${1:-}" in
+    herdr|rex) case "${2:-}" in working) echo working;; idle|done) echo idle;; blocked) echo blocked;; *) echo unknown;; esac;;
+    *) echo unknown;;
+  esac
 }
 # a backend's error text as one line: first 10 lines, at most 400 chars
 herror() { printf '%s' "$1" | head -n 10 | tr '\n' ' ' | cut -c1-400 | sed 's/[[:space:]]*$//'; }

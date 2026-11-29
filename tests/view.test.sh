@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
-# Tests for the view driver (bin/view, bin/view-herdr, bin/view-headless) against a stub herdr. No tokens, no real herdr.
-# Every case sources bin/view in its own subshell with the stub first on PATH, so globals never leak between cases.
+# Tests for the view driver (bin/view, bin/view-herdr, bin/view-headless) against a stub herdr and a stub rex.
+# No tokens, no real herdr, no real rex. Every case sources bin/view in its own subshell with the stubs first on
+# PATH, so globals never leak between cases.
 # Usage: tests/view.test.sh
 set -u
-unset DEVKIT_VIEW DEVKIT_VIEW_KEEP DEVKIT_VIEW_NOTIFY DEVKIT_DRYRUN DEVKIT_MODE
+unset DEVKIT_VIEW DEVKIT_VIEW_KEEP DEVKIT_VIEW_NOTIFY DEVKIT_DRYRUN DEVKIT_MODE REX_SESSION DEVKIT_DEPTH DEVKIT_WORKER
 here=$(cd "$(dirname "$0")/.." && pwd)
 pass=0; fail=0
 ok() { if eval "$2"; then pass=$((pass+1)); echo "ok   $1"; else fail=$((fail+1)); echo "FAIL $1   [$2]"; fi; }
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
 export VLOG="$t/herdr.log"; : > "$VLOG"
+export RLOG="$t/rex.log"; : > "$RLOG"
 hs="$t/stub"; mkdir -p "$hs"
 cat > "$hs/herdr" <<'S'
 #!/usr/bin/env bash
@@ -26,6 +28,16 @@ esac
 exit
 S
 chmod +x "$hs/herdr"
+# stub rex: only the selection probe is used in this slice (--timeout 3s ls -s SESSION); REX_DOWN=1 fails it
+cat > "$hs/rex" <<'S'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$RLOG"
+case "$*" in
+  "--timeout 3s ls -s "*) exit "${REX_DOWN:-0}";;
+esac
+exit
+S
+chmod +x "$hs/rex"
 # helpers: each one prints the driver's result from inside a subshell
 pick() { ( export PATH="$hs:$PATH"; . "$here/bin/view" || exit 99; if view_pick; then printf 'up:%s' "$VIEW_BE"; else printf 'down:%s' "$VIEW_BE"; fi ); }
 plan() { ( export PATH="$hs:$PATH"; . "$here/bin/view" || exit 99; view_pick plan; printf '%s' "$VIEW_BE" ); }
@@ -42,6 +54,82 @@ title() { printf 'line %s' "$(seq -s ' ' 1 20)"; }
 : > "$VLOG"; ok "view_pick: DEVKIT_VIEW=off is headless, no probe" '[ "$(DEVKIT_VIEW=off pick)" = down:headless ] && [ ! -s "$VLOG" ]'
 : > "$VLOG"; ok "view_pick: a down herdr is headless"           '[ "$(STUB_DOWN=1 pick)" = down:headless ]'
 : > "$VLOG"; ok "view_pick plan: the interactive dry-run plan, no probe" '[ "$(plan)" = herdr ] && [ ! -s "$VLOG" ]'
+
+# --- selection matrix: DEVKIT_VIEW x REX_SESSION x herdr up/down x rex up/down. selcase runs the driver in a
+# subshell with both stubs first on PATH and prints up:X or down:X; a forced rex or a bad value exits 2.
+selcase() { # view session herdr-down rex-down
+  ( export PATH="$hs:$PATH"
+    unset DEVKIT_VIEW REX_SESSION STUB_DOWN REX_DOWN
+    [ -z "$1" ] || export DEVKIT_VIEW=$1
+    [ -z "$2" ] || export REX_SESSION=$2
+    export STUB_DOWN=$3 REX_DOWN=$4
+    . "$here/bin/view" || exit 99
+    if view_pick; then printf 'up:%s' "$VIEW_BE"; else printf 'down:%s' "$VIEW_BE"; fi ) 2>"$t/sel.err"
+}
+while IFS='|' read -r v s hd rd want needle; do
+  : > "$VLOG"; : > "$RLOG"
+  out=$(selcase "$v" "$s" "$hd" "$rd"); rc=$?
+  label="select: view=${v:-unset} session=${s:-none} herdr=$([ "$hd" = 0 ] && echo up || echo down) rex=$([ "$rd" = 0 ] && echo up || echo down) -> $want"
+  if [ "$want" = exit2 ]; then
+    ok "$label (exit 2, names $needle)" '[ "$rc" -eq 2 ] && [ -z "$out" ] && grep -q "$needle" "$t/sel.err"'
+  else
+    ok "$label" '[ "$rc" -eq 0 ] && [ "$out" = "$want" ]'
+  fi
+done <<'T'
+||0|0|up:herdr|
+||1|0|down:headless|
+||0|1|up:herdr|
+||1|1|down:headless|
+|ses_x|0|0|up:herdr|
+|ses_x|1|1|down:headless|
+herdr||0|0|up:herdr|
+herdr|ses_x|0|0|up:herdr|
+herdr||1|0|down:headless|
+herdr|ses_x|1|1|down:headless|
+off||0|0|down:headless|
+off|ses_x|0|0|down:headless|
+off||1|1|down:headless|
+0||0|0|down:headless|
+false|ses_x|0|0|down:headless|
+no||1|1|down:headless|
+rex||0|0|exit2|REX_SESSION
+rex||0|1|exit2|REX_SESSION
+rex|ses_x|0|0|up:rex|
+rex|ses_x|1|0|up:rex|
+rex|ses_x|0|1|exit2|REX_SESSION
+rex|ses_x|1|1|exit2|REX_SESSION
+auto||0|0|up:herdr|
+auto||0|1|up:herdr|
+auto||1|0|down:headless|
+auto||1|1|down:headless|
+auto|ses_x|0|0|up:rex|
+auto|ses_x|0|1|up:herdr|
+auto|ses_x|1|0|up:rex|
+auto|ses_x|1|1|down:headless|
+bogus||0|0|exit2|DEVKIT_VIEW
+T
+# the messages a forced-down or bad value prints: what to do, and every allowed value
+: > "$VLOG"; : > "$RLOG"; out=$(selcase rex "" 0 0); rc=$?
+ok "select: a forced rex without REX_SESSION says what to set" '[ $rc -eq 2 ] && grep -q "REX_SESSION" "$t/sel.err" && grep -q "DEVKIT_VIEW=herdr|off" "$t/sel.err" && [ ! -s "$RLOG" ]'
+: > "$VLOG"; : > "$RLOG"; out=$(selcase rex ses_x 0 1); rc=$?
+ok "select: a forced rex whose probe fails names rex and the way out" '[ $rc -eq 2 ] && grep -q "rex" "$t/sel.err" && grep -q "DEVKIT_VIEW=herdr|off" "$t/sel.err"'
+: > "$VLOG"; : > "$RLOG"; out=$(selcase herdr "" 1 0); rc=$?
+ok "select: DEVKIT_VIEW=herdr is today's rule: down means headless, no error" '[ $rc -eq 0 ] && [ "$out" = down:headless ] && [ ! -s "$t/sel.err" ]'
+: > "$VLOG"; : > "$RLOG"; out=$(selcase bogus "" 0 0); rc=$?
+ok "select: an unknown DEVKIT_VIEW names every allowed value" '[ $rc -eq 2 ] && grep -q "auto" "$t/sel.err" && grep -q "rex" "$t/sel.err" && grep -q "herdr" "$t/sel.err" && grep -q "off" "$t/sel.err"'
+# --- probes: rex only when a session is set and a backend would use it; off and today's unset rule never probe rex
+: > "$VLOG"; : > "$RLOG"; out=$(selcase rex ses_x 0 0)
+ok "probe: a rex selection probes once, --timeout 3s ls -s the session" '[ "$out" = up:rex ] && grep -qx -- "--timeout 3s ls -s ses_x" "$RLOG" && [ "$(wc -l < "$RLOG" | tr -d " ")" = 1 ] && [ ! -s "$VLOG" ]'
+: > "$VLOG"; : > "$RLOG"; out=$(selcase auto "" 0 0)
+ok "probe: auto without REX_SESSION never runs rex, asks herdr" '[ "$out" = up:herdr ] && [ ! -s "$RLOG" ] && grep -qx "tab list" "$VLOG"'
+: > "$VLOG"; : > "$RLOG"; out=$(selcase "" ses_x 0 0)
+ok "probe: today's unset rule ignores rex, asks herdr" '[ "$out" = up:herdr ] && [ ! -s "$RLOG" ] && grep -qx "tab list" "$VLOG"'
+: > "$VLOG"; : > "$RLOG"; out=$(selcase herdr ses_x 0 0)
+ok "probe: a forced herdr never runs rex" '[ "$out" = up:herdr ] && [ ! -s "$RLOG" ]'
+: > "$VLOG"; : > "$RLOG"; out=$(selcase off ses_x 0 0)
+ok "probe: off probes neither backend" '[ "$out" = down:headless ] && [ ! -s "$VLOG" ] && [ ! -s "$RLOG" ]'
+: > "$VLOG"; : > "$RLOG"; out=$(DEVKIT_VIEW=rex plan)
+ok "probe: a plan probes nothing even with DEVKIT_VIEW=rex" '[ "$out" = herdr ] && [ ! -s "$VLOG" ] && [ ! -s "$RLOG" ]'
 
 # --- herdr open, tui: tab plus pane ids, the env pairs, and the failures
 : > "$VLOG"; out=$(open o1 claude ship /w tui /log/o1.log "" "" A=1 B=2)
@@ -96,6 +184,34 @@ ok "herdr alive: a gone pane exits non-zero"           '[ $rc -ne 0 ]'
 : > "$VLOG"; out=$(STUB_PANE="the last line" call view_read X:p9 5 /log)
 ok "herdr read: asks for n lines and prints them"      '[ "$out" = "the last line" ] && grep -qx "pane read --lines 5 X:p9" "$VLOG"'
 
+# --- view_norm_state: the only four words spawn knows, plus the safe default. Pure: no backend call, no globals.
+norm() { ( . "$here/bin/view" || exit 99; view_norm_state "$1" "$2" ); }
+while IFS='|' read -r b raw want; do
+  ok "norm: $b '${raw}' -> $want" '[ "$(norm "$b" "$raw")" = "$want" ]'
+done <<'T'
+herdr|working|working
+herdr|idle|idle
+herdr|done|idle
+herdr|blocked|blocked
+herdr|error|unknown
+herdr|clear|unknown
+herdr|unknown|unknown
+herdr||unknown
+herdr|Working|unknown
+rex|working|working
+rex|idle|idle
+rex|done|idle
+rex|blocked|blocked
+rex|error|unknown
+rex|clear|unknown
+rex||unknown
+rex|unknown|unknown
+rex|blocked-permission|unknown
+nope|working|unknown
+T
+: > "$VLOG"; : > "$RLOG"; out=$(norm herdr working)
+ok "norm: no backend call at all"                      '[ "$out" = working ] && [ ! -s "$VLOG" ] && [ ! -s "$RLOG" ]'
+
 # --- publish the final state, then close
 : > "$VLOG"; call view_close X:t9
 ok "herdr close: a bare tab id closes it"               'grep -qx "tab close X:t9" "$VLOG"'
@@ -129,5 +245,18 @@ ok "headless notify: exits 0"                           '[ $rc -eq 0 ]'
 ok "headless: no herdr call at all"                     '[ ! -s "$VLOG" ]'
 printf 'one\ntwo\nthree\n' > "$t/h.log"
 ok "headless read: tails the worker log"                '[ "$(hcall view_read "" 2 "$t/h.log")" = "$(printf "two\nthree")" ]'
+
+# --- spawn's interactive gate: DEVKIT_MODE=interactive with headless selected exits 2, names both backends,
+# and calls neither. Real bin/spawn in a scratch repo and ledger, stubs only on PATH.
+mkdir -p "$t/repo" && ( cd "$t/repo" && git init -q && echo x > f.txt && git add -A \
+  && git -c user.name=t -c user.email=t@t commit -qm init )
+echo 'do the thing' > "$t/sb.md"
+sdk="$t/spawn-dk"
+spt=$(DEVKIT_DIR="$sdk" "$here/bin/ledger" start view-gate 2>/dev/null)
+: > "$VLOG"; : > "$RLOG"
+serr=$( cd "$t/repo" && DEVKIT_DIR="$sdk" DEVKIT_TASK="$spt" DEVKIT_VIEW=off DEVKIT_MODE=interactive \
+  PATH="$hs:$PATH" "$here/bin/spawn" g1 claude "$t/sb.md" 2>&1 >/dev/null ); src=$?
+ok "spawn: interactive with headless exits 2, names herdr and rex, calls neither" \
+  '[ -n "$spt" ] && [ $src -eq 2 ] && echo "$serr" | grep -q "needs a running view backend" && echo "$serr" | grep -q "herdr" && echo "$serr" | grep -q "rex" && [ ! -s "$VLOG" ] && [ ! -s "$RLOG" ]'
 
 echo "$pass passed, $fail failed"; [ $fail -eq 0 ]
