@@ -12,7 +12,7 @@ export REX_SESSION=ses_s4 DEVKIT_VIEW=rex
 here=$(cd "$(dirname "$0")/.." && pwd); spawn="$here/bin/spawn"
 pass=0; fail=0
 t=$(mktemp -d); trap 'pkill -f "$t/stub/claude" 2>/dev/null; rm -rf "$t"' EXIT
-export DEVKIT_VIEW_CLOSE_DELAY=0 DEVKIT_POLL=1 DEVKIT_GRACE=0
+export DEVKIT_VIEW_CLOSE_DELAY=0 DEVKIT_POLL=1 DEVKIT_GRACE=0 DEVKIT_VIEW_READY=2 # a stuck readiness case waits 2 s, not the 60 s default
 echo "do the thing" > "$t/brief.md"
 # one prebuilt scratch repo: each section copies it, so no section builds or mutates a repo the others use
 tmpl="$t/tmpl"
