@@ -13,7 +13,7 @@ One line: skills, small bash tools and a shared library that make any agent CLI 
 | Agent-agnostic: Claude Code, Codex and OpenCode all use it | Tied to one vendor |
 
 - The agent CLIs are the runtimes: they run the agent loop and call the models.
-- This toolkit never calls a model. It guides the agent, records what happened, and launches other CLIs (interactive in a herdr tab, headless as the fallback).
+- This toolkit never calls a model. It guides the agent, records what happened, and launches other CLIs (interactive in a Rex window or herdr tab, headless as the fallback).
 
 ## 2. Big picture
 
@@ -67,21 +67,23 @@ All tools are bash. `<task>` means `.devkit/tasks/<id>`. The task comes from `-t
 - Footer line `learnings queued: N (run dev-learn)` when the inbox is non-empty.
 
 ### 3.4 spawn (`bin/spawn`)
-- Purpose: run one sub-agent on any CLI (a herdr tab TUI when herdr is up, else headless), brief in, handoff out. Blocks; the caller backgrounds it.
+- Purpose: run one sub-agent on any CLI (an interactive TUI in a Rex window or herdr tab when a backend is up, else headless), brief in, handoff out. Blocks; the caller backgrounds it.
 - Usage: `spawn [--shape ship|scout] [--worktree] [--lead] [--model M] <id> <claude|codex|opencode> <brief-file>`; `--prompt "text"` replaces the brief file (saved to `briefs/<id>.md`).
-- Workers get `DEVKIT_DEPTH`, `DEVKIT_TASK`, `DEVKIT_DIR` and `DEVKIT_WORKER` (their own id) in the environment, and in `tab create --env` on the interactive path.
+- Workers get `DEVKIT_DEPTH`, `DEVKIT_TASK`, `DEVKIT_DIR` and `DEVKIT_WORKER` (their own id) in the environment, and in the view's launch: herdr `tab create --env`, or the Rex launcher file `run/<id>.launch` (0700, removed at cleanup) because `rex window new` has no `--env`.
 - Updates file: every worker prompt tells the worker to read `<task>/updates/<id>.md` before each slice and before its handoff, so the main agent changes a running worker's scope by appending a line, with no interrupt and no approval prompt. A cross-session message is for urgent interrupts only; a worker in another permission mode holds it until the user approves it.
-- Also: `--doctor` (CLIs installed, adapter flags still valid), `--close-views` (close kept herdr tabs).
-- Herdr view: when herdr is up, the tab tails the worker log. The opencode adapter names its session (`ses_dk_*`) and the tab attaches to it with `opencode -s <id>` instead, so the new tab runs the agent; a session that never appears falls back to the log tail.
-- Interactive (`DEVKIT_MODE`, default `auto`): with herdr up and a real CLI (claude, codex, opencode; never `fake`, never `DEVKIT_VIEW=off`), the worker is the normal TUI in a herdr tab, so its todo or plan panel shows. Flow: `tab create --env` (depth, task, dir, push-guard pair and set knobs; the pane shell is herdr's, so spawn's exports do not reach it) then `agent start <id> --kind <cli> -- <flags>` then one `agent prompt` line "Read <task>/briefs/<id>.prompt and follow it". No `-p`, `exec` or `run`.
-  - Flags: claude `--dangerously-skip-permissions -n <id>`; codex `-C <wd>` plus `-c projects."<dir>".trust_level="trusted"` (repo and worktree) to skip the trust dialog; opencode `--auto -s <sid>`, model through `OPENCODE_CONFIG_CONTENT` in the tab env (the TUI has no `-m`).
-  - Done is a handoff ending in `## Checklist` (polled every `DEVKIT_POLL`, then `DEVKIT_GRACE`; with `DEVKIT_IDLE_WAIT=0` any non-empty handoff once the agent stops working), then the tab closes. A failed start, a timeout, a pane gone, or an agent unknown to herdr, for 3 polls with no handoff (`failed`) and a spawn killed by TERM/INT/HUP all write the stub from `herdr pane read`, notify, then close the tab, so no stale tab is left (`DEVKIT_VIEW_KEEP=1` keeps and records it for `--close-views`). A tab that cannot be created while herdr is up is a loud `failed`, never a quiet headless run. Agent state alone is never done; an idle agent only starts the idle guard below.
-  - A scout that changes files in a tab is a ledger warning, not `violation` (a person may type there). `DEVKIT_MODE=headless` or herdr down keeps the old path; `interactive` without herdr exits 2.
-  - Task list guard: the short `agent prompt` line repeats the checklist instruction ("before any other tool call", naming TaskCreate, TodoWrite, update_plan, todowrite). After `DEVKIT_NUDGE_WAIT` seconds spawn reads the pane; if no task list is drawn it re-sends the instruction once and ledgers a `nudge` row. claude tabs get `CLAUDE_CODE_ENABLE_TODO_TOOLS=1`, without which no task tools exist.
-  - Idle guard: done means a handoff ending in `## Checklist`. An agent idle (herdr `idle` or `done`; never `blocked` or `unknown`, so no keystroke lands in a dialog) for `DEVKIT_IDLE_WAIT` seconds without one gets one prompt to finish; idle again for as long, the run fails and keeps any draft handoff.
+- Also: `--doctor` (CLIs installed, adapter flags still valid), `--close-views` (close kept views).
+- View driver (`bin/view`): `spawn` calls nine `view_*` functions and holds no backend call itself. `view_pick` reads `DEVKIT_VIEW`: `herdr` (default), `rex`, `auto` or `off`. `auto` picks Rex when `REX_SESSION` is set and `rex ls` answers for it, else herdr when `herdr tab list` answers, else headless. A forced backend that is down exits 2, never a silent fallback. `view_open`, `view_start`, `view_prompt`, `view_state`, `view_alive`, `view_read`, `view_close` and `view_notify` dispatch to `bin/view-herdr`, `bin/view-rex` or `bin/view-headless`. A kept view is recorded in `run/<id>.tab` with its backend in `run/<id>.be`, so `--close-views` closes a herdr tab with `tab close` and a Rex window with `rex window close`; headless keeps nothing.
+- Herdr view: the tab tails the worker log. The opencode adapter names its session (`ses_dk_*`) and the tab attaches to it with `opencode -s <id>` instead, so the new tab runs the agent; a session that never appears falls back to the log tail.
+- Rex view: `rex window new -s <REX_SESSION> "<id> · <cli> · <shape>" -c <cwd> --focus=false --keep-open --json -- <launcher>` opens the worker as an interactive TUI in a window (tab) of the parent session, in the background so the user's pane keeps focus. `REX_SESSION` is always passed explicitly, never the selected session. Status comes from Rex program status (OSC 7501; claude, codex and opencode report it). opencode has no `done`, so idle after working means finished; the handoff file still confirms. Needs Rex 0.1.0-preview.37+. Codex shows its trust prompt on first launch in an untrusted dir, and opencode needs a model that works with `opencode run` (`"model"` in `~/.config/opencode/opencode.jsonc`; dev-kit hardcodes none).
+- Interactive (`DEVKIT_MODE`, default `auto`): with a view backend up and a real CLI (claude, codex, opencode; never `fake`, never `DEVKIT_VIEW=off`), the worker is the normal TUI in a Rex window or herdr tab, so its todo or plan panel shows. Flow: herdr runs `tab create --env` (depth, task, dir, push-guard pair and set knobs; the pane shell is herdr's, so spawn's exports do not reach it) then `agent start <id> --kind <cli> -- <flags>` then one `agent prompt` line "Read <task>/briefs/<id>.prompt and follow it"; Rex runs the launcher as the window command, then `rex send` and `send-key enter` for the same line. No `-p`, `exec` or `run`.
+  - Flags: claude `--dangerously-skip-permissions -n <id>`; codex `-C <wd>` plus `-c projects."<dir>".trust_level="trusted"` (repo and worktree) to skip the trust dialog; opencode `--auto -s <sid>`, model through `OPENCODE_CONFIG_CONTENT` in the view env (the TUI has no `-m`).
+  - Done is a handoff ending in `## Checklist` (polled every `DEVKIT_POLL`, then `DEVKIT_GRACE`; with `DEVKIT_IDLE_WAIT=0` any non-empty handoff once the agent stops working), then the view closes. A failed start, a timeout, a view gone, or an agent unknown to the backend, for 3 polls with no handoff (`failed`) and a spawn killed by TERM/INT/HUP all write the stub from `view_read`, notify, then close the view, so no stale view is left (`DEVKIT_VIEW_KEEP=1` keeps and records it for `--close-views`). A view that cannot be opened while a backend is up is a loud `failed`, never a quiet headless run. Agent state alone is never done; an idle agent only starts the idle guard below.
+  - A scout that changes files in a view is a ledger warning, not `violation` (a person may type there). `DEVKIT_MODE=headless` or no backend up keeps the headless path; `interactive` without a backend exits 2.
+  - Task list guard: the short `agent prompt` line repeats the checklist instruction ("before any other tool call", naming TaskCreate, TodoWrite, update_plan, todowrite). After `DEVKIT_NUDGE_WAIT` seconds spawn reads the pane; if no task list is drawn it re-sends the instruction once and ledgers a `nudge` row. claude workers get `CLAUDE_CODE_ENABLE_TODO_TOOLS=1`, without which no task tools exist.
+  - Idle guard: done means a handoff ending in `## Checklist`. An agent idle (normalized `idle`: herdr idle or done; Rex idle or done, which for opencode means idle after working; never `blocked` or `unknown`, so no keystroke lands in a dialog) for `DEVKIT_IDLE_WAIT` seconds without one gets one prompt to finish; idle again for as long, the run fails and keeps any draft handoff.
   - Eval: `evals/spawn-interactive.sh` (manual, costs tokens; `--list` shows the cases; runs from a worker too: it uses its own sandbox DEVKIT_DIR and drops the inherited depth and task) spawns a trivial scout per installed CLI and asserts tab created, agent detected, ticked `## Checklist`, tab closed, exit 0. `tests/spawn-eval.test.sh` checks its scoring with fakes.
   - opencode todo panel: needs `experimental.todo` in the global opencode config (install.sh sets it); `--doctor` warns when it is missing.
-- Owns: `<task>/handoffs/<id>.{md,log,last}`, `<task>/briefs/<id>.prompt`, `<task>/run/<id>.{status,timedout,tab,checklist}`, `<task>/run/<id>.claim/`, `<task>/wt/<id>/`, repo-wide `.devkit/run/slot.N/`.
+- Owns: `<task>/handoffs/<id>.{md,log,last}`, `<task>/briefs/<id>.prompt`, `<task>/run/<id>.{status,timedout,tab,be,checklist,launch}`, `<task>/run/<id>.claim/`, `<task>/wt/<id>/`, repo-wide `.devkit/run/slot.N/`.
 
 ```mermaid
 sequenceDiagram
@@ -94,7 +96,7 @@ sequenceDiagram
   S->>S: claim slot (per-slot lock around mkdir and the pid write, up to the worker cap)
   S->>S: optional git worktree devkit/task-id
   S->>S: push guard (dead pushurl), build CLI command, status=running
-  S->>W: launch (interactive TUI in a herdr tab; headless, stdin closed, log to handoffs/id.log, as the fallback)
+  S->>W: launch (interactive TUI in a Rex window or herdr tab; headless, stdin closed, log to handoffs/id.log, as the fallback)
   S-->>S: timeout guard (TERM, then KILL after 5 s)
   W->>L: bin/ledger rows for its decisions
   W->>S: writes handoffs/id.md
@@ -104,7 +106,7 @@ sequenceDiagram
 ```
 
 - States: `done`, `failed` (non-zero exit or no handoff), `timeout`, `violation` (a scout changed HEAD, tracked content or untracked files outside `.devkit/`; checked by content hash, so commits and repeat edits count).
-- Interrupt (INT, TERM, HUP): spawn stops the worker and its children, closes the herdr tab (or records it under `DEVKIT_VIEW_KEEP`), frees the slot, and writes `killed` to the status and the ledger.
+- Interrupt (INT, TERM, HUP): spawn stops the worker and its children, closes the view (or records it under `DEVKIT_VIEW_KEEP`), frees the slot, and writes `killed` to the status and the ledger.
 - Failure modes: spawn past the nesting limit (see env table) exits 3; a second spawn of a live id exits 2 with `already running`; bad knob values, unknown CLI, bad id or unreadable brief exits 2; worktree failure exits 1. Timeout or interrupt signals the worker's whole process group (TERM, then KILL); a descendant that calls setsid or setpgrp to leave the group survives. `bin/spawn` re-executes itself from a private copy (`$TMPDIR/dk-spawn.*`, unlinked at start) so editing the script or switching the main checkout's branch mid-run cannot crash a live spawn; the copy reads `bin/defaults` and `bin/ledger` from the original dir. A `kill -9` of spawn runs no cleanup: the slot and the id claim stay counted while the worker lives (both record the worker pid), so a retry cannot start a second worker; once the worker is gone a dead owner's claim and slot are reclaimed.
 
 Defaults live in `bin/defaults` (an env var of the same name overrides it); `tests/defaults.test.sh` keeps this table equal to them.
@@ -123,15 +125,15 @@ Defaults live in `bin/defaults` (an env var of the same name overrides it); `tes
 | `DEVKIT_STOP_TIMEOUT` | 10 s | Cap on `opencode session delete` at worker exit (at least 1; TERM, then KILL) |
 | `DEVKIT_SAFE` | unset | Restricted permissions instead of skipping them |
 | `DEVKIT_DRYRUN` | unset | Print the CLI command and exit |
-| `DEVKIT_VIEW` | herdr | `off` disables the tab; `DEVKIT_VIEW_KEEP=1` keeps it; `DEVKIT_VIEW_NOTIFY=all` notifies on success |
-| `DEVKIT_MODE` | auto | `auto` runs claude, codex and opencode as its interactive TUI in a herdr tab when herdr is up; `headless` forces `-p`; `interactive` fails (exit 2) without herdr |
+| `DEVKIT_VIEW` | herdr | View backend: `herdr`, `rex`, `auto` (Rex inside a Rex pane, else herdr when it is up, else headless) or `off` (headless). A forced backend that is down exits 2. `DEVKIT_VIEW_KEEP=1` keeps a finished view (`--close-views` closes it); `DEVKIT_VIEW_NOTIFY=all` notifies on success |
+| `DEVKIT_MODE` | auto | `auto` runs claude, codex and opencode as its interactive TUI in a Rex window or herdr tab when a view backend is up; `headless` forces `-p`; `interactive` fails (exit 2) without one |
 | `DEVKIT_POLL` | 2 | Seconds between handoff checks in interactive mode |
 | `DEVKIT_GRACE` | 10 | Seconds an interactive worker may keep writing after its handoff appears |
 | `DEVKIT_NUDGE_WAIT` | 20 | Seconds after launch an interactive worker may go without a task list on screen before spawn re-sends the checklist instruction once (ledgered as `nudge`); 0 disables |
 | `DEVKIT_IDLE_WAIT` | 60 | Seconds an interactive worker may sit idle with no final handoff (one ending in `## Checklist`) before spawn nudges it once (ledgered as `nudge`); idle that long again fails the run as `idle without final handoff`; 0 disables and an idle agent with any handoff counts as done |
 | `DEVKIT_WAIT` | 100 | Seconds `reconcile --wait` polls before giving up (exit 1); raise it (`DEVKIT_WAIT=3600`) for the one host-tracked background waiter the stop gate asks for; a detached `nohup`/`&` run is untracked and never wakes you |
 | `DEVKIT_GATE_POLL` | 5 | Seconds between `reconcile --wait` polls |
-| `DEVKIT_VIEW_CLOSE_DELAY` | 2 | Seconds a finished worker's tab stays open before it closes |
+| `DEVKIT_VIEW_CLOSE_DELAY` | 2 | Seconds a finished worker's view stays open before it closes |
 | `DEVKIT_DEPTH` | parent depth + 1 in workers (main agent is 0) | `spawn` refuses at `DEVKIT_MAX_DEPTH` (exit 3) |
 
 | CLI | Command built | Restricted mode (`DEVKIT_SAFE`) |
@@ -343,7 +345,7 @@ Recipes are one line each in `recipes/index.md` as `name: when to use`; a recipe
 
 **Delegate**
 1. The main agent writes a brief and runs `bin/spawn` (own background command per worker, up to the worker cap).
-2. The worker runs (interactive in a herdr tab, headless as the fallback) in its own worktree with push URLs disabled (a guardrail against accidents, not a sandbox).
+2. The worker runs (interactive in a Rex window or herdr tab, headless as the fallback) in its own worktree with push URLs disabled (a guardrail against accidents, not a sandbox).
 3. It writes a handoff; spawn records the status and a ledger row.
 4. The main agent reads only the handoff, verifies a claim, and merges any branch itself.
 

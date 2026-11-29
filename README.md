@@ -24,7 +24,7 @@ Ask in plain words and run `/dev-mode`, which picks the playbook. Name one to sk
 | `dev-debug` | "login test fails", "crashes on empty input" | recon, hypotheses, repro, root cause, doubt, regression test, fix options, fix, review | a fix and its failing-then-passing test |
 | `dev-research` | "compare Redis and Postgres", "how does auth work" | grill, research plus external standard pass, checkpoint, report with labeled options | `report.md` with a build handoff, plus `report.html` for systems |
 | `dev-review` | "review my branch" | Standards and Spec scouts in parallel, blast radius | findings with file:line |
-| `dev-spawn` | "open a codex instance and run X" | one worker per task (interactive herdr tab, headless fallback) on claude, codex or opencode | a short handoff with evidence |
+| `dev-spawn` | "open a codex instance and run X" | one worker per task (interactive view: Rex window or herdr tab, headless fallback) on claude, codex or opencode | a short handoff with evidence |
 | `dev-eval` | "did that skill change help?" | blind candidate runs, a blind judge, a recommendation | a verdict: promote, drop or rerun |
 | `dev-learn` | "learn from this" | dedupes queued lessons, drafts a library change on a branch | a diff you approve |
 | `dev-formal-verification-skill` (support skill, not a route) | "should I model this race?" | triage: no model builds one, a drifted model gets maintained, a chart-only request runs TLC and tlachart | the right pass, with the promise and its exclusions |
@@ -67,14 +67,17 @@ Workers skip permission prompts. Push URLs are disabled to stop accidents; that 
 
 | Variable | Effect |
 |---|---|
-| `DEVKIT_VIEW=off` | no herdr tabs for workers |
-| `DEVKIT_MODE` | `auto` runs claude, codex and opencode as their interactive TUI in a herdr tab when herdr is up; `headless` forces `-p`; `interactive` fails (exit 2) without herdr |
+| `DEVKIT_VIEW` | where workers show: `herdr` (default), `rex`, `auto` or `off`. `auto` picks Rex inside a Rex pane, else herdr when it is up, else headless. A forced backend that is down exits 2 instead of falling back to headless; `off` is headless |
+| `DEVKIT_MODE` | `auto` runs claude, codex and opencode as their interactive TUI in a Rex window or herdr tab when a backend is up; `headless` forces `-p`; `interactive` fails (exit 2) without a backend |
+| `DEVKIT_VIEW_KEEP=1` | keep a finished worker's view; `spawn --close-views` closes the kept ones |
 | `DEVKIT_POLL`, `DEVKIT_GRACE` | seconds between handoff checks in interactive mode (2); seconds a worker may keep writing after its handoff appears (10) |
 | `DEVKIT_NUDGE_WAIT` | seconds after launch an interactive worker may go without a task list on screen before spawn re-sends the checklist instruction once (20); 0 disables |
 | `DEVKIT_IDLE_WAIT` | seconds an interactive worker may sit idle with no final handoff before spawn nudges it once; idle that long again fails the run; 0 disables |
 | `DEVKIT_MODEL` | model name for workers (cheaper runs) |
 | `DEVKIT_SAFE=1` | restricted worker permissions |
 | `DEVKIT_TIMEOUT`, `DEVKIT_MAX_WORKERS`, `DEVKIT_MAX_LEADS`, `DEVKIT_MAX_DEPTH`, `DEVKIT_CHILD_WAIT`, `DEVKIT_STOP_TIMEOUT` | hung-worker timeout, live workers, live leads, nesting depth, nested slot wait, cap on the opencode session delete; defaults are in the ARCHITECTURE.md env table |
+
+Views: `rex` opens the worker as an interactive TUI in a Rex window (tab) of the parent session, labelled `<id> · <cli> · <shape>` and opened with `--focus=false` so your pane keeps focus; `herdr` uses a tab as before; `off` runs headless. Status comes from Rex program status (OSC 7501, reported by claude, codex and opencode); opencode has no done state, so idle after working means finished and the handoff file confirms it. Rex needs 0.1.0-preview.37+. Codex's first launch in an untrusted dir shows its trust prompt. opencode needs a model that works with `opencode run`: set `"model"` in `~/.config/opencode/opencode.jsonc`; dev-kit never hardcodes one.
 
 ## Under the hood
 ![Detailed architecture](docs/architecture.svg)
