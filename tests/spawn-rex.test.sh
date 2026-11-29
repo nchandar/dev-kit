@@ -30,7 +30,12 @@ echo "$*" >> "$REX_LOG"
 [ "${1:-}" != new ] || { echo "FORBIDDEN new $*" >> "$REX_LOG"; exit 9; }
 [ ! -e "$REX_LOG.dead" ] || exit 1 # STUB_DIE: rex is gone once the prompt was sent
 case "${1:-}" in
-  session) [ "${2:-}" = inspect ] || exit 3; [ -z "${STUB_REX_DOWN:-}" ] || exit 1;;
+  --version) echo "${STUB_REX_VERSION:-rex 9.9.9}"; exit 0;;
+  --help) if [ -n "${STUB_REX_HELP:-}" ]; then cat "$STUB_REX_HELP"; else printf 'Other:\n  capture     Print a screen\n  send-key    Send keys\n'; fi; exit 0;;
+  session) case "${2:-}" in
+    inspect) [ -z "${STUB_REX_DOWN:-}" ] || exit 1;;
+    help|--help|-h) if [ -n "${STUB_REX_HELP:-}" ]; then cat "$STUB_REX_HELP"; else printf 'Commands:\n  inspect   Inspect a session\n'; fi; exit 0;;
+    *) exit 3;; esac;;
   window) case "${2:-}" in
     new) [ -z "${STUB_OPEN_FAIL:-}" ] || { echo "${STUB_OPEN_OUT:-boom: window new}" >&2; exit 1; }
       shift 2; wid=${STUB_WID:-win1} bid=${STUB_BID:-blk1} cwd=; cmd=()
@@ -46,6 +51,7 @@ case "${1:-}" in
         ( cd "$cwd" 2>/dev/null && exec "${cmd[@]}" ) >/dev/null 2>&1 &
         echo $! > "$REX_LOG.win.$wid"
       fi;;
+    help|--help|-h) if [ -n "${STUB_REX_HELP:-}" ]; then cat "$STUB_REX_HELP"; else printf 'Commands:\n  new       Create a window\n'; fi; exit 0;;
     close) wid=${!#}; p="$REX_LOG.win.$wid"
       [ ! -s "$p" ] || { kill "$(cat "$p")" 2>/dev/null; rm -f "$p"; };;
     *) exit 3;;
@@ -63,6 +69,7 @@ case "${1:-}" in
       [ -z "${STUB_STATUS_FILE:-}" ] || [ ! -s "$STUB_STATUS_FILE" ] || st=$(cat "$STUB_STATUS_FILE")
       printf '{"records":[{"id":"","state":"%s","app":"claude"}]}\n' "$st";;
     inspect) [ -z "${STUB_GONE:-}" ] || exit 1;;
+    help|--help|-h) if [ -n "${STUB_REX_HELP:-}" ]; then cat "$STUB_REX_HELP"; else printf 'Commands:\n  call      Call a block method\n'; fi; exit 0;;
     *) exit 3;;
   esac;;
   capture) printf '%s\n' "${STUB_PANE:-last screen line}";;
@@ -280,6 +287,18 @@ al_n=$(awk -v n="${sn:-0}" 'NR>n && /^block inspect/' "$REX_LOG" | wc -l | tr -d
 ok "poll cost: state=$st_n alive=$al_n, at most 2 per cycle" '[ $rc -ne 0 ] && [ "$al_n" -ge 2 ] && [ "$st_n" -le "$al_n" ] && [ $(( al_n - st_n )) -le 1 ]'
 }
 
+# --- doctor: an optional rex line, its version, and a WARN for a missing subcommand
+sec_doctor() {
+out=$( export PATH="$hs:$PATH"; "$spawn" --doctor 2>&1 ); rc=$?
+ok "doctor: rex is reported with its version and ok" 'echo "$out" | grep -qE "^rex +rex 9\.9\.9 +ok$"'
+p=""; for d in ${PATH//:/ }; do [ -x "$d/rex" ] || p="$p:$d"; done
+out=$( PATH="${p#:}" "$spawn" --doctor 2>&1 ); rc=$?
+ok "doctor: a missing rex is not an error (optional tool)" '[ $rc -eq 0 ] && echo "$out" | grep -q "^rex.*not installed (optional)"'
+printf 'Commands:\n  new       Create a window\n  inspect   Inspect a session\nOther:\n  capture\n  send-key\n' > "$base/help.txt"
+out=$( export PATH="$hs:$PATH"; STUB_REX_HELP="$base/help.txt" "$spawn" --doctor 2>&1 ); rc=$?
+ok "doctor: an old rex warns by name without failing" 'echo "$out" | grep -qE "^rex +.*WARN lacks .block call." && [ $rc -eq 0 ]'
+}
+
 # --- one section: own scratch repo, DEVKIT_DIR, task and logs; a section that dies without a count fails the suite
 section() { # name fn: counters named past the section bodies so a body cannot clobber them
   ( sec_pass=0; sec_fail=0
@@ -300,11 +319,11 @@ group() { for s in "$@"; do section "$s" "sec_$s"; done; }
 group happy failures ready &
 group idle gone drop poll &
 group timeout keep hostile signals &
-group select &
+group select doctor &
 wait
 
 # fixed merge order: the log order and the count do not depend on which group finished first
-for s in happy failures ready idle gone drop timeout keep hostile select signals poll; do
+for s in happy failures ready idle gone drop timeout keep hostile doctor select signals poll; do
   cat "$t/$s.log"
   if read -r sec_pass sec_fail < "$t/$s.cnt" 2>/dev/null; then pass=$((pass+sec_pass)); fail=$((fail+sec_fail)); else fail=$((fail+1)); echo "FAIL section $s crashed"; fi
 done
