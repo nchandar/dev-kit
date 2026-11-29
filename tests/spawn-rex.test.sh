@@ -92,8 +92,8 @@ printf 'env: task=%s depth=%s worker=%s dir=%s safe=%s model=%s cwd=%s\n' "${DEV
 case " $* " in
   *" -p "*) hf=$(printf '%s\n' "$*" | sed -n 's/.*to this absolute path: \(.*\)$/\1/p' | head -1)
     [ -z "$hf" ] || printf 'headless handoff\n## Checklist\n- [x] 1. done\n' > "$hf";;
+  *) while :; do sleep 0.2; done;; # sleep-ok: the stub TUI lives until the stub window close kills it
 esac
-while :; do sleep 0.2; done # sleep-ok: the stub TUI lives until the stub window close kills it
 S
 chmod +x "$hs/claude"
 cat > "$hs/herdr" <<'S'
