@@ -27,7 +27,7 @@ VIEW_BE=
 view_pick_bad() { echo "spawn: $1" >&2; exit 2; }
 view_probe_rex() { # a Rex session that answers; no session, no rex or a failed probe is just "no"
   [ -n "${REX_SESSION:-}" ] || return 1
-  rex --timeout 3s ls -s "$REX_SESSION" >/dev/null 2>&1
+  rex --timeout 3s session inspect "$REX_SESSION" >/dev/null 2>&1 # real rex has no `ls -s`; this exits 3 for an unknown session
 }
 view_pick() { # sets VIEW_BE; rc 0 when a visible backend answered, 1 when the view is headless
   VIEW_BE=headless

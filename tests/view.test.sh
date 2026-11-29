@@ -28,12 +28,14 @@ esac
 exit
 S
 chmod +x "$hs/herdr"
-# stub rex: only the selection probe is used in this slice (--timeout 3s ls -s SESSION); REX_DOWN=1 fails it
+# stub rex: the selection probe is `--timeout 3s session inspect SESSION`; REX_DOWN=1 fails it. Real rex has no
+# `ls -s` (live: "unknown shorthand flag: 's' in -s", rc 2), so the stub rejects it the same way
 cat > "$hs/rex" <<'S'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$RLOG"
 case "$*" in
-  "--timeout 3s ls -s "*) exit "${REX_DOWN:-0}";;
+  "--timeout 3s session inspect "*) exit "${REX_DOWN:-0}";;
+  "--timeout 3s ls -s "*) exit 2;;
 esac
 exit
 S
@@ -119,7 +121,7 @@ ok "select: DEVKIT_VIEW=herdr is today's rule: down means headless, no error" '[
 ok "select: an unknown DEVKIT_VIEW names every allowed value" '[ $rc -eq 2 ] && grep -q "auto" "$t/sel.err" && grep -q "rex" "$t/sel.err" && grep -q "herdr" "$t/sel.err" && grep -q "off" "$t/sel.err"'
 # --- probes: rex only when a session is set and a backend would use it; off and today's unset rule never probe rex
 : > "$VLOG"; : > "$RLOG"; out=$(selcase rex ses_x 0 0)
-ok "probe: a rex selection probes once, --timeout 3s ls -s the session" '[ "$out" = up:rex ] && grep -qx -- "--timeout 3s ls -s ses_x" "$RLOG" && [ "$(wc -l < "$RLOG" | tr -d " ")" = 1 ] && [ ! -s "$VLOG" ]'
+ok "probe: a rex selection probes once, --timeout 3s session inspect the session" '[ "$out" = up:rex ] && grep -qx -- "--timeout 3s session inspect ses_x" "$RLOG" && [ "$(wc -l < "$RLOG" | tr -d " ")" = 1 ] && [ ! -s "$VLOG" ]'
 : > "$VLOG"; : > "$RLOG"; out=$(selcase auto "" 0 0)
 ok "probe: auto without REX_SESSION never runs rex, asks herdr" '[ "$out" = up:herdr ] && [ ! -s "$RLOG" ] && grep -qx "tab list" "$VLOG"'
 : > "$VLOG"; : > "$RLOG"; out=$(selcase "" ses_x 0 0)
