@@ -179,11 +179,20 @@ STUB_KEY_FAIL=1 px "hello there" >/dev/null 2>&1; rc=$?
 ok "rex prompt: a failed enter exits non-zero"            '[ $rc -ne 0 ]'
 out=$(runx view_prompt p9 "x"); rc=$?
 ok "rex prompt: no block from open means no send, rc 1"   '[ -z "$out" ] && [ $rc -ne 0 ]'
-# readiness: a blocked dialog gets no keystroke, and the reason names the state
+# readiness: a blocked dialog or a still-starting TUI gets no keystroke; a working agent does (the
+# todo nudge lands while the worker is busy), and the deadline names the state it saw
+stfile '{"records":[{"state":"working","app":"claude"}]}'; : > "$VLOG"
+ok "rex prompt: a working agent is ready and sends"       '[ "$(px "hello there" 2>/dev/null; echo rc=$?)" = "rc=0" ] && grep -q "^send " "$VLOG" && grep -q "^send-key " "$VLOG"'
+stfile '{"records":[{"state":"idle","app":"claude"}]}'; : > "$VLOG"
+ok "rex prompt: an idle agent is ready and sends"         '[ "$(px "hello there" 2>/dev/null; echo rc=$?)" = "rc=0" ] && grep -q "^send " "$VLOG"'
 stfile '{"records":[{"state":"blocked","app":"claude"}]}'; : > "$VLOG"
-out=$(DEVKIT_VIEW_READY=1 px "hello there" 2>&1); rc=$?
-ok "rex prompt: a blocked agent at the deadline is refused by name" '[ $rc -ne 0 ] && echo "$out" | grep -q "agent not ready (state=blocked)"'
+s=$(date +%s); out=$(DEVKIT_VIEW_READY=1 px "hello there" 2>&1); rc=$?; el=$(( $(date +%s) - s ))
+ok "rex prompt: a blocked agent waits, then is refused by name" '[ $rc -ne 0 ] && echo "$out" | grep -q "agent not ready (state=blocked)" && [ "$el" -ge 1 ]'
 ok "rex prompt: a blocked agent gets no send and no enter" '! grep -q "^send" "$VLOG"'
+stfile '{"records":[{"id":"ses_only","state":"idle","app":"claude"}]}'; : > "$VLOG"
+s=$(date +%s); out=$(DEVKIT_VIEW_READY=1 px "hello there" 2>&1); rc=$?; el=$(( $(date +%s) - s ))
+ok "rex prompt: no app-level record waits, then fails with state=unknown" '[ $rc -ne 0 ] && echo "$out" | grep -q "agent not ready (state=unknown)" && [ "$el" -ge 1 ]'
+ok "rex prompt: no record gets no send and no enter"      '! grep -q "^send" "$VLOG"'
 stfile '{"records":[{"state":"done","app":"claude"}]}'
 ok "rex prompt: a done state is ready and sends"          '[ "$(px "hello there" 2>/dev/null; echo rc=$?)" = "rc=0" ] && grep -q "^send " "$VLOG"'
 

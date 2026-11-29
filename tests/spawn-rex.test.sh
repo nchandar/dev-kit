@@ -53,6 +53,7 @@ case "${1:-}" in
   block) case "${2:-}" in
     call) case " $* " in *" program_status "*) ;; *) exit 3;; esac
       [ -z "${STUB_STATUS_FAIL:-}" ] || exit 4
+      if [ -n "${STUB_STATUS_JSON:-}" ]; then [ ! -s "$STUB_STATUS_JSON" ] || cat "$STUB_STATUS_JSON"; exit 0; fi
       st=${STUB_AGENT_STATUS:-idle}
       [ -z "${STUB_STATUS_FILE:-}" ] || [ ! -s "$STUB_STATUS_FILE" ] || st=$(cat "$STUB_STATUS_FILE")
       printf '{"records":[{"id":"","state":"%s","app":"claude"}]}\n' "$st";;
@@ -64,6 +65,7 @@ case "${1:-}" in
     txt=${!#}
     i=0; while [ $i -lt 200 ] && [ ! -e "$REX_LOG.cli.up" ]; do sleep 0.05; i=$((i+1)); done # sleep-ok: bounded wait for the launcher's CLI
     [ -z "${STUB_AFTER_SEND_STATUS:-}" ] || [ -z "${STUB_STATUS_FILE:-}" ] || printf '%s\n' "$STUB_AFTER_SEND_STATUS" > "$STUB_STATUS_FILE"
+    [ -z "${STUB_AFTER_SEND_JSON:-}" ] || [ -z "${STUB_STATUS_JSON:-}" ] || printf '%s\n' "$STUB_AFTER_SEND_JSON" > "$STUB_STATUS_JSON"
     pf=$(printf '%s' "$txt" | sed -n 's/^Read \(.*\) and follow it.*/\1/p')
     [ -z "${STUB_EDIT:-}" ] || echo edited >> f.txt
     # STUB_FIX: the idle nudge (a prompt naming the final handoff) makes the worker finish
@@ -138,15 +140,22 @@ ok "rex: a failed send is agent prompt rejected, with no enter sent" '[ $rc -ne 
 ok "rex: a prompt failure still closes the window and removes the launcher" 'grep -q "^window close -s ses_s4 win1$" "$REX_LOG" && [ ! -e $TD/run/p1.launch ]'
 }
 
-# --- readiness gate: the state must be idle or done before any keystroke
+# --- readiness gate: working, idle and done are ready; a blocked dialog or no record never gets a keystroke
 sec_ready() {
-STUB_AGENT_STATUS=blocked DEVKIT_VIEW_READY=1 irun "$spawn" rb1 claude "$t/brief.md" 2>/dev/null; rc=$?
+echo blocked > "$base/rb1.status"
+STUB_STATUS_FILE="$base/rb1.status" DEVKIT_VIEW_READY=1 irun "$spawn" rb1 claude "$t/brief.md" 2>/dev/null; rc=$?
 ok "rex: a blocked agent at the readiness deadline fails with state=blocked" '[ $rc -ne 0 ] && grep -q "^failed" $TD/run/rb1.status && grep -q "agent not ready (state=blocked)" $TD/handoffs/rb1.md'
 ok "rex: a blocked agent gets no keystroke at all" '! grep -q "^send " "$REX_LOG" && ! grep -q "^send-key" "$REX_LOG"'
-STUB_AGENT_STATUS=working DEVKIT_VIEW_READY=1 irun "$spawn" rb2 claude "$t/brief.md" 2>/dev/null; rc=$?
-ok "rex: still working at the readiness deadline fails with state=working" '[ $rc -ne 0 ] && grep -q "agent not ready (state=working)" $TD/handoffs/rb2.md'
-STUB_STATUS_FAIL=1 DEVKIT_VIEW_READY=1 irun "$spawn" rb3 claude "$t/brief.md" 2>/dev/null; rc=$?
-ok "rex: an unreadable state at the deadline fails with state=unknown" '[ $rc -ne 0 ] && grep -q "agent not ready (state=unknown)" $TD/handoffs/rb3.md'
+echo working > "$base/rb2.status"
+STUB_STATUS_FILE="$base/rb2.status" STUB_AFTER_SEND_STATUS=idle STUB_DROP=0 DEVKIT_VIEW_READY=1 irun "$spawn" rb2 claude "$t/brief.md"; rc=$?
+ok "rex: a working agent is ready; the prompt is sent while it works" '[ $rc -eq 0 ] && grep -q "^done" $TD/run/rb2.status && grep -q "^send " "$REX_LOG"'
+STUB_AGENT_STATUS=done STUB_DROP=0 DEVKIT_VIEW_READY=1 irun "$spawn" rb3 claude "$t/brief.md"; rc=$?
+ok "rex: a done state is ready and the run reaches the handoff" '[ $rc -eq 0 ] && grep -q "^done" $TD/run/rb3.status && grep -q "^send " "$REX_LOG"'
+STUB_STATUS_FAIL=1 DEVKIT_VIEW_READY=1 irun "$spawn" rb5 claude "$t/brief.md" 2>/dev/null; rc=$?
+ok "rex: an unreadable state at the deadline fails with state=unknown" '[ $rc -ne 0 ] && grep -q "agent not ready (state=unknown)" $TD/handoffs/rb5.md && ! grep -q "^send " "$REX_LOG"'
+printf '%s\n' '{"records":[{"id":"ses_only","state":"idle","app":"claude"}]}' > "$base/rb6.status"
+STUB_STATUS_JSON="$base/rb6.status" DEVKIT_VIEW_READY=1 irun "$spawn" rb6 claude "$t/brief.md" 2>/dev/null; rc=$?
+ok "rex: no app-level record (only a session one) waits, then fails with state=unknown" '[ $rc -ne 0 ] && grep -q "agent not ready (state=unknown)" $TD/handoffs/rb6.md && ! grep -q "^send " "$REX_LOG"'
 echo blocked > "$base/rb4.status"
 ( sleep 1; echo idle > "$base/rb4.status.new"; mv "$base/rb4.status.new" "$base/rb4.status" ) >/dev/null 2>&1 & # sleep-ok: the case's own scripted state flip
 STUB_STATUS_FILE="$base/rb4.status" STUB_DROP=0 DEVKIT_VIEW_READY=5 irun "$spawn" rb4 claude "$t/brief.md"; rc=$?
