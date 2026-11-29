@@ -161,7 +161,7 @@ ok "rex open: a pair without = is rejected by name"      '[ "$out" = "rc=1 err=b
 : > "$VLOG"
 ( export PATH="$hs:$PATH"; . "$here/bin/view-rex" || exit 99; . "$here/bin/view" || exit 99; VIEW_BE=rex
   view_open p1 claude ship /w tui /log "" ""; view_prompt p1 "hello there" ) >/dev/null 2>&1
-ok "rex prompt: send, sleep 0.5, then send-key enter"     '[ "$(tail -n 3 "$VLOG")" = "$(printf "send -s ses_t -b blk1 hello there\nsleep 0.5\nsend-key -s ses_t -b blk1 enter")" ]'
+ok "rex prompt: send, sleep 0.5, then send-key enter"     '[ "$(tail -n 3 "$VLOG")" = "$(printf "send -s ses_t -b blk1 hello there\nsleep 0.5\nsend-key -s ses_t -b blk1 enter")" ]' # sleep-ok: asserts the pause between send and enter
 : > "$VLOG"
 STUB_SEND_FAIL=1 px "hello there" >/dev/null 2>&1; rc=$?
 ok "rex prompt: a failed send exits non-zero, no key sent" '[ $rc -ne 0 ] && [ "$(tail -n 1 "$VLOG")" = "send -s ses_t -b blk1 hello there" ]'
