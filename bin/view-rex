@@ -71,15 +71,15 @@ view_rex_start() { # <id> <cli> <pane> [args...]: write the launcher the bootstr
   shift 3
   if [ -n "${DEVKIT_DRYRUN:-}" ]; then printf 'launch %s/%s.launch exec %s' "${VIEW_RUN_DIR:-}" "$id" "$cli"; printf ' %s' "$@"; echo; return 0; fi
   [ -n "${VIEW_RUN_DIR:-}" ] || return 1
-  tmp="$VIEW_RUN_DIR/$id.launch.tmp.$$"
-  ( umask 077 # the file holds the worker's env: private from its first byte, not only after the chmod
-    {
-      printf '#!/bin/sh\n'
-      [ -z "${view_rex_envs:-}" ] || printf '%s' "$view_rex_envs"
-      printf 'exec %s' "$(view_rex_q "$cli")"
-      for a in "$@"; do printf ' %s' "$(view_rex_q "$a")"; done
-      printf '\n'
-    } > "$tmp" ) || return 1
+  # a random name made by mktemp cannot be pre-planted as a symlink; the old pid-based name could
+  tmp=$(umask 077; mktemp "$VIEW_RUN_DIR/$id.launch.tmp.XXXXXX") || return 1
+  {
+    printf '#!/bin/sh\n'
+    [ -z "${view_rex_envs:-}" ] || printf '%s' "$view_rex_envs"
+    printf 'exec %s' "$(view_rex_q "$cli")"
+    for a in "$@"; do printf ' %s' "$(view_rex_q "$a")"; done
+    printf '\n'
+  } > "$tmp" || { rm -f "$tmp"; return 1; }
   chmod 700 "$tmp" || { rm -f "$tmp"; return 1; }
   mv -f "$tmp" "$VIEW_RUN_DIR/$id.launch" || { rm -f "$tmp"; return 1; }
 }

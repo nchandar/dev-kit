@@ -156,6 +156,11 @@ ok "rex start: the launcher is a sh script that execs the cli" 'head -n 1 "$run/
 ok "rex start: hostile env values reach the cli byte for byte (a trailing newline is not kept: the shell strips it)" '[ "$(cat "$t/out")" = "has space|a'\''b|\$(touch $t/pwned)|*?[x]" ]'
 ok "rex start: a \$(...) value is never run"             '[ ! -e "$t/pwned" ]'
 ok "rex start: args with spaces and quotes stay one word each" '[ "$(cat "$t/args")" = "$(printf "%s\n" --auto "two words" "q\"uote")" ]'
+: > "$t/hijack"; rm -f "$run/l2.launch"
+( export PATH="$hs:$PATH"; . "$here/bin/view-rex" || exit 99; . "$here/bin/view" || exit 99; VIEW_BE=rex
+  ln -s "$t/hijack" "$run/l2.launch.tmp.$$"
+  view_start l2 fakecli blk1 --auto ) >/dev/null 2>&1
+ok "rex start: a planted old temp-name symlink is not followed" '[ ! -s "$t/hijack" ] && [ -f "$run/l2.launch" ]'
 : > "$VLOG"
 out=$( ( unset VIEW_RUN_DIR; . "$here/bin/view-rex" || exit 99; view_rex_start b1 claude blk1 --auto ); rc=$?; echo "rc=$rc" )
 ok "rex start: without VIEW_RUN_DIR it fails and writes nothing" '[ "$out" = "rc=1" ]'
