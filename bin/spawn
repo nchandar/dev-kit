@@ -71,10 +71,24 @@ if [ "${1:-}" = --close-views ]; then # close views kept open by DEVKIT_VIEW_KEE
     bef=${f%.tab}.be; be=herdr; [ ! -f "$bef" ] || be=$(cat "$bef")
     case $be in rex|herdr|headless) ;; *) be=herdr;; esac # one word from our own file, never a dispatch target from disk
     sf=${f%.tab}.sess; sess=; [ ! -f "$sf" ] || sess=$(cat "$sf")
+    tab=$(cat "$f"); why=
+    # a record file is data: only an id in the backend's own shape may reach a close call, and a
+    # value that starts with a dash would be read as a flag
+    case $be in
+      rex) case $tab in window:*) case ${tab#window:} in ''|-*|*[!0-9A-Fa-f-]*) why=".tab value is not a rex window id";; esac;;
+             *) why=".tab value is not a rex window id";; esac;;
+      herdr) case $tab in ''|-*|*[!A-Za-z0-9:._-]*) why=".tab value is not a herdr tab id";; esac;;
+    esac
+    if [ -z "$why" ] && [ "$be" = rex ] && [ -n "$sess" ]; then
+      case $sess in
+        session:*) case ${sess#session:} in ''|-*|*[!0-9A-Fa-f-]*) why=".sess value is not a rex session id";; esac;;
+        -*|*[!A-Za-z0-9:._-]*) why=".sess value is not a rex session id or label";; esac
+    fi
+    if [ -n "$why" ]; then echo "spawn: $(basename "${f%.tab}"): record kept: $why" >&2; continue; fi
     if [ "$be" = rex ] && [ -z "$sess" ] && [ -z "${REX_SESSION:-}" ]; then # a close that cannot reach its session must not drop the record
       echo "spawn: $(basename "${f%.tab}"): no Rex session is recorded or set, so its window stays open; set REX_SESSION and run --close-views again" >&2; continue
     fi
-    REX_SESSION=${sess:-${REX_SESSION:-}} view_close "$(cat "$f")" "$be"; rm -f "$f" "$bef" "$sf"
+    REX_SESSION=${sess:-${REX_SESSION:-}} view_close "$tab" "$be"; rm -f "$f" "$bef" "$sf"
   done; exit 0
 fi
 if [ "${1:-}" = --prune ]; then # remove accepted workers' worktrees; dry run unless --yes, --discard waives only the merged check

@@ -11,6 +11,7 @@ unset REX_BLOCK # a developer's own Rex pane would make the selection probe list
 unset GIT_CONFIG_COUNT # a worker env carries the push guard: a scratch git repo must not inherit it
 for i in 0 1 2 3 4 5 6 7 8 9; do unset "GIT_CONFIG_KEY_$i" "GIT_CONFIG_VALUE_$i"; done
 export REX_SESSION=ses_s4 DEVKIT_VIEW=rex
+export WID=window:01a2247b-1c90-7ca6-8258-713f6cf52bdf # the stub's Rex window id, in the shape real rex reports
 here=$(cd "$(dirname "$0")/.." && pwd); spawn="$here/bin/spawn"
 pass=0; fail=0
 t=$(mktemp -d); trap 'pkill -f "$t/stub/claude" 2>/dev/null; rm -rf "$t"' EXIT
@@ -40,7 +41,7 @@ case "${1:-}" in
     *) exit 3;; esac;;
   window) case "${2:-}" in
     new) [ -z "${STUB_OPEN_FAIL:-}" ] || { echo "${STUB_OPEN_OUT:-boom: window new}" >&2; exit 1; }
-      shift 2; wid=${STUB_WID:-win1} bid=${STUB_BID:-blk1} cwd=; cmd=()
+      shift 2; wid=${STUB_WID:-$WID} bid=${STUB_BID:-blk1} cwd=; cmd=()
       while [ $# -gt 0 ]; do case $1 in
         -s|-c) [ "$1" = -c ] && cwd=$2; shift 2;;
         --) shift; while [ $# -gt 0 ]; do cmd+=("$1"); shift; done;;
@@ -149,7 +150,7 @@ ok "rex: the session is inspected, never rex new" 'grep -q "^session inspect ses
 ok "rex: the launcher starts the CLI in the workdir with DEVKIT_TASK, DEPTH and WORKER" 'grep -q "^env: task=$TA depth=1 worker=c1 .* cwd=$tp$" "$REX_LOG.cli"'
 ok "rex: VIEW_RUN_DIR stays in spawn, never the worker env" 'grep -qx "view_run_dir=unset" "$REX_LOG.cli"'
 ok "rex: one prompt line points at the prompt file, then enter" 'grep -q "^send -s ses_s4 -b blk1 Read $TD/briefs/c1.prompt and follow it" "$REX_LOG" && grep -q "^send-key -s ses_s4 -b blk1 enter$" "$REX_LOG"'
-ok "rex: the handoff drop closes the window; a done run sends no notification" 'grep -q "^window close -s ses_s4 win1$" "$REX_LOG" && ! grep -q "osascript" "$OSA_LOG"'
+ok "rex: the handoff drop closes the window; a done run sends no notification" 'grep -q "^window close -s ses_s4 $WID$" "$REX_LOG" && ! grep -q "osascript" "$OSA_LOG"'
 ok "rex: no .tab/.be is recorded when the window closes, and the launcher is gone" '[ ! -e $TD/run/c1.tab ] && [ ! -e $TD/run/c1.be ] && [ ! -e $TD/run/c1.launch ] && ! ls $TD/run/c1.launch.tmp.* >/dev/null 2>&1'
 }
 
@@ -171,10 +172,10 @@ STUB_OPEN_FAIL=1 STUB_OPEN_OUT='boom: no server' irun "$spawn" n1 claude "$t/bri
 ok "rex: an open failure is a loud failed run, never a quiet headless one" '[ $rc -ne 0 ] && grep -q "^failed" $TD/run/n1.status && grep -q "tab create failed: boom: no server" $TD/handoffs/n1.md && ! grep -q "^send" "$REX_LOG"'
 ok "rex: an open failure has no window to close and no launcher left" '! grep -q "^window close" "$REX_LOG" && [ ! -e $TD/run/n1.launch ]'
 STUB_NO_BLOCK=1 irun "$spawn" n3 claude "$t/brief.md" 2>/dev/null; rc=$?
-ok "rex: a window with no block fails, closes the window it opened" '[ $rc -ne 0 ] && grep -q "^failed" $TD/run/n3.status && grep -q "rex answered but gave no block" $TD/handoffs/n3.md && grep -q "^window close -s ses_s4 win1$" "$REX_LOG"'
+ok "rex: a window with no block fails, closes the window it opened" '[ $rc -ne 0 ] && grep -q "^failed" $TD/run/n3.status && grep -q "rex answered but gave no block" $TD/handoffs/n3.md && grep -q "^window close -s ses_s4 $WID$" "$REX_LOG"'
 STUB_SEND_FAIL=1 irun "$spawn" p1 claude "$t/brief.md" 2>/dev/null; rc=$?
 ok "rex: a failed send is agent prompt rejected, with no enter sent" '[ $rc -ne 0 ] && grep -q "^failed" $TD/run/p1.status && grep -q "agent prompt rejected" $TD/handoffs/p1.md && grep -q "^send " "$REX_LOG" && ! grep -q "^send-key" "$REX_LOG"'
-ok "rex: a prompt failure still closes the window and removes the launcher" 'grep -q "^window close -s ses_s4 win1$" "$REX_LOG" && [ ! -e $TD/run/p1.launch ]'
+ok "rex: a prompt failure still closes the window and removes the launcher" 'grep -q "^window close -s ses_s4 $WID$" "$REX_LOG" && [ ! -e $TD/run/p1.launch ]'
 }
 
 # --- readiness gate: working, idle and done are ready; a blocked dialog or no record never gets a keystroke
@@ -215,7 +216,7 @@ ok "rex: a blocked agent is never nudged; the timeout ends it" '[ $rc -ne 0 ] &&
 sec_gone() {
 STUB_GONE=1 DEVKIT_TIMEOUT=20 irun "$spawn" g1 claude "$t/brief.md" 2>/dev/null; rc=$?
 ok "rex: a gone block with no handoff is failed, with a capture stub" '[ $rc -ne 0 ] && grep -q "^failed" $TD/run/g1.status && grep -q "pane gone" $TD/handoffs/g1.md && grep -q "last screen line" $TD/handoffs/g1.md'
-ok "rex: a gone block still closes the window and removes the launcher" 'grep -q "^window close -s ses_s4 win1$" "$REX_LOG" && [ ! -e $TD/run/g1.launch ]'
+ok "rex: a gone block still closes the window and removes the launcher" 'grep -q "^window close -s ses_s4 $WID$" "$REX_LOG" && [ ! -e $TD/run/g1.launch ]'
 STUB_DIE=1 DEVKIT_TIMEOUT=20 irun "$spawn" g2 claude "$t/brief.md" 2>/dev/null; rc=$?
 ok "rex: rex dying mid-run is a failed state with a reason, not a hang" '[ $rc -ne 0 ] && grep -q "^failed" $TD/run/g2.status && [ ! -e $TD/run/g2.timedout ] && [ -z "$(ls -d $DEVKIT_DIR/run/slot.* 2>/dev/null)" ]'
 }
@@ -232,22 +233,22 @@ ok "rex: an early partial handoff while working does not finish the run" '[ $rc 
 sec_timeout() {
 STUB_AFTER_SEND_STATUS=working DEVKIT_TIMEOUT=2 irun "$spawn" t1 claude "$t/brief.md" 2>/dev/null; rc=$?
 ok "rex: timeout is the timeout state, .timedout written, exit non-zero" '[ $rc -ne 0 ] && grep -q "^timeout" $TD/run/t1.status && [ -e $TD/run/t1.timedout ]'
-ok "rex: the timeout notifies before it closes the window, no stale .tab" 'grep -q "osascript.*t1 timeout" "$OSA_LOG" && grep -q "^window close -s ses_s4 win1$" "$REX_LOG" && [ ! -e $TD/run/t1.tab ]'
+ok "rex: the timeout notifies before it closes the window, no stale .tab" 'grep -q "osascript.*t1 timeout" "$OSA_LOG" && grep -q "^window close -s ses_s4 $WID$" "$REX_LOG" && [ ! -e $TD/run/t1.tab ]'
 ok "rex: a timeout leaves no launcher behind" '[ ! -e $TD/run/t1.launch ] && ! ls $TD/run/t1.launch.tmp.* >/dev/null 2>&1'
 : > "$REX_LOG"
 ( export PATH="$hs:$PATH"; exec "$spawn" i1 claude "$t/brief.md" ) 2>/dev/null &
 sp=$!; waitlive "^send " "$REX_LOG" "$sp"; kill -TERM $sp; wait $sp 2>/dev/null; waitlog "^window close"
-ok "TERM: the window is closed, killed recorded, the capture becomes the handoff stub" 'grep -q "^window close -s ses_s4 win1$" "$REX_LOG" && grep -q "^killed" $TD/run/i1.status && grep -q "last screen line" $TD/handoffs/i1.md'
-ok "TERM: the interrupt is a signal: view-fail interrupted, then view-close how=killed" 'vhas i1 view-fail "reason=interrupted" && vhas i1 view-close "window=win1 how=killed"'
+ok "TERM: the window is closed, killed recorded, the capture becomes the handoff stub" 'grep -q "^window close -s ses_s4 $WID$" "$REX_LOG" && grep -q "^killed" $TD/run/i1.status && grep -q "last screen line" $TD/handoffs/i1.md'
+ok "TERM: the interrupt is a signal: view-fail interrupted, then view-close how=killed" 'vhas i1 view-fail "reason=interrupted" && vhas i1 view-close "window=$WID how=killed"'
 ok "TERM: the launcher and its temp files are removed, the slot freed" '[ ! -e $TD/run/i1.launch ] && ! ls $TD/run/i1.launch.tmp.* >/dev/null 2>&1 && [ -z "$(ls -d $DEVKIT_DIR/run/slot.* 2>/dev/null)" ]'
 }
 
 # --- kept windows record their backend; --close-views dispatches on it, defaulting to herdr
 sec_keep() {
 STUB_DROP=0 DEVKIT_VIEW_KEEP=1 irun "$spawn" k1 claude "$t/brief.md"; rc=$?
-ok "rex: DEVKIT_VIEW_KEEP keeps the window and records .tab and .be" '[ $rc -eq 0 ] && ! grep -q "^window close" "$REX_LOG" && [ "$(cat $TD/run/k1.tab)" = win1 ] && [ "$(cat $TD/run/k1.be)" = rex ] && [ "$(cat $TD/run/k1.sess)" = ses_s4 ]'
+ok "rex: DEVKIT_VIEW_KEEP keeps the window and records .tab and .be" '[ $rc -eq 0 ] && ! grep -q "^window close" "$REX_LOG" && [ "$(cat $TD/run/k1.tab)" = "$WID" ] && [ "$(cat $TD/run/k1.be)" = rex ] && [ "$(cat $TD/run/k1.sess)" = ses_s4 ]'
 irun "$spawn" --close-views
-ok "rex: --close-views closes a kept record through rex window close" 'grep -q "^window close -s ses_s4 win1$" "$REX_LOG" && [ ! -e $TD/run/k1.tab ] && [ ! -e $TD/run/k1.be ]'
+ok "rex: --close-views closes a kept record through rex window close" 'grep -q "^window close -s ses_s4 $WID$" "$REX_LOG" && [ ! -e $TD/run/k1.tab ] && [ ! -e $TD/run/k1.be ]'
 echo X:t9 > "$TD/run/old.tab"
 irun "$spawn" --close-views
 ok "rex: a .tab with no .be still closes through herdr (an old record)" 'grep -q "^tab close X:t9$" "$HERDR_LOG" && [ ! -e $TD/run/old.tab ]'
@@ -255,11 +256,28 @@ STUB_DROP=0 DEVKIT_VIEW_KEEP=1 irun "$spawn" k2 claude "$t/brief.md"; rc=$?
 ok "rex: a kept window also records the session it lives in" '[ "$(cat $TD/run/k2.sess)" = ses_s4 ]'
 : > "$REX_LOG"
 irun env -u REX_SESSION "$spawn" --close-views
-ok "rex: --close-views closes a kept window even when this terminal has no REX_SESSION" 'grep -q "^window close -s ses_s4 win1$" "$REX_LOG" && [ ! -e $TD/run/k2.tab ] && [ ! -e $TD/run/k2.sess ]'
+ok "rex: --close-views closes a kept window even when this terminal has no REX_SESSION" 'grep -q "^window close -s ses_s4 $WID$" "$REX_LOG" && [ ! -e $TD/run/k2.tab ] && [ ! -e $TD/run/k2.sess ]'
 echo win7 > "$TD/run/k3.tab"; echo rex > "$TD/run/k3.be"; : > "$REX_LOG"
 irun env -u REX_SESSION "$spawn" --close-views 2>"$base/cv.err"
 ok "rex: a kept rex record with no known session is kept and says why, never dropped" '[ -e $TD/run/k3.tab ] && grep -q "k3" "$base/cv.err" && ! grep -q "^window close" "$REX_LOG"'
 rm -f "$TD/run/k3.tab" "$TD/run/k3.be"
+}
+
+# --- --close-views treats record files as data: only a backend-shaped id is closed, else kept with a reason
+sec_records() {
+mkdir -p "$TD/run"; : > "$REX_LOG"
+printf -- '--bogus\n' > "$TD/run/r1.tab"; echo rex > "$TD/run/r1.be"; echo ses_s4 > "$TD/run/r1.sess"
+irun "$spawn" --close-views 2>"$base/r1.err"
+ok "close-views: a .tab starting with a dash is refused and kept" '[ -e $TD/run/r1.tab ] && grep -q "r1" "$base/r1.err" && grep -q "kept" "$base/r1.err" && ! grep -q "^window close" "$REX_LOG"'
+printf 'window:bad id\n' > "$TD/run/r2.tab"; echo rex > "$TD/run/r2.be"; echo ses_s4 > "$TD/run/r2.sess"
+irun "$spawn" --close-views 2>"$base/r2.err"
+ok "close-views: a .tab with a space is refused and kept" '[ -e $TD/run/r2.tab ] && grep -q "r2" "$base/r2.err" && grep -q "kept" "$base/r2.err" && ! grep -q "^window close" "$REX_LOG"'
+printf '%s\n' "$WID" > "$TD/run/r3.tab"; echo rex > "$TD/run/r3.be"; printf -- '--bogus\n' > "$TD/run/r3.sess"
+irun "$spawn" --close-views 2>"$base/r3.err"
+ok "close-views: a .sess starting with a dash is refused and kept" '[ -e $TD/run/r3.tab ] && grep -q "r3" "$base/r3.err" && grep -q "kept" "$base/r3.err" && ! grep -q "^window close" "$REX_LOG"'
+printf '%s\n' "$WID" > "$TD/run/r4.tab"; echo rex > "$TD/run/r4.be"; echo ses_s4 > "$TD/run/r4.sess"
+irun "$spawn" --close-views 2>"$base/r4.err"
+ok "close-views: a valid rex window id and session close and are forgotten" 'grep -q "^window close -s ses_s4 $WID$" "$REX_LOG" && [ ! -e $TD/run/r4.tab ] && [ ! -e $TD/run/r4.be ] && [ ! -e $TD/run/r4.sess ]'
 }
 
 # --- the env reaches the worker only through the quoted launcher; nothing is evaluated
@@ -288,9 +306,9 @@ ok "select: DEVKIT_MODE=interactive with no backend exits 2" '[ $rc -eq 2 ]'
 # --- signals: one ledger row per view decision point, read from the run's own ledger
 sec_signals() {
 STUB_AGENT_STATUS=idle STUB_DROP=1 irun "$spawn" v1 claude "$t/brief.md"; rc=$?
-ok "signals: a done run opens with backend, window, block and label" 'vhas v1 view-open "view=rex window=win1 block=blk1 label=v1 · claude · ship"'
+ok "signals: a done run opens with backend, window, block and label" 'vhas v1 view-open "view=rex window=$WID block=blk1 label=v1 · claude · ship"'
 ok "signals: the first observed state is a change from unknown" 'vhas v1 view-state "from=unknown to=idle via=rex"'
-ok "signals: a done run closes with how=done" 'vhas v1 view-close "window=win1 how=done"'
+ok "signals: a done run closes with how=done" 'vhas v1 view-close "window=$WID how=done"'
 ok "signals: no row carries brief text" '! grep -q "do the thing" $TD/ledger.tsv'
 echo working > "$base/v2.status"
 ( waitlog "from=unknown to=working via=rex" "$TD/ledger.tsv"; echo idle > "$base/v2.status.new"; mv "$base/v2.status.new" "$base/v2.status" ) >/dev/null 2>&1 & # sleep-ok: bounded wait on the run's own ledger row
@@ -301,7 +319,7 @@ STUB_STATUS_FAIL=1 DEVKIT_VIEW_READY=1 irun "$spawn" v3 claude "$t/brief.md" 2>/
 ok "signals: the not-ready gate records the state it saw" 'vhas v3 view-notready "state=unknown"'
 ok "signals: the not-ready gate records the real wait, at least 1s" '[ "$(vwaited v3)" -ge 1 ]'
 ok "signals: a prompt failure records its reason" 'vhas v3 view-fail "reason=agent prompt rejected"'
-ok "signals: the failed run closes with how=failed" 'vhas v3 view-close "window=win1 how=failed"'
+ok "signals: the failed run closes with how=failed" 'vhas v3 view-close "window=$WID how=failed"'
 STUB_OPEN_FAIL=1 STUB_OPEN_OUT="boom: no server" irun "$spawn" v4 claude "$t/brief.md" 2>/dev/null; rc=$?
 ok "signals: an open failure records the reason and no window" 'vhas v4 view-fail "reason=tab create failed: boom: no server" && ! vhas v4 view-close "window="'
 echo idle > "$base/v5.toggle"
@@ -357,7 +375,7 @@ section() { # name fn: counters named past the section bodies so a body cannot c
 }
 group() { for s in "$@"; do section "$s" "sec_$s"; done; }
 
-group happy failures stale keep timeout &
+group happy failures stale records keep timeout &
 group idle gone hostile &
 group ready drop select &
 group signals &
@@ -365,7 +383,7 @@ group poll doctor &
 wait
 
 # fixed merge order: the log order and the count do not depend on which group finished first
-for s in happy failures stale ready idle gone drop timeout keep hostile doctor select signals poll; do
+for s in happy failures stale records ready idle gone drop timeout keep hostile doctor select signals poll; do
   cat "$t/$s.log"
   if read -r sec_pass sec_fail < "$t/$s.cnt" 2>/dev/null; then pass=$((pass+sec_pass)); fail=$((fail+sec_fail)); else fail=$((fail+1)); echo "FAIL section $s crashed"; fi
 done
