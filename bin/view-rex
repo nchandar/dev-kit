@@ -32,7 +32,10 @@ view_rex_open() { # <id> <cli> <shape> <cwd> <tui|tail> <log> <sid> <title> [--e
   local attach= closer= watch=
   local -a cmd
   if [ "$mode" = tui ]; then # wait up to 60 s for start's launcher, then exec it
-    cmd=(sh -c 'for i in $(seq 1 600); do [ -f "$1" ] && exec sh "$1"; sleep 0.1; done; exit 1' sh "$launcher")
+    # a launcher left by a kill -9 or planted in the run dir must never run: drop it before the window
+    # exists, and the bootstrap refuses a symlink (a path that is not a plain file is not ours)
+    rm -f -- "$launcher" "$launcher".tmp.*
+    cmd=(sh -c 'for i in $(seq 1 600); do [ -f "$1" ] && [ ! -L "$1" ] && exec sh "$1"; sleep 0.1; done; exit 1' sh "$launcher")
   elif [ "$cli" = opencode ]; then # attach to the live session, else follow the log; close the window only if this spawn dies
     attach="for i in \$(seq 1 60); do opencode session list 2>/dev/null | grep -q $(view_rex_q "^$sid") && exec opencode -s $(view_rex_q "$sid"); sleep 0.5; done; exec tail -n +1 -f $(view_rex_q "$log")"
     closer="rex --timeout 3s window close -s $(view_rex_q "${REX_SESSION:-}") $(view_rex_q "$label")"

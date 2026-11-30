@@ -153,6 +153,18 @@ ok "rex: the handoff drop closes the window; a done run sends no notification" '
 ok "rex: no .tab/.be is recorded when the window closes, and the launcher is gone" '[ ! -e $TD/run/c1.tab ] && [ ! -e $TD/run/c1.be ] && [ ! -e $TD/run/c1.launch ] && ! ls $TD/run/c1.launch.tmp.* >/dev/null 2>&1'
 }
 
+# --- a stale or planted launcher must never run: open removes it before the window bootstrap starts
+sec_stale() {
+mkdir -p "$TD/run"; rm -f "$t/stale-ran" "$t/sym-ran"
+printf '#!/bin/sh\ntouch %s\n' "$t/stale-ran" > "$TD/run/st1.launch"
+STUB_DROP=0 irun "$spawn" st1 claude "$t/brief.md"; rc=$?
+ok "rex: a stale launcher is removed, never executed" '[ $rc -eq 0 ] && [ ! -e "$t/stale-ran" ]'
+printf '#!/bin/sh\ntouch %s\n' "$t/sym-ran" > "$t/stale-target.sh"
+ln -s "$t/stale-target.sh" "$TD/run/st2.launch"
+STUB_DROP=0 irun "$spawn" st2 claude "$t/brief.md"; rc=$?
+ok "rex: a launcher symlink is not followed; its target is untouched" '[ $rc -eq 0 ] && [ ! -e "$t/sym-ran" ] && grep -q "touch $t/sym-ran" "$t/stale-target.sh"'
+}
+
 # --- open and prompt failures: loud, same outcome as the herdr path, no keystroke
 sec_failures() {
 STUB_OPEN_FAIL=1 STUB_OPEN_OUT='boom: no server' irun "$spawn" n1 claude "$t/brief.md" 2>/dev/null; rc=$?
@@ -345,7 +357,7 @@ section() { # name fn: counters named past the section bodies so a body cannot c
 }
 group() { for s in "$@"; do section "$s" "sec_$s"; done; }
 
-group happy failures keep timeout &
+group happy failures stale keep timeout &
 group idle gone hostile &
 group ready drop select &
 group signals &
@@ -353,7 +365,7 @@ group poll doctor &
 wait
 
 # fixed merge order: the log order and the count do not depend on which group finished first
-for s in happy failures ready idle gone drop timeout keep hostile doctor select signals poll; do
+for s in happy failures stale ready idle gone drop timeout keep hostile doctor select signals poll; do
   cat "$t/$s.log"
   if read -r sec_pass sec_fail < "$t/$s.cnt" 2>/dev/null; then pass=$((pass+sec_pass)); fail=$((fail+sec_fail)); else fail=$((fail+1)); echo "FAIL section $s crashed"; fi
 done
