@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Replay of the StopGate.tla counterexamples against the real scripts.
 # Everything runs in a scratch DEVKIT_DIR here; the repo is read-only. A scratch copy
-# of bin/ is used only for the three injected variants (stall before the exit row,
-# stall before the status write, status written before the exit row, no start row).
+# of bin/ is used only for the injected variants (stall before the exit row, stall
+# before the status write, status written before the exit row, no start row, stall
+# before the worker launch) and one broken reconcile that counts a view row as an exit.
 # usage: ./replay.sh
 set -u
 unset DEVKIT_DEPTH DEVKIT_TASK DEVKIT_WORKER CLAUDE_CODE_SESSION_ID
@@ -59,8 +60,15 @@ fi
 '''
 assert start in src
 open(sc + "/bin/spawn-nostart", "w").write(src.replace(start, ""))
+# V6 (broken): reconcile counts a phase-"view" row as an exit row, so a view row after
+# the exit row outdates an accept the gate had already honoured
+rec = open(sc + "/bin/reconcile").read()
+mark2 = '$2=="spawn"{'
+assert rec.count(mark2) == 1
+open(sc + "/bin/reconcile-viewrow", "w").write(
+    rec.replace(mark2, '$2=="spawn"||$2=="view"{'))
 PY
-chmod +x "$SC"/bin/spawn-*
+chmod +x "$SC"/bin/spawn-* "$SC/bin/reconcile-viewrow"
 
 echo "## setup"
 cd "$SC" && git init -q . && echo base > f.txt && git add f.txt && git -c user.name=t -c user.email=t@t commit -qm init
@@ -160,6 +168,19 @@ ok "C8: status stays running (no terminal status write)" '[ "$(status w1)" = run
 ok "C8: no killed row is written" '! rows | grep -q "w1 killed"'
 gate; ok "C8: the gate still blocks (unaccepted)" '[ $grc -eq 1 ] && printf "%s" "$out" | grep -q "unaccepted"'
 echo "  note: this is the model's no-row kill (Kill9); it breaks no rule, the gate blocks"
+
+echo "## C9 view rows: a phase-view row is neither an accept nor an exit (spawn:473, reconcile:33)"
+newtask c9; start_plain w1 spawn; wait "$sp"; sp=; waitfor w1 done
+viewrow() { "$SC/bin/ledger" -t "$T" view "$1 $2" "$3"; } # the rows spawn writes, same call shape
+viewrow w1 view-open 'view=herdr window=w1 block=p1 label=w1 · fake · ship'
+viewrow w1 view-state 'from=working to=idle via=herdr'
+gate; ok "C9: a view row is not an accept" '[ $grc -eq 1 ] && printf "%s" "$out" | grep -q "w1 done, unaccepted"'
+accept w1
+viewrow w1 view-close 'window=w1 how=done'
+gate; ok "C9: a view-close after the accept does not outdate it" '[ $grc -eq 0 ] && [ -z "$out" ]'
+# no hook assertion here: stop-gate gates the whole session, and C4/C8 leave another task unaccepted
+ob=$("$SC/bin/reconcile-viewrow" --gate -t "$T" 2>&1); orc=$?
+ok "C9b broken: a view row counted as an exit drops the accept (R3)" '[ $orc -eq 1 ] && printf "%s" "$ob" | grep -q "w1 done, unaccepted"'
 
 echo "## result: $pass ok, $fail fail"
 [ "$fail" -eq 0 ]
