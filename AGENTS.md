@@ -25,6 +25,7 @@ If a route matches, you MUST use it; never implement directly. Unclear request: 
 - State: `<task>/state.md` is the current picture (pointers, never copies; `bin/state check`). Durable project facts go in `.devkit/memory.md`. Both stay local, git-ignored. Closeout: `library/state`.
 - Context guard: bulk output stays out of your context. Commands: `bin/run <cmd>` (log + short summary, no agent). Reading, review, independent work: a dev-spawn worker on any CLI ("open a codex instance and run X"). Take back summaries and paths only.
 - Done means `library/verify` evidence, never "it builds".
+- Before any push, run `tests/run-all.sh` on Ubuntu (OrbStack `ci-ubuntu`, recipe `ubuntu-ci-precheck`); CI runs ubuntu and macOS.
 - State assumptions; stop and ask on conflicting requirements; push back on bad ideas; keep it simple; touch only what was asked.
 - The main agent spawns; a worker may spawn too until the depth limit (`DEVKIT_MAX_DEPTH`). Workers report up via handoff files.
 - Workers run interactive in a view (`DEVKIT_MODE=auto`): a Rex window or herdr tab per `DEVKIT_VIEW` (`herdr` default, `rex`, or `auto` picking Rex inside a Rex pane); headless is only the fallback when herdr is down and no Rex session is set, or when you chose `DEVKIT_VIEW=off`. Never pick -p/exec/run by hand.
