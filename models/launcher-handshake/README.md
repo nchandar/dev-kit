@@ -113,7 +113,7 @@ bash replay.sh fixed    # force the clean expectation
 VIEW_REX=/path/to/view-rex bash replay.sh fixed   # another copy
 ```
 
-On this tree (the `s10` fix merged, sync `a5d8c39`):
+On this tree (the `s10` fix merged, sync `8ad1d4a`):
 
 ```
 run 1: gen=1 written, no window to read it
@@ -180,6 +180,7 @@ window, the temp write, the publish, the bootstrap run and the cleanup.
 ## Coverage
 
 `coverage.env` records the properties, bounds, exclusions and the sync commit
-(`SYNC_PLACEHOLDER`, HEAD after the maintenance pass). The model and the replay
-describe the `s10` protocol in `bin/view-rex` and `bin/spawn`; rerun `run.sh` and
-`replay.sh auto` and advance the sync commit whenever those files change.
+(`8ad1d4a`, the commit this check was last confirmed against). The model and the
+replay describe the `s10` protocol in `bin/view-rex` and `bin/spawn`; rerun
+`run.sh` and `replay.sh auto` and advance the sync commit whenever those files
+change.
