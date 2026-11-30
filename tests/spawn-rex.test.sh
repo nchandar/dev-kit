@@ -291,8 +291,11 @@ ok "signals: the failed run closes with how=failed" 'vhas v3 view-close "window=
 STUB_OPEN_FAIL=1 STUB_OPEN_OUT="boom: no server" irun "$spawn" v4 claude "$t/brief.md" 2>/dev/null; rc=$?
 ok "signals: an open failure records the reason and no window" 'vhas v4 view-fail "reason=tab create failed: boom: no server" && ! vhas v4 view-close "window="'
 echo idle > "$base/v5.toggle"
-STUB_TOGGLE="$base/v5.toggle" STUB_TOGGLE_CAP=41 DEVKIT_POLL=0 DEVKIT_IDLE_WAIT=0 DEVKIT_NUDGE_WAIT=0 DEVKIT_TIMEOUT=6 irun "$spawn" v5 claude "$t/brief.md" 2>/dev/null; rc=$?
-ok "signals: view-state stops at 40 rows per worker" '[ $rc -ne 0 ] && [ "$(vcount v5 view-state)" -eq 40 ]'
+# reach the cap first, then drop a handoff: the row count no longer depends on a timeout racing the polls
+( i=0; while [ "$i" -lt 600 ] && [ "$(awk -F'\t' '$2=="view" && $3=="v5 view-state"{n++} END{print n+0}' "$TD/ledger.tsv")" -lt 40 ]; do sleep 0.05; i=$((i+1)); done # sleep-ok: bounded wait on the run's own view-state rows
+  printf 'stub handoff\n## Checklist\n- [x] 1. done\n' > "$TD/handoffs/v5.md" ) >/dev/null 2>&1 &
+STUB_TOGGLE="$base/v5.toggle" STUB_TOGGLE_CAP=41 DEVKIT_POLL=0 DEVKIT_IDLE_WAIT=0 DEVKIT_NUDGE_WAIT=0 DEVKIT_TIMEOUT=30 irun "$spawn" v5 claude "$t/brief.md" 2>/dev/null; rc=$?
+ok "signals: view-state stops at 40 rows per worker" '[ $rc -eq 0 ] && [ "$(vcount v5 view-state)" -eq 40 ]'
 }
 
 # --- poll cost (AC9): a poll cycle spends one state call and one alive call, never a third
@@ -339,10 +342,11 @@ section() { # name fn: counters named past the section bodies so a body cannot c
 }
 group() { for s in "$@"; do section "$s" "sec_$s"; done; }
 
-group happy failures ready poll &
-group idle gone drop &
-group timeout keep hostile signals &
-group select doctor &
+group happy failures keep timeout &
+group idle gone hostile &
+group ready drop select &
+group signals &
+group poll doctor &
 wait
 
 # fixed merge order: the log order and the count do not depend on which group finished first
