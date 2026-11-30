@@ -61,7 +61,7 @@ stfile() { printf '%s' "$1" > "$t/status.json"; export STUB_STATUS_FILE="$t/stat
 : > "$VLOG"; out=$(ox o1 claude ship /w tui /log/o1.log "" "")
 ok "rex open tui: parses window and block, exits 0"      'echo "$out" | grep -q "^rc=0 tab=win1 pane=blk1 err=$"'
 ok "rex open tui: explicit session, label, cwd, no focus, keep open, json" 'grep -q "^window new -s ses_t o1 · claude · ship -c /w --focus=false --keep-open --json -- sh -c " "$VLOG"'
-ok "rex open tui: the command waits up to 60 s then runs the launcher" 'grep -qF 'seq 1 600' "$VLOG" && grep -q "exec sh" "$VLOG" && grep -qF "$run/o1.launch" "$VLOG"'
+ok "rex open tui: the command waits up to 60 s then runs the launcher" 'grep -qF "seq 1 600" "$VLOG" && grep -q "exec sh" "$VLOG" && grep -qF "$run/o1.launch" "$VLOG"'
 ok "rex open: never runs rex new"                        '! grep -qE "^new( |$)" "$VLOG"'
 : > "$VLOG"; out=$(STUB_WIN_OUT='{
   "window_id": "win9",
