@@ -4,7 +4,7 @@ TLA+ model of the worker-pool slot claim: per-slot dir claimed with `mkdir`, a
 per-slot lock that is a symlink naming its owner, a stale reclaim with a pid
 fence, and a CAP recount before a claim returns success.
 
-Code under test: `bin/spawn:325-438` at `a5d8c39` (`slot_live`, `slot_lock`,
+Code under test: `bin/spawn:325-438` at `bc3ae73` (`slot_live`, `slot_lock`,
 `claim`). The pre-fix order (mkdir, then lock, then pid) is kept as
 `SlotClaim.tla` at `ee31498^`: it is the finding the live replay reproduces.
 `SlotClaimLockFirst.tla` is the current order. The `:NNN` comments in the TLA

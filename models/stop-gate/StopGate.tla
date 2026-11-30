@@ -1,5 +1,5 @@
 ---- MODULE StopGate ----
-\* Stop-gate accept protocol, re-synced to bin/stop-gate as of a5d8c39 (the Rex
+\* Stop-gate accept protocol, re-synced to bin/stop-gate as of bc3ae73 (the Rex
 \* view backend).
 \* Code: bin/stop-gate:12,35 (block counter), :31-33 (reconcile exit: 0 passes and
 \*   clears the counter), :49-64 (hold text), :65-70 (fail-open + ledger row),
@@ -9,10 +9,9 @@
 \*   bin/reconcile:24-34 (gate_task: :30 running check, :33 ac>ex over spawn rows
 \*   except nudge/scout), :59-71 (--wait polls until nothing runs),
 \*   bin/spawn:318-320 (status guard), :442-453 claim_id (atomic same-id claim),
-\*   :532-537 (parent record, start row, status running), :685,692 (timeout guard),
-\*   :717-720 (exit row before status), :483-491 (killed rows), :470-473
-\*   view_signal (phase "view", second word view-open|view-state|view-close|
-\*   view-fail|view-notready; no comparison below counts it),
+\*   :538-543 (parent record, start row, status running), :691,698 (timeout guard),
+\*   :723-726 (exit row before status), :489-497 (killed rows), :470-479
+\*   view_signal (one line in <task>/view.log, never the ledger),
 \*   bin/ledger:176-196 (accept append: refuses a worker's own or a sibling id,
 \*   checks a lead's base, and has no check that the run exited).
 \*
@@ -28,9 +27,10 @@
 \* A phase-"view" row is a stutter here: reconcile:33 counts a row as an exit only
 \* when its phase is "spawn" and its second word is not nudge/scout, and an accept
 \* is phase "accept", so a view row touches neither comparison. It needs no action;
-\* VIEWROWEXIT is the break that makes one count as the run's exit. Outside these
-\* six rules the same row is the ledger's last non-prune row, which bin/ledger:57
-\* and reconcile:81 read as the task state (known bug, repro-view-reopen.sh).
+\* VIEWROWEXIT is the break that makes one count as the run's exit. spawn no longer
+\* writes view rows (view signals go to <task>/view.log, spawn:470-479), so this is
+\* now the boundary only; the old task-state bug it caused is closed and replayed by
+\* repro-view-reopen.sh (0 reproduced).
 \*
 \* The turn has two ways to end: `stopped` is a final stop, `parked` is the stop
 \* that passed on a live tracked waiter (stop-gate:34). While parked the parent is
@@ -44,23 +44,24 @@ CONSTANTS W, MAXBLOCKS, MAXRUNS,
           ROWORDER,     \* "rowfirst" = exit row before status (code); "statusfirst" = pre-PR-25
           RUNCHECK,     \* reconcile:30: a running worker is outstanding whatever its accepts (TRUE = code)
           NEWERROW,     \* reconcile:33: ac > ex (FALSE = any accept row counts)
-          STARTROW,     \* spawn:534: the start row clears the accept (TRUE = code)
+          STARTROW,     \* spawn:540: the start row clears the accept (TRUE = code)
           NUDGEIGNORED, \* reconcile:33: nudge and scout rows are not exit rows (TRUE = code)
           OPENAT,       \* blocks spent before fail-open (code: OPENAT = MAXBLOCKS)
           GATE_ACCEPTS, \* FALSE = the gate never honours an accept row (break for R3 only)
           EARLY,        \* "any" = a parent may accept before the exit row exists; "end" = only at a terminal pc
           TRACKEDONLY,  \* stop-gate:21-30,34: only a host-listed waiter passes (FALSE = break for R6)
-          VIEWROWEXIT   \* FALSE = code: a phase-"view" row (spawn:470-473) is not an exit row and
-                        \* never touches a comparison; TRUE = break: a view row counts as the run's exit
+          VIEWROWEXIT   \* FALSE = code: a phase-"view" row (older builds; spawn:470-479 now uses
+                        \* view.log) is not an exit row and never touches a comparison;
+                        \* TRUE = break: a view row counts as the run's exit
 
 VARIABLES pc, status, alive, accEx, accStart, ever, reviewed, timedout,
           nruns, blocks, stopped, failopen, parked, waiter
 vars == <<pc, status, alive, accEx, accStart, ever, reviewed, timedout,
           nruns, blocks, stopped, failopen, parked, waiter>>
 
-\* pc: none | guarded (passed :318-320, before :534) | started (:534, before :537)
-\*     | running | leaving (worker done, before :718) | rowDone (:718, before :720)
-\*     | statusDone (:720 before the row, only in "statusfirst") | killed (:483, before :491)
+\* pc: none | guarded (passed :318-320, before :540) | started (:540, before :543)
+\*     | running | leaving (worker done, before :724) | rowDone (:724, before :726)
+\*     | statusDone (:726 before the row, only in "statusfirst") | killed (:489, before :497)
 \*     | finished | crashed (kill -9: no row, no status write)
 Statuses == {"none", "running", "done", "failed", "timeout", "killed"}
 Pcs == {"none", "guarded", "started", "running", "leaving", "rowDone",
@@ -101,7 +102,7 @@ GuardPass(w) ==
   /\ UNCHANGED <<status, alive, accEx, accStart, ever, reviewed, timedout,
                   nruns, blocks, stopped, failopen, parked, waiter>>
 
-\* :534 the start row, "<id> running": a respawn is unreviewed from here on
+\* :540 the start row, "<id> running": a respawn is unreviewed from here on
 StartRow(w) ==
   /\ TurnOpen /\ pc[w] = "guarded"
   /\ accEx' = [accEx EXCEPT ![w] = IF STARTROW THEN FALSE ELSE accEx[w]]
@@ -112,7 +113,7 @@ StartRow(w) ==
   /\ UNCHANGED <<status, alive, ever, timedout, blocks, stopped, failopen,
                   parked, waiter>>
 
-\* :537 status "running $$" (and the old handoff and timeout marker are removed)
+\* :543 status "running $$" (and the old handoff and timeout marker are removed)
 WriteRunning(w) ==
   /\ ~stopped /\ pc[w] = "started"
   /\ status' = [status EXCEPT ![w] = "running"]
@@ -122,7 +123,7 @@ WriteRunning(w) ==
   /\ UNCHANGED <<accEx, accStart, ever, reviewed, nruns, blocks, stopped,
                   failopen, parked, waiter>>
 
-\* the worker ends on its own, or the DEVKIT_TIMEOUT guard kills it (:685,692)
+\* the worker ends on its own, or the DEVKIT_TIMEOUT guard kills it (:691,698)
 WorkerExits(w) ==
   /\ ~stopped /\ pc[w] = "running"
   /\ pc' = [pc EXCEPT ![w] = "leaving"]
@@ -135,7 +136,7 @@ TimeoutKill(w) ==
   /\ UNCHANGED <<status, alive, accEx, accStart, ever, reviewed,
                   nruns, blocks, stopped, failopen, parked, waiter>>
 
-\* :483-491 a signal or an interrupted run: killed row, then status "killed"
+\* :489-497 a signal or an interrupted run: killed row, then status "killed"
 KillWorker(w) ==
   /\ ~stopped /\ pc[w] = "running"
   /\ accEx' = [accEx EXCEPT ![w] = FALSE]
@@ -164,22 +165,22 @@ Nudge(w) == \* written while the run is open; ignored by reconcile:33
   /\ accEx' = [accEx EXCEPT ![w] = FALSE]
   /\ UNCHANGED <<pc, status, alive, accStart, ever, reviewed, timedout,
                   nruns, blocks, stopped, failopen, parked, waiter>>
-ScoutWarn(w) == \* spawn:704 "<id> scout changed files"; also ignored by :33
+ScoutWarn(w) == \* spawn:710 "<id> scout changed files"; also ignored by :33
   /\ ~stopped /\ pc[w] \in {"running", "leaving"} /\ ~NUDGEIGNORED
   /\ accEx' = [accEx EXCEPT ![w] = FALSE]
   /\ UNCHANGED <<pc, status, alive, accStart, ever, reviewed, timedout,
                   nruns, blocks, stopped, failopen, parked, waiter>>
 
-\* spawn:567 isolation-violation, written after the worker ends and before :718
+\* spawn:573 isolation-violation, written after the worker ends and before :724
 IsoWarn(w) ==
   /\ ~stopped /\ pc[w] = "leaving"
   /\ accEx' = [accEx EXCEPT ![w] = FALSE]
   /\ UNCHANGED <<pc, status, alive, accStart, ever, reviewed, timedout,
                   nruns, blocks, stopped, failopen, parked, waiter>>
 
-\* :717 the terminal row, :720 the status write: the order is the whole point.
-\* A view row written while the run is open (spawn:470-473) is a stutter here; the
-\* break writes one after the terminal row and lets it count as the run's exit.
+\* :723 the terminal row, :726 the status write: the order is the whole point.
+\* A phase-view row from an older build (spawn:470-479 now writes view.log) is a
+\* stutter here; the break writes one after the terminal row and counts it as the exit.
 ExitRow(w) ==
   /\ ~stopped
   /\ \/ pc[w] = "leaving" /\ ROWORDER = "rowfirst"
@@ -198,7 +199,7 @@ WriteStatus(w) ==
   /\ pc' = [pc EXCEPT ![w] = IF pc[w] = "leaving" THEN "statusDone" ELSE "finished"]
   /\ UNCHANGED <<accEx, accStart, ever, reviewed, timedout,
                   nruns, blocks, stopped, failopen, parked, waiter>>
-\* :717-719 the exit-row write failed on a done run: state forced to failed, no exit row
+\* :723-725 the exit-row write failed on a done run: state forced to failed, no exit row
 FailExitRow(w) ==
   /\ ~stopped /\ pc[w] = "leaving"
   /\ status' = [status EXCEPT ![w] = "failed"]

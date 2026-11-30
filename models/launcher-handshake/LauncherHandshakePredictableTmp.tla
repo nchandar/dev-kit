@@ -20,15 +20,15 @@
 \*  (I3) A start's temp write never follows a pre-planted symlink.
 \*       INVARIANT TempNeverFollowsSymlink
 \*
-\* Code map (bin/view-rex and bin/spawn in this repo; s10's lines marked NEW):
-\*  view_rex_open rm      view_rex_open, before window new   OpenRemove   (NEW)
-\*  window new            bin/view-rex:56                    OpenWindow
-\*  bootstrap wait+exec   bin/view-rex:35                    BootstrapRun
-\*  launcher line 2       rm -f -- "$0"                      (NEW; part of BootstrapRun)
-\*  temp write            bin/view-rex:71-79                 StartTmp
-\*  chmod + mv            bin/view-rex:80-81                 StartPublish
-\*  drop_launch           bin/spawn:449, called at :479      Cleanup
-\*  window close          bin/spawn:477                      (part of Cleanup)
+\* Code map (bin/view-rex and bin/spawn in this repo):
+\*  view_rex_open rm      bin/view-rex:37                    OpenRemove
+\*  window new            bin/view-rex:61                    OpenWindow
+\*  bootstrap wait+exec   bin/view-rex:38                    BootstrapRun
+\*  launcher line 2       bin/view-rex:81 rm -f -- "$0"      (part of BootstrapRun)
+\*  temp write            bin/view-rex:78                    StartTmp
+\*  chmod + mv            bin/view-rex:87-88                 StartPublish
+\*  drop_launch           bin/spawn:470, called at :506      Cleanup
+\*  window close          bin/spawn:504                      (part of Cleanup)
 \*  process death         any kill -9 (no EXIT trap)         Kill9
 \*  planted symlinks      write access to the run dir        PlantLauncherLink, PlantTmpLink
 \* -------------------------------------------------------------------------
@@ -88,7 +88,7 @@ Init ==
      \/ ("tmplink" \in Inits /\ InitTmpLink)
 
 \* -------------------------------------------------------------------------
-\* view_rex_open at the NEW rm -f, before window new: the launcher path and
+\* view_rex_open at bin/view-rex:37, before window new: the launcher path and
 \* its temp siblings are gone before any window can see them.
 OpenRemove(g) ==
   /\ phase[g] = "idle"
@@ -98,7 +98,7 @@ OpenRemove(g) ==
   /\ phase' = [phase EXCEPT ![g] = "removed"]
   /\ UNCHANGED <<boot, bgen, ran, tmpname, followed>>
 
-\* bin/view-rex:56 window new: a fresh bootstrap waits for this run's launcher.
+\* bin/view-rex:61 window new: a fresh bootstrap waits for this run's launcher.
 \* A window left by a killed run is not tracked: see the exclusions.
 OpenWindow(g) ==
   /\ phase[g] = "removed"
@@ -108,7 +108,7 @@ OpenWindow(g) ==
   /\ phase' = [phase EXCEPT ![g] = "opened"]
   /\ UNCHANGED <<launcher, tmp, tmpname, followed>>
 
-\* bin/view-rex:71-79 under umask 077: mktemp picks a fresh name (O_EXCL), so a
+\* bin/view-rex:78 under umask 077: mktemp picks a fresh name (O_EXCL), so a
 \* pre-planted symlink is never the name written.
 StartTmp(g) ==
   /\ phase[g] = "opened"
@@ -122,7 +122,7 @@ StartTmp(g) ==
   /\ phase' = [phase EXCEPT ![g] = "wrote"]
   /\ UNCHANGED <<boot, bgen, ran, launcher>>
 
-\* bin/view-rex:80-81: chmod the private temp, then mv -f it to the launcher.
+\* bin/view-rex:87-88: chmod the private temp, then mv -f it to the launcher.
 \* A successful chmod + mv is one publish step; the failure path removes the
 \* temp and returns, which never publishes a launcher.
 TmpAt(n) == IF n \in TmpNames THEN tmp[n] ELSE Absent
@@ -138,7 +138,7 @@ StartPublish(g) ==
   /\ phase' = [phase EXCEPT ![g] = "published"]
   /\ UNCHANGED <<boot, bgen, ran, tmpname, followed>>
 
-\* bin/view-rex:35: wait, then run a regular non-symlink file. The launcher's
+\* bin/view-rex:38: wait, then run a regular non-symlink file. The launcher's
 \* line 2 deletes itself once read, so the file does not outlive the read.
 BootstrapRun ==
   /\ boot = "wait"
@@ -148,7 +148,7 @@ BootstrapRun ==
   /\ boot' = "ran"
   /\ UNCHANGED <<phase, bgen, tmp, tmpname, followed>>
 
-\* bin/spawn:477 closes the window and :479 drop_launch removes the launcher and
+\* bin/spawn:504 closes the window and :506 drop_launch removes the launcher and
 \* its temp siblings on every ordinary exit path.
 Cleanup(g) ==
   /\ phase[g] \in {"removed", "opened", "wrote", "published"}

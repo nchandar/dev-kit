@@ -27,8 +27,8 @@
 \*  launcher line 2       bin/view-rex:81 rm -f -- "$0"      (part of BootstrapRun)
 \*  temp write            bin/view-rex:78                    StartTmp
 \*  chmod + mv            bin/view-rex:87-88                 StartPublish
-\*  drop_launch           bin/spawn:470, called at :500      Cleanup
-\*  window close          bin/spawn:498                      (part of Cleanup)
+\*  drop_launch           bin/spawn:470, called at :506      Cleanup
+\*  window close          bin/spawn:504                      (part of Cleanup)
 \*  process death         any kill -9 (no EXIT trap)         Kill9
 \*  planted symlinks      write access to the run dir        PlantLauncherLink, PlantTmpLink
 \* -------------------------------------------------------------------------
@@ -145,7 +145,7 @@ BootstrapRun ==
   /\ boot' = "ran"
   /\ UNCHANGED <<phase, bgen, tmp, tmpname, followed>>
 
-\* bin/spawn:498 closes the window and :500 drop_launch removes the launcher and
+\* bin/spawn:504 closes the window and :506 drop_launch removes the launcher and
 \* its temp siblings on every ordinary exit path.
 Cleanup(g) ==
   /\ phase[g] \in {"removed", "opened", "wrote", "published"}

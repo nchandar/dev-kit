@@ -3,9 +3,9 @@
 TLA+ model of the `--lead` cap: one repo-wide owner lock, a per-id claim dir
 published before the count, the count of live other claims (reclaiming dead
 ones), and the cap decision under the lock. It covers the caller's refusals
-(`:373-381`) and cleanup (`:476-506`, lead release at `:505`).
+(`:373-381`) and cleanup (`:482-512`, lead release at `:511`).
 
-Code under test: `bin/spawn:350-372` at `a5d8c39`. The fixed order is modelled:
+Code under test: `bin/spawn:350-372` at `bc3ae73`. The fixed order is modelled:
 the cap test and a refusal's `rm -rf` stay under the lock, and a successful
 claim is the only path that takes `rm -f "$l"` (`:370-371`).
 
@@ -25,7 +25,7 @@ claimant counts it and blocks. That is a safe over-block.
 
 ## One model action = one code step
 
-| bin/spawn at a5d8c39 | Action |
+| bin/spawn at bc3ae73 | Action |
 |---|---|
 | `slot_live` :325-332 | `LiveDir` (a live pid; wpid and ps lstart excluded) |
 | `slot_lock` :334-344 | `LeadClaimStart` (one atomic take/steal) |
@@ -37,7 +37,7 @@ claimant counts it and blocks. That is a safe over-block.
 | `nlead < MAX` :370-371 | `LeadAccept` (under the lock) |
 | `nlead >= MAX` :370 | `LeadRefuse` (rm -rf then unlock, under the lock) |
 | `rm -f "$l"` :371 | the unlock after a successful cap test |
-| cleanup :476-506 | `LeadRelease` (view close/record and launcher removal at :496-500 touch no lead state) |
+| cleanup :482-512 | `LeadRelease` (view close/record and launcher removal at :502-506 touch no lead state) |
 | any kill -9 | `Die` (no EXIT trap) |
 
 ## Run
@@ -102,12 +102,12 @@ the cap is `tests/spawn-lead-cap.test.sh`.
   and the legacy dir-lock branch, are excluded.
 - Pid reuse and `ps -o lstart` granularity: `alive[p]` is "pid alive and start
   matches"; reused-pid reclaim is covered only by the test.
-- `wpid` (`:682`): a dead spawner whose worker still runs keeps its place. The
+- `wpid` (`:688`): a dead spawner whose worker still runs keeps its place. The
   model's `Die` drops that link; only the test covers it.
 - The signal gap between `mkdir` (`:358`) and `leadclaim=$c` (`:359`): the model
   publishes in one step.
-- Cleanup's view close/record, launcher removal and view signals (`:496-500`)
-  run after cleanup starts and before the lead claim is removed (`:505`). They
+- Cleanup's view close/record, launcher removal and view signals (`:502-506`)
+  run after cleanup starts and before the lead claim is removed (`:511`). They
   write no lead state, the count does not see them, and the slot, id claim and
   lead claim are still released in that order, so the model keeps cleanup as one
   release step. A view call that hangs delays the release while its spawner is

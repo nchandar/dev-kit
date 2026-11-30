@@ -7,7 +7,7 @@ and the file deletes itself once read, and `drop_launch` removes the launcher
 and its temp siblings on every ordinary exit.
 
 Code under test at the sync commit: `bin/view-rex:38` (bootstrap), `:61`
-(window new), `:71-89` (start), `bin/spawn:470` (drop_launch), `:498-500`
+(window new), `:71-89` (start), `bin/spawn:470` (drop_launch), `:504-506`
 (cleanup order). The sync commit now carries `s10`'s fix; the replay reproduces
 the stale-launcher trace on the real function and passes on this tree.
 
@@ -38,7 +38,7 @@ not from a token.
 | `bin/view-rex:78` temp write (`mktemp` under `umask 077`) | `StartTmp` |
 | `bin/view-rex:87-88` `chmod` + `mv -f` (one publish block; see exclusions) | `StartPublish` |
 | `bin/view-rex:38` wait, `[ -f ] [ ! -L ]`, `exec sh`; launcher line 2 `rm -f -- "$0"` (`:81`) | `BootstrapRun` |
-| `bin/spawn:498` window close + `:500` `drop_launch` | `Cleanup` |
+| `bin/spawn:504` window close + `:506` `drop_launch` | `Cleanup` |
 | any `kill -9` of spawn (no EXIT trap) | `Kill9` |
 | an attacker plants a symlink in the run dir | `PlantLauncherLink`, `PlantTmpLink` |
 

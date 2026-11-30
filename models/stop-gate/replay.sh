@@ -161,7 +161,7 @@ ok "C7: status still says running in the exit window" '[ "$(status w1)" = runnin
 ok "C7: the second spawn is refused (exit 2, already running)" '[ $rc -eq 2 ] && grep -q "already running" "$SC/w1b.out"'
 wait "$sp"; sp=; waitfor w1 done; ok "C7: the first spawn then publishes status done" '[ "$(status w1)" = done ]'
 
-echo "## C8 the :481..:616 window: a signal before the worker launch leaves no killed row"
+echo "## C8 the :487..:622 window: a signal before the worker launch leaves no killed row"
 newtask c8; STALL=6 start_plain w1 spawn-stallafterstatus; waitfor w1 running; sleep 0.3 # sleep-ok: inside the injected stall
 kill -TERM "$sp" 2>/dev/null; wait "$sp" 2>/dev/null; sp=
 ok "C8: status stays running (no terminal status write)" '[ "$(status w1)" = running ]'
@@ -169,9 +169,9 @@ ok "C8: no killed row is written" '! rows | grep -q "w1 killed"'
 gate; ok "C8: the gate still blocks (unaccepted)" '[ $grc -eq 1 ] && printf "%s" "$out" | grep -q "unaccepted"'
 echo "  note: this is the model's no-row kill (Kill9); it breaks no rule, the gate blocks"
 
-echo "## C9 view rows: a phase-view row is neither an accept nor an exit (spawn:473, reconcile:33)"
+echo "## C9 view rows: an older build's phase-view row is neither an accept nor an exit (spawn:470-479 now uses view.log; reconcile:33)"
 newtask c9; start_plain w1 spawn; wait "$sp"; sp=; waitfor w1 done
-viewrow() { "$SC/bin/ledger" -t "$T" view "$1 $2" "$3"; } # the rows spawn writes, same call shape
+viewrow() { "$SC/bin/ledger" -t "$T" view "$1 $2" "$3"; } # an older build's row, same call shape
 viewrow w1 view-open 'view=herdr window=w1 block=p1 label=w1 · fake · ship'
 viewrow w1 view-state 'from=working to=idle via=herdr'
 gate; ok "C9: a view row is not an accept" '[ $grc -eq 1 ] && printf "%s" "$out" | grep -q "w1 done, unaccepted"'
