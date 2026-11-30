@@ -87,7 +87,7 @@ ok "rex open tail: parses the ids"                       'echo "$out" | grep -q 
 ok "rex open tail: the window tails the worker log"      'grep -q "sh -c " "$VLOG" && grep -q "tail -n +1 -f ./log/t1.log." "$VLOG"'
 ok "rex open tail: the window closes by its own block when the spawn goes" 'grep -q "kill -0 [0-9]" "$VLOG" && grep -q "block close -s .ses_t. .\$REX_BLOCK." "$VLOG" && ! grep -q "window close" "$VLOG"'
 : > "$VLOG"; DEVKIT_VIEW_KEEP=1 ox t2 fake ship /w tail /log/t2.log "" "x" >/dev/null
-ok "rex open tail: DEVKIT_VIEW_KEEP keeps it open"       '! grep -q "window close -s" "$VLOG"'
+ok "rex open tail: DEVKIT_VIEW_KEEP keeps it open"       '! grep -qE "block close|window close" "$VLOG"'
 : > "$VLOG"; ox t3 opencode ship /w tail /log/t3.log ses_x "x" >/dev/null
 ok "rex open tail: opencode attaches to its session, then falls back to the log" 'grep -q "exec opencode -s .ses_x." "$VLOG" && grep -q "exec tail -n +1 -f ./log/t3.log." "$VLOG"'
 out=$( ( unset VIEW_RUN_DIR; ox t9 sh ship /w tail /log/t9.log "" "" ) )
