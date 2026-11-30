@@ -1,4 +1,4 @@
-# extracted verbatim from bin/spawn at 65810a9; regenerate with extract-slot-lib.sh
+# extracted verbatim from bin/spawn at a5d8c39; regenerate with extract-slot-lib.sh
 slot_live() { # $1=slot dir $2=pid: live if the spawner answers with a matching start time, or (kill -9 of spawn) its worker still runs
   local wp
   if kill -0 "$2" 2>/dev/null; then

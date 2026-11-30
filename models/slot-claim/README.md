@@ -4,10 +4,12 @@ TLA+ model of the worker-pool slot claim: per-slot dir claimed with `mkdir`, a
 per-slot lock that is a symlink naming its owner, a stale reclaim with a pid
 fence, and a CAP recount before a claim returns success.
 
-Code under test: `bin/spawn:280-393` at `65810a9` (`slot_live`, `slot_lock`,
+Code under test: `bin/spawn:325-438` at `a5d8c39` (`slot_live`, `slot_lock`,
 `claim`). The pre-fix order (mkdir, then lock, then pid) is kept as
 `SlotClaim.tla` at `ee31498^`: it is the finding the live replay reproduces.
-`SlotClaimLockFirst.tla` is the current order.
+`SlotClaimLockFirst.tla` is the current order. The `:NNN` comments in the TLA
+files cite `65810a9` (`:280-393`); the three functions did not change, the view
+refactor only moved them.
 
 ## Promises
 
@@ -64,6 +66,26 @@ java -XX:+UseParallelGC -cp "${TLA2TOOLS:-$HOME/.local/share/tla/tla2tools.jar}"
 `NoRecount` is derived from the pre-fix base, so at cap2 TLC names the base's
 fence bug first; `only-HeldCap-cap*` is the config that names the rule the
 removed recount owns.
+
+## Reading a drift report
+
+`coverage.env` records `files=bin/spawn`, and `bin/model-drift` has no function
+granularity: any change to `bin/spawn` reports `drifted: bin/spawn`, even when
+the three covered functions did not move. A worker should compare function text,
+not the file:
+
+```sh
+git show <sync>:bin/spawn > /tmp/spawn-sync.sh
+./extract-slot-lib.sh /tmp/spawn-sync.sh | tail -n +2 > /tmp/fns-sync.sh
+./extract-slot-lib.sh | tail -n +2 > /tmp/fns-head.sh
+diff /tmp/fns-sync.sh /tmp/fns-head.sh   # empty: the covered functions did not move
+```
+
+If the text is identical and the inputs the functions read did not change
+(`CAP`, `H`, `self`, the `$H/run/slot.N` layout), the outcome is in sync and only
+`sync=` moves. Anything else in `bin/spawn` (view driver, launchers, readiness,
+notifications, output stripping) is outside this model. A helper the three
+functions call is inside it and must be read the same way.
 
 ## The finding and the live replay
 
