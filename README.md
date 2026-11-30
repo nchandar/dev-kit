@@ -102,6 +102,7 @@ Workers skip permission prompts. Push URLs are disabled to stop accidents; that 
 | `DEVKIT_VIEW` | where workers show: `herdr` (default), `rex`, `auto` or `off`; see Workers in a tab |
 | `DEVKIT_MODE` | `auto` runs claude, codex and opencode as their interactive TUI in a Rex window or herdr tab when a view is up; `headless` forces `-p`; `interactive` fails (exit 2) without a view |
 | `DEVKIT_VIEW_KEEP=1` | keep a finished worker's tab or window; `spawn --close-views` closes it with the right backend |
+| `DEVKIT_VIEW_READY` | seconds the Rex prompt gate waits for a working, idle or done agent before refusing the prompt (60); a blocked or still-starting agent never gets a keystroke |
 | `DEVKIT_POLL`, `DEVKIT_GRACE` | seconds between handoff checks in interactive mode (2); seconds a worker may keep writing after its handoff appears (10) |
 | `DEVKIT_NUDGE_WAIT` | seconds after launch an interactive worker may go without a task list on screen before spawn re-sends the checklist instruction once (20); 0 disables |
 | `DEVKIT_IDLE_WAIT` | seconds an interactive worker may sit idle with no final handoff before spawn nudges it once; idle that long again fails the run; 0 disables |
