@@ -96,7 +96,7 @@ for op in program_status inspect capture window_new_close; do
   res "$op p95 under ${P95}ms" "$p95_rc" "p95=${op_p95}ms"
   printf 'perf_%s_median_ok=%s\nperf_%s_p95_ok=%s\n' "$op" "$([ "$med_rc" = 0 ] && echo 1 || echo 0)" "$op" "$([ "$p95_rc" = 0 ] && echo 1 || echo 0)"
 done
-if [ "$wn_fail" = 0 ]; then ok=0; else ok=1; fi; res "every window new returned a window_id" "$ok" "failures=$wn_fail"
+if [ "$wn_fail" = 0 ]; then pass_rc=0; else pass_rc=1; fi; res "every window new returned a window_id" "$pass_rc" "failures=$wn_fail"
 
 # Idle poll: 15 polls at 2 s, state plus alive (2 rex calls each), and the client CPU they spend.
 idle_polls=15
@@ -113,8 +113,8 @@ idle_calls=$((CALLS - calls0)); idle_ms=$((t1 - t0))
 calls_per_min=$(awk -v c="$idle_calls" -v m="$idle_ms" 'BEGIN { if (m > 0) printf "%.1f", c * 60000 / m; else printf "0" }')
 calls_per_poll=$(awk -v c="$idle_calls" -v p="$idle_polls" 'BEGIN { printf "%.2f", c / p }')
 if [ -n "$cpu0" ] && [ -n "$cpu1" ]; then cpu_s=$(awk -v a="$cpu0" -v b="$cpu1" 'BEGIN { printf "%.3f", b - a }'); else cpu_s=unmeasurable; fi
-if [ "$idle_err" = 0 ]; then ok=0; else ok=1; fi; res "idle state and alive calls all succeeded" "$ok" "errors=$idle_err"
-if [ "$idle_calls" -le $((idle_polls * 2)) ]; then ok=0; else ok=1; fi; res "idle poll makes at most 2 rex calls per poll" "$ok" "calls=$idle_calls over $((idle_polls)) polls"
+if [ "$idle_err" = 0 ]; then pass_rc=0; else pass_rc=1; fi; res "idle state and alive calls all succeeded" "$pass_rc" "errors=$idle_err"
+if [ "$idle_calls" -le $((idle_polls * 2)) ]; then pass_rc=0; else pass_rc=1; fi; res "idle poll makes at most 2 rex calls per poll" "$pass_rc" "calls=$idle_calls over $((idle_polls)) polls"
 
 printf 'perf_idle_polls=%s\nperf_idle_interval_s=2\nperf_idle_calls=%s\nperf_idle_calls_per_poll=%s\n' "$idle_polls" "$idle_calls" "$calls_per_poll"
 printf 'perf_idle_errors=%s\nperf_idle_seconds=%s\nperf_idle_calls_per_min=%s\nperf_idle_cpu_s=%s\n' \

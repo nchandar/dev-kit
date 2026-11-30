@@ -107,7 +107,7 @@ if [ -n "$W4" ]; then rx window close -s "$S" "$W4" >/dev/null 2>&1; rc=$?; else
 res "window close succeeds" "$rc" ""
 sleep 1
 if [ -n "$B4" ]; then rx block inspect -s "$S" "$B4" >/dev/null 2>&1; rc=$?; else rc=1; fi
-if [ "$rc" != 0 ]; then ok=0; else ok=1; fi; res "block inspect fails after the window closed" "$ok" "rc=$rc"
+if [ "$rc" != 0 ]; then pass_rc=0; else pass_rc=1; fi; res "block inspect fails after the window closed" "$pass_rc" "rc=$rc"
 
 # 5. --keep-open leaves an exited block capturable and inspectable.
 w=$(rx window new -s "$S" "spawn-rex-5-$$" -c /tmp --focus=false --keep-open --json -- sh -c 'echo KEEP-OPEN-MARKER' 2>&1)
@@ -127,7 +127,7 @@ res "--keep-open leaves the block inspectable" "$rc" ""
 
 # 6. run --wait propagates the child exit status.
 rx run -s "$S" --focus=false --wait -- sh -c 'exit 7' >/dev/null 2>&1; rc=$?
-if [ "$rc" = 7 ]; then ok=0; else ok=1; fi; res "run --wait returns the child exit status" "$ok" "rc=$rc"
+if [ "$rc" = 7 ]; then pass_rc=0; else pass_rc=1; fi; res "run --wait returns the child exit status" "$pass_rc" "rc=$rc"
 
 printf '\n%d checks, %d failed\n' "$n" "$bad"
 [ "$bad" = 0 ] || exit 1
