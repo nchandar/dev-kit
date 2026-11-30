@@ -74,7 +74,7 @@ All tools are bash. `<task>` means `.devkit/tasks/<id>`. The task comes from `-t
 - Also: `--doctor` (CLIs installed, adapter flags still valid), `--close-views` (close kept views).
 - View driver (`bin/view`): `spawn` calls the `view_*` functions and holds no backend call itself. `view_pick` reads `DEVKIT_VIEW`: `herdr` (default), `rex`, `auto` or `off`; any other value keeps the old herdr rule (a herdr tab when it answers, else headless). `auto` picks Rex when a session is known and `rex session inspect` answers for it, else herdr when `herdr tab list` answers, else headless. A session comes from `REX_SESSION`, else from the session that holds `REX_BLOCK`, so a resumed agent that kept the block and lost the session still lands in the session it works in. A forced backend that is down exits 2, never a silent fallback. `view_open`, `view_start`, `view_prompt`, `view_state`, `view_alive`, `view_read`, `view_close` and `view_notify` dispatch to `bin/view-herdr`, `bin/view-rex` or `bin/view-headless`.
 - Kept views: `run/<id>.tab` holds the view id, `run/<id>.be` the backend that opened it and `run/<id>.sess` the Rex session, so `--close-views` dispatches from a terminal with no `REX_SESSION`; a Rex record whose session is unknown is kept with a message. Headless keeps nothing.
-- View ledger rows (`bin/ledger view`), one per decision point, never brief text or env values:
+- View signals (`<task>/view.log`), one tab-separated line per decision point (epoch, worker, event, fields), never brief text or env values. They never go to the ledger: its last row is the task state. Fields are cleaned like the ledger's and cut at 400 chars.
 
   | Event | Fields | When |
   |---|---|---|
@@ -106,7 +106,7 @@ All tools are bash. `<task>` means `.devkit/tasks/<id>`. The task comes from `-t
   - Idle guard: done means a handoff ending in `## Checklist`. An agent idle (normalized `idle`: herdr idle or done; Rex idle or done, which for opencode means idle after working; never `blocked` or `unknown`, so no keystroke lands in a dialog) for `DEVKIT_IDLE_WAIT` seconds without one gets one prompt to finish; idle again for as long, the run fails and keeps any draft handoff.
   - Eval: `evals/spawn-interactive.sh` (manual, costs tokens; `--list` shows the cases; runs from a worker too: it uses its own sandbox DEVKIT_DIR and drops the inherited depth and task) spawns a trivial scout per installed CLI and asserts tab created, agent detected, ticked `## Checklist`, tab closed, exit 0. `tests/spawn-eval.test.sh` checks its scoring with fakes.
   - opencode todo panel: needs `experimental.todo` in the global opencode config (install.sh sets it); `--doctor` warns when it is missing.
-- Owns: `<task>/handoffs/<id>.{md,log,last}`, `<task>/briefs/<id>.prompt`, `<task>/run/<id>.{status,timedout,tab,be,checklist,launch}`, `<task>/run/<id>.claim/`, `<task>/wt/<id>/`, repo-wide `.devkit/run/slot.N/`.
+- Owns: `<task>/handoffs/<id>.{md,log,last}`, `<task>/briefs/<id>.prompt`, `<task>/view.log`, `<task>/run/<id>.{status,timedout,tab,be,sess,checklist,launch}`, `<task>/run/<id>.claim/`, `<task>/wt/<id>/`, repo-wide `.devkit/run/slot.N/`.
 
 ```mermaid
 sequenceDiagram
@@ -243,6 +243,7 @@ Defaults live in `bin/defaults` (an env var of the same name overrides it); `tes
   run/slot.N/pid               repo-wide worker slots (spawn)
   tasks/<id>/
     ledger.tsv                 every step (ledger)
+    view.log                   view signals, one line each (spawn); never read as task state
     state.md                   current picture (agent, checked by state)
     spec.md, plan.json         goal and slices (agent)
     report.md/.html, spike/    research output, throwaway code (agent)
