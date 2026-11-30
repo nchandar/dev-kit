@@ -37,9 +37,9 @@ printf '%s\n' "$*" >> "$RLOG"
 case "$*" in
   "--timeout 3s session inspect "*) exit "${REX_DOWN:-0}";;
   "--timeout 3s ls -s "*) exit 2;;
-  "--timeout 3s ls --json") printf '{\n  "sessions": [\n    {\n      "session_id": "ses_a",\n      "label": "a"\n    },\n    {\n      "session_id": "ses_b",\n      "label": "b"\n    }\n  ]\n}\n'; exit 0;;
-  "--timeout 3s block ls -s ses_a -q --short=false") printf 'blk_a1\n'; exit 0;;
-  "--timeout 3s block ls -s ses_b -q --short=false") printf 'blk_b1\nblk_b2\n'; exit 0;;
+  "--timeout 3s ls --json") printf '{\n  "sessions": [\n    {\n      "session_id": "ses_a",\n      "label": "a"\n    },\n    {\n      "session_id": "ses_b",\n      "label": "b"\n    }\n  ]\n}\n'; exit "${REX_DOWN:-0}";;
+  "--timeout 3s block ls -s ses_a -q --short=false") printf 'blk_a1\n'; exit "${REX_DOWN:-0}";;
+  "--timeout 3s block ls -s ses_b -q --short=false") printf 'blk_b1\nblk_b2\n'; exit "${REX_DOWN:-0}";;
 esac
 exit
 S
