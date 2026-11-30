@@ -294,6 +294,7 @@ STUB_OPEN_FAIL=1 STUB_OPEN_OUT="boom: no server" irun "$spawn" v4 claude "$t/bri
 ok "signals: an open failure records the reason and no window" 'vhas v4 view-fail "reason=tab create failed: boom: no server" && ! vhas v4 view-close "window="'
 echo idle > "$base/v5.toggle"
 # reach the cap first, then drop a handoff: the row count no longer depends on a timeout racing the polls
+# 41 flips: the prompt gate reads state once before the loop, then the loop needs 40 changes
 ( i=0; while [ "$i" -lt 600 ] && [ "$(awk -F'\t' '$2=="view" && $3=="v5 view-state"{n++} END{print n+0}' "$TD/ledger.tsv")" -lt 40 ]; do sleep 0.05; i=$((i+1)); done # sleep-ok: bounded wait on the run's own view-state rows
   printf 'stub handoff\n## Checklist\n- [x] 1. done\n' > "$TD/handoffs/v5.md" ) >/dev/null 2>&1 &
 STUB_TOGGLE="$base/v5.toggle" STUB_TOGGLE_CAP=41 DEVKIT_POLL=0 DEVKIT_IDLE_WAIT=0 DEVKIT_NUDGE_WAIT=0 DEVKIT_TIMEOUT=30 irun "$spawn" v5 claude "$t/brief.md" 2>/dev/null; rc=$?
