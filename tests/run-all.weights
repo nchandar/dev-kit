@@ -10,6 +10,7 @@ reconcile 9
 parallel-sections 6
 lint-budget 5
 spawn-isolation 4
+spawn-viewlog 6
 install-roots 4
 session-task 4
 verify-gate 3

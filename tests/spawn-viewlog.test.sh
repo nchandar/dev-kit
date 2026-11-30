@@ -32,7 +32,7 @@ echo "$*" >> "$REX_LOG"
 case "${1:-}" in
   --version) echo "rex 9.9.9"; exit;;
   --help) printf 'Other:\n  capture     Print a screen\n  send-key    Send keys\n  block\n'; exit;;
-  session) [ "${2:-}" = inspect ] && exit 0; exit 3;;
+  session) [ "${2:-}" = inspect ] && exit; exit 3;;
   window) case "${2:-}" in
     new) shift 2; wid=${WID:-window:stub} bid=blk1 cwd=; cmd=()
       while [ $# -gt 0 ]; do case $1 in
@@ -51,10 +51,10 @@ case "${1:-}" in
         printf '%s\n' "$st" > "$TOGGLE"
       else st=${AGENT_STATUS:-idle}; fi
       printf '{"records":[{"id":"","state":"%s","app":"claude"}]}\n' "$st";;
-    inspect) exit 0;;
+    inspect) exit;;
     *) exit 3;; esac;;
   capture) echo "last screen line";;
-  send|send-key) exit 0;;
+  send|send-key) exit;;
   *) exit 3;;
 esac
 S
