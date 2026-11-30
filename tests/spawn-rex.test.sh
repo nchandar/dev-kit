@@ -292,8 +292,8 @@ ok "signals: view-state stops at 40 rows per worker" '[ $rc -ne 0 ] && [ "$(vcou
 
 # --- poll cost (AC9): a poll cycle spends one state call and one alive call, never a third
 sec_poll() {
-STUB_AGENT_STATUS=idle DEVKIT_POLL=1 DEVKIT_IDLE_WAIT=5 DEVKIT_NUDGE_WAIT=0 DEVKIT_TIMEOUT=6 irun "$spawn" pc1 claude "$t/brief.md" 2>/dev/null; rc=$?
-sn=$(grep -n "^send-key" "$REX_LOG" | tail -1 | cut -d: -f1)
+STUB_AGENT_STATUS=idle DEVKIT_POLL=1 DEVKIT_IDLE_WAIT=0 DEVKIT_NUDGE_WAIT=0 DEVKIT_TIMEOUT=6 irun "$spawn" pc1 claude "$t/brief.md" 2>/dev/null; rc=$?
+sn=$(grep -n "^send-key" "$REX_LOG" | head -1 | cut -d: -f1) # the initial prompt: the idle nudge would add a second one
 st_n=$(awk -v n="${sn:-0}" 'NR>n && /^block call .* program_status/' "$REX_LOG" | wc -l | tr -d ' ')
 al_n=$(awk -v n="${sn:-0}" 'NR>n && /^block inspect/' "$REX_LOG" | wc -l | tr -d ' ')
 ok "poll cost: state=$st_n alive=$al_n, at most 2 per cycle" '[ $rc -ne 0 ] && [ "$al_n" -ge 2 ] && [ "$st_n" -le "$al_n" ] && [ $(( al_n - st_n )) -le 1 ]'
