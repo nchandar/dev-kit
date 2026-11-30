@@ -1,6 +1,6 @@
 ---
 name: dev-refactor
-description: Use when changing structure without changing behavior: restructure, extract, rename, dedupe or split code.
+description: "Use when changing structure without changing behavior: restructure, extract, rename, dedupe or split code."
 disable-model-invocation: true
 ---
 # dev-refactor

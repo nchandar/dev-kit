@@ -1,6 +1,6 @@
 ---
 name: dev-mode
-description: Entry point for any request: triage type and size, announce the route, hand off to its playbook, stay on route, close with one answer.
+description: "Entry point for any request: triage type and size, announce the route, hand off to its playbook, stay on route, close with one answer."
 ---
 # dev-mode
 

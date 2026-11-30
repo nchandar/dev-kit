@@ -1,6 +1,6 @@
 ---
 name: dev-research
-description: Use when you need an answer before building: how something works, an option comparison, feasibility, or a spike.
+description: "Use when you need an answer before building: how something works, an option comparison, feasibility, or a spike."
 disable-model-invocation: true
 ---
 # dev-research
