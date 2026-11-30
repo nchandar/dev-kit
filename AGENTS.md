@@ -27,7 +27,7 @@ If a route matches, you MUST use it; never implement directly. Unclear request: 
 - Done means `library/verify` evidence, never "it builds".
 - State assumptions; stop and ask on conflicting requirements; push back on bad ideas; keep it simple; touch only what was asked.
 - The main agent spawns; a worker may spawn too until the depth limit (`DEVKIT_MAX_DEPTH`). Workers report up via handoff files.
-- Workers run interactive in a herdr tab (`DEVKIT_MODE=auto`); headless is only the fallback when herdr is down. Never pick -p/exec/run by hand.
+- Workers run interactive in a view (`DEVKIT_MODE=auto`): a Rex window or herdr tab per `DEVKIT_VIEW` (`herdr` default, `rex`, or `auto` picking Rex inside a Rex pane); headless is only the fallback when herdr is down and no Rex session is set, or when you chose `DEVKIT_VIEW=off`. Never pick -p/exec/run by hand.
 
 ## Library (read on demand)
 grill spec plan tdd debug-method doubt verify quality-bar architecture docs-grounding simplify security performance observability git-ship ui-browser
