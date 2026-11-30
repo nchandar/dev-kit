@@ -136,10 +136,10 @@ irun() { : > "$REX_LOG"; : > "$HERDR_LOG"; : > "$OSA_LOG"; rm -f "$REX_LOG.dead"
 waitlog() { local n=0; while [ $n -lt 200 ] && ! grep -q "$1" "${2:-$REX_LOG}" 2>/dev/null; do sleep 0.05; n=$((n+1)); done; } # sleep-ok: bounded poll (200 tries) for a rex log line
 waitlive() { local n=0; while [ $n -lt 600 ] && ! grep -q "$1" "${2:-$REX_LOG}" 2>/dev/null && kill -0 "$3" 2>/dev/null; do sleep 0.05; n=$((n+1)); done; grep -q "$1" "${2:-$REX_LOG}" 2>/dev/null; } # sleep-ok: bounded poll (600 tries) for a line while its spawn lives
 waitfile() { local n=0; while [ $n -lt 200 ] && [ ! -s "$1" ]; do sleep 0.05; n=$((n+1)); done; } # sleep-ok: bounded poll (200 tries) for a non-empty file
-# the run's own ledger: event name plus fields, never a call count
-vhas() { awk -F'\t' -v ev="$1 $2" -v pat="$3" '$2=="view" && $3==ev && index($4,pat){f=1} END{exit !f}' "$TD/ledger.tsv"; }
-vcount() { awk -F'\t' -v ev="$1 $2" '$2=="view" && $3==ev{n++} END{print n+0}' "$TD/ledger.tsv"; }
-vwaited() { awk -F'\t' -v ev="$1 view-notready" '$2=="view" && $3==ev{print $4}' "$TD/ledger.tsv" | sed -n 's/.*waited=\([0-9][0-9]*\)s.*/\1/p' | head -1; }
+# the run's own view signals: worker, event name and fields from view.log (never a ledger row)
+vhas() { awk -F'\t' -v id="$1" -v ev="$2" -v pat="$3" '$2==id && $3==ev && index($4,pat){f=1} END{exit !f}' "$TD/view.log"; }
+vcount() { awk -F'\t' -v id="$1" -v ev="$2" '$2==id && $3==ev{n++} END{print n+0}' "$TD/view.log"; }
+vwaited() { awk -F'\t' -v id="$1" '$2==id && $3=="view-notready"{print $4}' "$TD/view.log" | sed -n 's/.*waited=\([0-9][0-9]*\)s.*/\1/p' | head -1; }
 
 # --- happy path: one window, launcher env, prompt, handoff, close
 sec_happy() {
@@ -313,15 +313,15 @@ irun env DEVKIT_DIR="$nl/.devkit" DEVKIT_TASK="$tn" STUB_DROP=0 "$spawn" c1 clau
 ok "interactive: a newline in DEVKIT_DIR is refused before a window or a send" '[ $rc -eq 2 ] && grep -q "control character" "$base/c1.err" && ! grep -q "^window new" "$REX_LOG" && ! grep -q "^send" "$REX_LOG"'
 }
 
-# --- signals: one ledger row per view decision point, read from the run's own ledger
+# --- signals: one view.log line per decision point, read from the run's own task dir
 sec_signals() {
 STUB_AGENT_STATUS=idle STUB_DROP=1 irun "$spawn" v1 claude "$t/brief.md"; rc=$?
 ok "signals: a done run opens with backend, window, block and label" 'vhas v1 view-open "view=rex window=$WID block=blk1 label=v1 · claude · ship"'
 ok "signals: the first observed state is a change from unknown" 'vhas v1 view-state "from=unknown to=idle via=rex"'
 ok "signals: a done run closes with how=done" 'vhas v1 view-close "window=$WID how=done"'
-ok "signals: no row carries brief text" '! grep -q "do the thing" $TD/ledger.tsv'
+ok "signals: no row carries brief text" '! grep -q "do the thing" $TD/ledger.tsv && ! grep -q "do the thing" $TD/view.log'
 echo working > "$base/v2.status"
-( waitlog "from=unknown to=working via=rex" "$TD/ledger.tsv"; echo idle > "$base/v2.status.new"; mv "$base/v2.status.new" "$base/v2.status" ) >/dev/null 2>&1 & # sleep-ok: bounded wait on the run's own ledger row
+( waitlog "from=unknown to=working via=rex" "$TD/view.log"; echo idle > "$base/v2.status.new"; mv "$base/v2.status.new" "$base/v2.status" ) >/dev/null 2>&1 & # sleep-ok: bounded wait on the run's own view.log line
 STUB_STATUS_FILE="$base/v2.status" STUB_DROP=3 DEVKIT_TIMEOUT=20 irun "$spawn" v2 claude "$t/brief.md"; rc=$?
 ok "signals: a state change logs from=working to=idle via=rex" 'vhas v2 view-state "from=unknown to=working via=rex" && vhas v2 view-state "from=working to=idle via=rex"'
 ok "signals: the state-change run still ends done on the handoff" '[ $rc -eq 0 ] && grep -q "^done" $TD/run/v2.status'
@@ -335,7 +335,7 @@ ok "signals: an open failure records the reason and no window" 'vhas v4 view-fai
 echo idle > "$base/v5.toggle"
 # reach the cap first, then drop a handoff: the row count no longer depends on a timeout racing the polls
 # 41 flips: the prompt gate reads state once before the loop, then the loop needs 40 changes
-( i=0; while [ "$i" -lt 600 ] && [ "$(awk -F'\t' '$2=="view" && $3=="v5 view-state"{n++} END{print n+0}' "$TD/ledger.tsv")" -lt 40 ]; do sleep 0.05; i=$((i+1)); done # sleep-ok: bounded wait on the run's own view-state rows
+( i=0; while [ "$i" -lt 600 ] && [ "$(awk -F'\t' '$2=="v5" && $3=="view-state"{n++} END{print n+0}' "$TD/view.log" 2>/dev/null)" -lt 40 ]; do sleep 0.05; i=$((i+1)); done # sleep-ok: bounded wait on the run's own view-state rows
   printf 'stub handoff\n## Checklist\n- [x] 1. done\n' > "$TD/handoffs/v5.md" ) >/dev/null 2>&1 &
 STUB_TOGGLE="$base/v5.toggle" STUB_TOGGLE_CAP=41 DEVKIT_POLL=0 DEVKIT_IDLE_WAIT=0 DEVKIT_NUDGE_WAIT=0 DEVKIT_TIMEOUT=30 irun "$spawn" v5 claude "$t/brief.md" 2>/dev/null; rc=$?
 ok "signals: view-state stops at 40 rows per worker" '[ $rc -eq 0 ] && [ "$(vcount v5 view-state)" -eq 40 ]'

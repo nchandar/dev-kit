@@ -468,9 +468,15 @@ stop_session() { # only the opencode session this spawn created; never changes s
 # the worker env and must not outlive the run's view
 record_view() { echo "$vtab" > "$T/run/$id.tab"; echo "$VIEW_BE" > "$T/run/$id.be"; [ "$VIEW_BE" != rex ] || echo "${REX_SESSION:-}" > "$T/run/$id.sess"; }
 drop_launch() { [ -z "${VIEW_RUN_DIR:-}" ] || rm -f "$VIEW_RUN_DIR/$id.launch" "$VIEW_RUN_DIR/$id.launch".tmp.*; }
-# a view signal: one ledger row per decision point, a stable event name and fields, never brief text
-# or env values. A logging failure must never fail the spawn.
-view_signal() { "$here/ledger" -t "$task" view "$id $1" "$2" "${3:-}" 2>/dev/null || true; }
+# a view signal: one line in <task>/view.log (epoch, worker, event, fields), never a ledger row:
+# the ledger's last row is the task state. Fields are cleaned like bin/ledger's clean(), 400 chars.
+# A logging failure must never fail the spawn.
+view_signal() ( umask 077
+  printf '%s\t%s\t%s\t%s\n' "$(date +%s)" \
+    "$(printf '%s' "$id" | tr '\n\t' '  ' | tr -d '\000-\010\013-\037\177' | cut -c1-400)" \
+    "$(printf '%s' "$1" | tr '\n\t' '  ' | tr -d '\000-\010\013-\037\177' | cut -c1-400)" \
+    "$(printf '%s' "${2:-}" | tr '\n\t' '  ' | tr -d '\000-\010\013-\037\177' | cut -c1-400)" \
+    >> "$T/view.log" ) 2>/dev/null || true
 # any exit, signals included, must not leave an orphan worker, an open tab or a held slot
 wpid=""; guard=""; vtab=""; vpane=""; vdone=0; idone=0; istarted=0; vhow=failed; vstate_prev=; vsig_n=0
 cleanup() { local rc=$? c
