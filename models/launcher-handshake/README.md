@@ -6,11 +6,10 @@ fresh `mktemp` file, the window bootstrap runs only a regular non-symlink file
 and the file deletes itself once read, and `drop_launch` removes the launcher
 and its temp siblings on every ordinary exit.
 
-Code under test at the sync commit: `bin/view-rex:31-35` (bootstrap),
-`:56` (window new), `:66-82` (start), `bin/spawn:449` (drop_launch), `:477-479`
-(cleanup order). The sync commit still has the pre-fix form; the model is the
-protocol `s10` describes (`briefs/s10.md` items 1, 2 and 6), and the replay runs
-against both trees.
+Code under test at the sync commit: `bin/view-rex:38` (bootstrap), `:61`
+(window new), `:71-89` (start), `bin/spawn:470` (drop_launch), `:498-500`
+(cleanup order). The sync commit now carries `s10`'s fix; the replay reproduces
+the stale-launcher trace on the real function and passes on this tree.
 
 ## Promise
 
@@ -34,12 +33,12 @@ not from a token.
 
 | Code at the sync commit | Action |
 |---|---|
-| `view_rex_open`, new `rm -f ...` before `window new` (`s10` item 1) | `OpenRemove` |
-| `bin/view-rex:56` `rex ... window new` (bootstrap string at `:35`) | `OpenWindow` |
-| `bin/view-rex:71-79` temp write (`s10` item 2: `mktemp`) | `StartTmp` |
-| `bin/view-rex:80-81` `chmod` + `mv -f` (one publish block; see exclusions) | `StartPublish` |
-| `bin/view-rex:35` wait, `[ -f ] [ ! -L ]`, `exec sh`; launcher line 2 `rm -f -- "$0"` (`s10` item 6) | `BootstrapRun` |
-| `bin/spawn:477` window close + `:479` `drop_launch` | `Cleanup` |
+| `view_rex_open` `rm -f -- "$launcher" "$launcher".tmp.*` before `window new` (`bin/view-rex:37`) | `OpenRemove` |
+| `bin/view-rex:61` `rex ... window new` (bootstrap string at `:38`) | `OpenWindow` |
+| `bin/view-rex:78` temp write (`mktemp` under `umask 077`) | `StartTmp` |
+| `bin/view-rex:87-88` `chmod` + `mv -f` (one publish block; see exclusions) | `StartPublish` |
+| `bin/view-rex:38` wait, `[ -f ] [ ! -L ]`, `exec sh`; launcher line 2 `rm -f -- "$0"` (`:81`) | `BootstrapRun` |
+| `bin/spawn:498` window close + `:500` `drop_launch` | `Cleanup` |
 | any `kill -9` of spawn (no EXIT trap) | `Kill9` |
 | an attacker plants a symlink in the run dir | `PlantLauncherLink`, `PlantTmpLink` |
 
@@ -100,39 +99,43 @@ broken-NoCleanup-2actors (state 5)
 ## The finding and the live replay
 
 `replay.sh` sources the real `bin/view-rex` and gives it a stub `rex` that runs
-the window command in the background. Run 1 opens the window and publishes
-`gen=1`; the run is treated as `kill -9` (no cleanup, so today's launcher
-stays); run 2 opens the same id, then publishes `gen=2`. No Rex session and no
-real CLI are touched; `HOME` is the scratch dir.
+the window command in the background. Run 1 opens a tail view (no launcher
+bootstrap), publishes `gen=1` and is treated as `kill -9`; the launcher stays on
+disk with no reader, which is the model's stale state. Run 2 opens the same id
+in tui mode, then publishes `gen=2`. Run 1 must leave the file unread: after
+`s10`'s self-delete, a launcher a bootstrap has read is already gone. No Rex
+session and no real CLI are touched; `HOME` is the scratch dir.
 
 ```sh
-bash replay.sh auto     # this tree: expected-differ; a fixed tree: ok
+bash replay.sh auto     # this tree: ok; a pre-fix tree: expected-differ
 bash replay.sh today    # force the stale expectation
 bash replay.sh fixed    # force the clean expectation
 VIEW_REX=/path/to/view-rex bash replay.sh fixed   # another copy
 ```
 
-On this tree (today's code, sync `3129b35`):
+On this tree (the `s10` fix merged, sync `8ad1d4a`):
 
 ```
-run 1: gen=1 arg=a1
-run 2 before start: gen=1 arg=a1  <- stale if gen=1
-run 2 after start:  gen=1 arg=a1  <- new if gen=2
-RESULT expected-differ: stale launcher ran; the s10 fix is not in this tree
-```
-
-With `s10`'s committed `bin/view-rex` (`ffb8290`) supplied as `VIEW_REX`:
-
-```
-run 1: gen=1 arg=a1
+run 1: gen=1 written, no window to read it
 run 2 before start: no run
 run 2 after start:  gen=2 arg=a2  <- new if gen=2
 RESULT ok: run 2 ran only gen 2
 ```
 
-The stale run is the model's shortest trace, one action per line. After the
-`s10` fix is merged, `bash replay.sh auto` on this tree prints `RESULT ok`, and
-`coverage.env`'s sync commit can advance.
+With the `rm -f` before `window new` deleted from a scratch copy of
+`bin/view-rex`, the same command fails, because run 2's bootstrap runs the
+leftover gen 1 file:
+
+```
+run 1: gen=1 written, no window to read it
+run 2 before start: gen=1 arg=a1  <- stale if gen=1
+run 2 after start:  gen=1 arg=a1  <- new if gen=2
+RESULT FAIL: stale=1 new=0; want stale=0 new=1
+```
+
+The stale run is the model's shortest trace, one action per line. `bash
+replay.sh auto` on this tree prints `RESULT ok`, and `coverage.env`'s sync
+commit is at HEAD; the break is dropped after the run.
 
 ## Chart
 
@@ -177,6 +180,7 @@ window, the temp write, the publish, the bootstrap run and the cleanup.
 ## Coverage
 
 `coverage.env` records the properties, bounds, exclusions and the sync commit
-(`3129b35`, the commit this worker started from). The fixed protocol lands with
-`s10`; after the merge, re-run `run.sh` and `replay.sh auto` and advance the
-sync commit to the merged HEAD.
+(`8ad1d4a`, the commit this check was last confirmed against). The model and the
+replay describe the `s10` protocol in `bin/view-rex` and `bin/spawn`; rerun
+`run.sh` and `replay.sh auto` and advance the sync commit whenever those files
+change.
