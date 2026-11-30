@@ -21,7 +21,7 @@ unset DEVKIT_DEPTH DEVKIT_TASK DEVKIT_WORKER
 here=$(cd "$(dirname "$0")" && pwd)
 REPO=$(cd "$here/../.." && pwd)
 [ -x "$REPO/bin/ledger" ] || { echo "repro: no bin/ledger in $REPO" >&2; exit 2; }
-SC=$here/scratch-view
+SC=$here/scratch/view-reopen # under the ignored scratch/ (models/.gitignore)
 rm -rf "$SC"; mkdir -p "$SC"
 cd "$SC" || exit 2
 git init -q . && echo base > f.txt && git add f.txt && git -c user.name=t -c user.email=t@t commit -qm init
