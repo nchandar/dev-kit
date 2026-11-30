@@ -109,6 +109,7 @@ cat > "$hs/claude" <<'S'
 #!/usr/bin/env bash
 printf 'argv: %s\n' "$*" >> "$REX_LOG.cli"
 printf 'env: task=%s depth=%s worker=%s dir=%s safe=%s model=%s cwd=%s\n' "${DEVKIT_TASK:-}" "${DEVKIT_DEPTH:-}" "${DEVKIT_WORKER:-}" "${DEVKIT_DIR:-}" "${DEVKIT_SAFE:-}" "${DEVKIT_MODEL:-}" "$PWD" >> "$REX_LOG.cli"
+printf 'view_run_dir=%s\n' "${VIEW_RUN_DIR:-unset}" >> "$REX_LOG.cli"
 : > "$REX_LOG.cli.up"
 case " $* " in
   *" -p "*) hf=$(printf '%s\n' "$*" | sed -n 's/.*to this absolute path: \(.*\)$/\1/p' | head -1)
@@ -146,6 +147,7 @@ wn=$(grep '^window new' "$REX_LOG")
 ok "rex: window new names the session, label, cwd, no focus, keep-open, json" 'echo "$wn" | grep -q -- "-s ses_s4 c1 · claude · ship -c $tp --focus=false --keep-open --json --"'
 ok "rex: the session is inspected, never rex new" 'grep -q "^session inspect ses_s4$" "$REX_LOG" && ! grep -q "^FORBIDDEN" "$REX_LOG"'
 ok "rex: the launcher starts the CLI in the workdir with DEVKIT_TASK, DEPTH and WORKER" 'grep -q "^env: task=$TA depth=1 worker=c1 .* cwd=$tp$" "$REX_LOG.cli"'
+ok "rex: VIEW_RUN_DIR stays in spawn, never the worker env" 'grep -qx "view_run_dir=unset" "$REX_LOG.cli"'
 ok "rex: one prompt line points at the prompt file, then enter" 'grep -q "^send -s ses_s4 -b blk1 Read $TD/briefs/c1.prompt and follow it" "$REX_LOG" && grep -q "^send-key -s ses_s4 -b blk1 enter$" "$REX_LOG"'
 ok "rex: the handoff drop closes the window; a done run sends no notification" 'grep -q "^window close -s ses_s4 win1$" "$REX_LOG" && ! grep -q "osascript" "$OSA_LOG"'
 ok "rex: no .tab/.be is recorded when the window closes, and the launcher is gone" '[ ! -e $TD/run/c1.tab ] && [ ! -e $TD/run/c1.be ] && [ ! -e $TD/run/c1.launch ] && ! ls $TD/run/c1.launch.tmp.* >/dev/null 2>&1'
