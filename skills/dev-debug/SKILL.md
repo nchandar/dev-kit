@@ -1,6 +1,6 @@
 ---
 name: dev-debug
-description: Use when something is broken: a bug, failing test, regression, crash or error in logs.
+description: "Use when something is broken: a bug, failing test, regression, crash or error in logs."
 disable-model-invocation: true
 ---
 # dev-debug

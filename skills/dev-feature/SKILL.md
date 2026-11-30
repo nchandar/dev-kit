@@ -1,6 +1,6 @@
 ---
 name: dev-feature
-description: Use when adding or changing behavior: a new feature, a behavior change, or a user-visible improvement.
+description: "Use when adding or changing behavior: a new feature, a behavior change, or a user-visible improvement."
 disable-model-invocation: true
 ---
 # dev-feature
