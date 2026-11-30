@@ -462,6 +462,7 @@ cleanup() { local rc=$? c
     if [ -n "$vpane" ] && [ ! -s "$hf" ]; then { echo "# $id (auto-generated)"; echo "status: killed (exit $rc), no handoff written. Last output:"; view_read "$vpane" 20 "$log" | strip_ctl; } > "$hf"; fi
     view_notify "$id killed" "$cli $shape: $hf" request
     "$here/ledger" -t "$task" spawn "$id killed" "interrupted (exit $rc)" "$hf" killed 2>/dev/null || true
+    view_signal view-fail "reason=interrupted (exit $rc)"; vhow=killed
     echo "killed $rc $(date +%s)" > "$st"
     stop_session
   fi

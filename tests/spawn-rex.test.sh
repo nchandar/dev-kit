@@ -217,6 +217,7 @@ ok "rex: a timeout leaves no launcher behind" '[ ! -e $TD/run/t1.launch ] && ! l
 ( export PATH="$hs:$PATH"; exec "$spawn" i1 claude "$t/brief.md" ) 2>/dev/null &
 sp=$!; waitlive "^send " "$REX_LOG" "$sp"; kill -TERM $sp; wait $sp 2>/dev/null; waitlog "^window close"
 ok "TERM: the window is closed, killed recorded, the capture becomes the handoff stub" 'grep -q "^window close -s ses_s4 win1$" "$REX_LOG" && grep -q "^killed" $TD/run/i1.status && grep -q "last screen line" $TD/handoffs/i1.md'
+ok "TERM: the interrupt is a signal: view-fail interrupted, then view-close how=killed" 'vhas i1 view-fail "reason=interrupted" && vhas i1 view-close "window=win1 how=killed"'
 ok "TERM: the launcher and its temp files are removed, the slot freed" '[ ! -e $TD/run/i1.launch ] && ! ls $TD/run/i1.launch.tmp.* >/dev/null 2>&1 && [ -z "$(ls -d $DEVKIT_DIR/run/slot.* 2>/dev/null)" ]'
 }
 
