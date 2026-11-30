@@ -296,6 +296,13 @@ if [ $view = 1 ] && [ $imode != 1 ]; then
     echo "spawn: the worker log path contains a single quote or control character; the view pane command cannot quote it safely. Move the repo (or DEVKIT_DIR) to a plain path, or run with DEVKIT_VIEW=off" >&2
     exit 2;; esac
 fi
+# interactive: the prompt carries the task, handoff and repo paths as typed text, where a control
+# byte is a keystroke; the log path check above covers the tail pane's shell quoting instead
+if [ $imode = 1 ]; then
+  case $T$hf$root in *[[:cntrl:]]*)
+    echo "spawn: the task, handoff or repo path contains a control character; the interactive prompt cannot carry it safely. Move the repo (or DEVKIT_DIR) to a plain path, or run with DEVKIT_MODE=headless" >&2
+    exit 2;; esac
+fi
 
 if [ -n "${DEVKIT_DRYRUN:-}" ]; then
   if [ $imode = 1 ]; then set_guard "$root"; build_ienv; build_icmd "$root"

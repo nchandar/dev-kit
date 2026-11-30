@@ -303,6 +303,15 @@ DEVKIT_VIEW=off DEVKIT_MODE=interactive irun "$spawn" s5 claude "$t/brief.md" 2>
 ok "select: DEVKIT_MODE=interactive with no backend exits 2" '[ $rc -eq 2 ]'
 }
 
+# --- interactive prompts carry paths: a control character would type into the TUI, so refuse it first
+sec_paths() {
+nl="$base/nl"$'\n'"dir"; mkdir -p "$nl"
+tn=$(DEVKIT_DIR="$nl/.devkit" "$here/bin/ledger" start ctl y)
+: > "$REX_LOG"
+irun env DEVKIT_DIR="$nl/.devkit" DEVKIT_TASK="$tn" STUB_DROP=0 "$spawn" c1 claude "$t/brief.md" 2>"$base/c1.err"; rc=$?
+ok "interactive: a newline in DEVKIT_DIR is refused before a window or a send" '[ $rc -eq 2 ] && grep -q "control character" "$base/c1.err" && ! grep -q "^window new" "$REX_LOG" && ! grep -q "^send" "$REX_LOG"'
+}
+
 # --- signals: one ledger row per view decision point, read from the run's own ledger
 sec_signals() {
 STUB_AGENT_STATUS=idle STUB_DROP=1 irun "$spawn" v1 claude "$t/brief.md"; rc=$?
@@ -377,13 +386,13 @@ group() { for s in "$@"; do section "$s" "sec_$s"; done; }
 
 group happy failures stale records keep timeout &
 group idle gone hostile &
-group ready drop select &
+group ready drop select paths &
 group signals &
 group poll doctor &
 wait
 
 # fixed merge order: the log order and the count do not depend on which group finished first
-for s in happy failures stale records ready idle gone drop timeout keep hostile doctor select signals poll; do
+for s in happy failures stale records ready idle gone drop timeout keep hostile doctor select paths signals poll; do
   cat "$t/$s.log"
   if read -r sec_pass sec_fail < "$t/$s.cnt" 2>/dev/null; then pass=$((pass+sec_pass)); fail=$((fail+sec_fail)); else fail=$((fail+1)); echo "FAIL section $s crashed"; fi
 done
