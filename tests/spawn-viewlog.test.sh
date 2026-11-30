@@ -74,7 +74,9 @@ irun() { : > "$REX_LOG"; ( export PATH="$hs:$PATH"; "$@" ); }
 # view.log columns: epoch, worker, event, fields; never a ledger row
 vcount() { awk -F'\t' -v id="$1" -v ev="$2" '$2==id && $3==ev{n++} END{print n+0}' "$TD/view.log" 2>/dev/null; }
 vhas() { awk -F'\t' -v id="$1" -v ev="$2" -v pat="$3" '$2==id && $3==ev && index($4,pat){f=1} END{exit !f}' "$TD/view.log" 2>/dev/null; }
-mode_of() { if stat -f %Lp "$1" >/dev/null 2>&1; then stat -f %Lp "$1"; else stat -c %a "$1"; fi; }
+# GNU first: GNU stat's -f means "filesystem status" and writes a dump to stdout, so a BSD-first
+# probe can leak that dump. BSD stat has no -c and fails on stderr.
+mode_of() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1" 2>/dev/null; }
 # the one rule every case checks: no phase "view" row ever reaches the ledger
 noview() { ! awk -F'\t' 'NR>1 && $2=="view"{f=1} END{exit !f}' "$TD/ledger.tsv"; }
 waitfile() { local n=0 f=${2:-$TD/run/$1.status}; while [ $n -lt 400 ] && ! grep -qE '^(done|failed|timeout|killed|violation) ' "$f" 2>/dev/null; do sleep 0.05; n=$((n+1)); done; } # sleep-ok: bounded poll for the terminal status
@@ -92,6 +94,8 @@ sec_signals() {
   ok "signals: the interactive run still ends done on the handoff" '[ $rc -eq 0 ] && grep -q "^done" $TD/run/v1.status'
   ok "signals: 40 view-state events name the worker and the run, not a ledger row" '[ "$(vcount v1 view-state)" -eq 40 ] && noview'
   ok "signals: the open and close events keep their fields" 'vhas v1 view-open "view=rex window=$WID block=blk1 label=v1 · claude · ship" && vhas v1 view-close "window=$WID how=done"'
+  printf x > "$base/m700"; printf x > "$base/m644"; chmod 700 "$base/m700"; chmod 644 "$base/m644"
+  ok "signals: the mode read reports the real 0700 and 0644, not a constant" '[ "$(mode_of "$base/m700")" = 700 ] && [ "$(mode_of "$base/m644")" = 644 ]'
   ok "signals: view.log is 0600 and carries no brief text" '[ "$(mode_of $TD/view.log)" = 600 ] && ! grep -q "do the thing" $TD/view.log'
   ok "signals: the run's own ledger holds no view row at all" '! grep -q "view-open" $TD/ledger.tsv && ! grep -q "view-state" $TD/ledger.tsv'
   "$here/bin/ledger" -t "$TA" debug "decisions stay visible" "after 40 view-state events" >/dev/null 2>&1

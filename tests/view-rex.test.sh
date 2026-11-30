@@ -58,6 +58,9 @@ ox() { ( export PATH="$hs:$PATH"; . "$here/bin/view-rex" || exit 99; . "$here/bi
 px() { ( export PATH="$hs:$PATH"; . "$here/bin/view-rex" || exit 99; . "$here/bin/view" || exit 99; VIEW_BE=rex; view_open px claude ship /w tui /log "" ""; view_prompt px "$1" ); }
 xopen() { ( export PATH="$hs:$PATH"; . "$here/bin/view-rex" || exit 99; . "$here/bin/view" || exit 99; VIEW_BE=rex; export DEVKIT_DRYRUN=1; view_open "$@"; printf 'rc=%s tab=%s pane=%s err=%s' "$?" "$vtab" "$vpane" "$VIEW_ERR" ); }
 stfile() { printf '%s' "$1" > "$t/status.json"; export STUB_STATUS_FILE="$t/status.json"; }
+# GNU first: GNU stat's -f means "filesystem status" and writes a dump to stdout, so a BSD-first
+# probe leaks that dump into an exact-mode assertion. BSD stat has no -c and fails on stderr.
+mode_of() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1" 2>/dev/null; }
 
 # --- open, tui: one window, a bootstrap that waits for the launcher, ids parsed from --json
 : > "$VLOG"; out=$(ox o1 claude ship /w tui /log/o1.log "" "")
@@ -150,11 +153,13 @@ out=$( ( export PATH="$hs:$PATH" DEVKIT_VIEW_OSASCRIPT="$hs/osascript"; . "$here
 ok "rex notify: an explicit DEVKIT_VIEW_OSASCRIPT wins"   '[ "$out" = "$hs/osascript" ]'
 
 # --- start: the launcher is the only env path, written atomically and safe against quoting
+printf x > "$t/m700"; printf x > "$t/m644"; chmod 700 "$t/m700"; chmod 644 "$t/m644"
+ok "rex start: the mode read reports the real 0700 and 0644, not a constant" '[ "$(mode_of "$t/m700")" = 700 ] && [ "$(mode_of "$t/m644")" = 644 ]'
 : > "$VLOG"
 ( export PATH="$hs:$PATH"; . "$here/bin/view-rex" || exit 99; . "$here/bin/view" || exit 99; VIEW_BE=rex
   view_open l1 fakecli ship /w tui /log "" "" --env "A=has space" "B=a'b" --env "C=\$(touch $t/pwned)" "D=*?[x]"
   view_start l1 fakecli blk1 --auto "two words" 'q"uote'
-  { stat -f %Lp "$run/l1.launch" 2>/dev/null || stat -c %a "$run/l1.launch" 2>/dev/null; } > "$t/mode"
+  mode_of "$run/l1.launch" > "$t/mode"
   cp "$run/l1.launch" "$t/launcher"
   OUT="$t/out" ARGS="$t/args" sh "$run/l1.launch" ) >/dev/null 2>&1
 mode=$(cat "$t/mode" 2>/dev/null)
@@ -171,6 +176,7 @@ ok "rex start: args with spaces and quotes stay one word each" '[ "$(cat "$t/arg
   ln -s "$t/hijack" "$run/l2.launch.tmp.$$"
   view_start l2 fakecli blk1 --auto ) >/dev/null 2>&1
 ok "rex start: a planted old temp-name symlink is not followed" '[ ! -s "$t/hijack" ] && [ -f "$run/l2.launch" ]'
+ok "rex start: the launcher replacing an old temp name is still exactly 0700" '[ "$(mode_of "$run/l2.launch")" = 700 ]'
 : > "$VLOG"
 out=$( ( unset VIEW_RUN_DIR; . "$here/bin/view-rex" || exit 99; view_rex_start b1 claude blk1 --auto ); rc=$?; echo "rc=$rc" )
 ok "rex start: without VIEW_RUN_DIR it fails and writes nothing" '[ "$out" = "rc=1" ]'
