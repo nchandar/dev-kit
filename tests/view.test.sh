@@ -161,6 +161,11 @@ ok "resolve: an explicit REX_SESSION wins and nothing is listed" '[ "$out" = "up
 : > "$VLOG"; : > "$RLOG"; out=$(rescase rex blk_gone ""); rc=$?
 ok "resolve: a stale REX_BLOCK exits 2 and says REX_BLOCK names no live pane" '[ $rc -eq 2 ] && grep -q "REX_BLOCK" "$t/sel.err" && grep -q "REX_SESSION" "$t/sel.err"'
 
+# --- cache: only a backend where each read costs a process (Rex) reuses one state read per poll cycle
+ok "cache: rex reuses a state read within one poll cycle"  'DEVKIT_VIEW=rex REX_SESSION=ses_x call view_cache_state'
+ok "cache: herdr reads state every time, as it always did" '! DEVKIT_VIEW=herdr call view_cache_state'
+ok "cache: headless reads state every time"                '! hcall view_cache_state'
+
 # --- herdr open, tui: tab plus pane ids, the env pairs, and the failures
 : > "$VLOG"; out=$(open o1 claude ship /w tui /log/o1.log "" "" A=1 B=2)
 ok "herdr open tui: parses tab and pane, exits 0"      'echo "$out" | grep -q "^rc=0 tab=X:t9 pane=X:p9 "'
