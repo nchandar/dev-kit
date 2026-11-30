@@ -7,6 +7,8 @@
 set -u
 unset DEVKIT_DEPTH DEVKIT_MODEL DEVKIT_SAFE DEVKIT_DRYRUN DEVKIT_MAX_WORKERS DEVKIT_MAX_DEPTH DEVKIT_CHILD_WAIT DEVKIT_TIMEOUT DEVKIT_VIEW DEVKIT_VIEW_KEEP DEVKIT_VIEW_NOTIFY DEVKIT_MODE DEVKIT_POLL DEVKIT_GRACE DEVKIT_IDLE_WAIT DEVKIT_NUDGE_WAIT DEVKIT_VIEW_READY REX_SESSION VIEW_RUN_DIR
 unset CLAUDE_CODE_SESSION_ID # a developer's real session pointer must not leak into scratch repos
+unset REX_BLOCK # a developer's own Rex pane would make the selection probe list sessions
+unset GIT_CONFIG_COUNT # a worker env carries the push guard: a scratch git repo must not inherit it
 for i in 0 1 2 3 4 5 6 7 8 9; do unset "GIT_CONFIG_KEY_$i" "GIT_CONFIG_VALUE_$i"; done
 export REX_SESSION=ses_s4 DEVKIT_VIEW=rex
 here=$(cd "$(dirname "$0")/.." && pwd); spawn="$here/bin/spawn"
@@ -224,12 +226,21 @@ ok "TERM: the launcher and its temp files are removed, the slot freed" '[ ! -e $
 # --- kept windows record their backend; --close-views dispatches on it, defaulting to herdr
 sec_keep() {
 STUB_DROP=0 DEVKIT_VIEW_KEEP=1 irun "$spawn" k1 claude "$t/brief.md"; rc=$?
-ok "rex: DEVKIT_VIEW_KEEP keeps the window and records .tab and .be" '[ $rc -eq 0 ] && ! grep -q "^window close" "$REX_LOG" && [ "$(cat $TD/run/k1.tab)" = win1 ] && [ "$(cat $TD/run/k1.be)" = rex ]'
+ok "rex: DEVKIT_VIEW_KEEP keeps the window and records .tab and .be" '[ $rc -eq 0 ] && ! grep -q "^window close" "$REX_LOG" && [ "$(cat $TD/run/k1.tab)" = win1 ] && [ "$(cat $TD/run/k1.be)" = rex ] && [ "$(cat $TD/run/k1.sess)" = ses_s4 ]'
 irun "$spawn" --close-views
 ok "rex: --close-views closes a kept record through rex window close" 'grep -q "^window close -s ses_s4 win1$" "$REX_LOG" && [ ! -e $TD/run/k1.tab ] && [ ! -e $TD/run/k1.be ]'
 echo X:t9 > "$TD/run/old.tab"
 irun "$spawn" --close-views
 ok "rex: a .tab with no .be still closes through herdr (an old record)" 'grep -q "^tab close X:t9$" "$HERDR_LOG" && [ ! -e $TD/run/old.tab ]'
+STUB_DROP=0 DEVKIT_VIEW_KEEP=1 irun "$spawn" k2 claude "$t/brief.md"; rc=$?
+ok "rex: a kept window also records the session it lives in" '[ "$(cat $TD/run/k2.sess)" = ses_s4 ]'
+: > "$REX_LOG"
+irun env -u REX_SESSION "$spawn" --close-views
+ok "rex: --close-views closes a kept window even when this terminal has no REX_SESSION" 'grep -q "^window close -s ses_s4 win1$" "$REX_LOG" && [ ! -e $TD/run/k2.tab ] && [ ! -e $TD/run/k2.sess ]'
+echo win7 > "$TD/run/k3.tab"; echo rex > "$TD/run/k3.be"; : > "$REX_LOG"
+irun env -u REX_SESSION "$spawn" --close-views 2>"$base/cv.err"
+ok "rex: a kept rex record with no known session is kept and says why, never dropped" '[ -e $TD/run/k3.tab ] && grep -q "k3" "$base/cv.err" && ! grep -q "^window close" "$REX_LOG"'
+rm -f "$TD/run/k3.tab" "$TD/run/k3.be"
 }
 
 # --- the env reaches the worker only through the quoted launcher; nothing is evaluated
@@ -281,7 +292,7 @@ ok "signals: view-state stops at 40 rows per worker" '[ $rc -ne 0 ] && [ "$(vcou
 
 # --- poll cost (AC9): a poll cycle spends one state call and one alive call, never a third
 sec_poll() {
-STUB_AGENT_STATUS=idle DEVKIT_POLL=1 DEVKIT_IDLE_WAIT=5 DEVKIT_NUDGE_WAIT=0 DEVKIT_TIMEOUT=4 irun "$spawn" pc1 claude "$t/brief.md" 2>/dev/null; rc=$?
+STUB_AGENT_STATUS=idle DEVKIT_POLL=1 DEVKIT_IDLE_WAIT=5 DEVKIT_NUDGE_WAIT=0 DEVKIT_TIMEOUT=6 irun "$spawn" pc1 claude "$t/brief.md" 2>/dev/null; rc=$?
 sn=$(grep -n "^send-key" "$REX_LOG" | tail -1 | cut -d: -f1)
 st_n=$(awk -v n="${sn:-0}" 'NR>n && /^block call .* program_status/' "$REX_LOG" | wc -l | tr -d ' ')
 al_n=$(awk -v n="${sn:-0}" 'NR>n && /^block inspect/' "$REX_LOG" | wc -l | tr -d ' ')

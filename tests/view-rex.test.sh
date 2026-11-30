@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests for the Rex backend (bin/view-rex) against a stub rex. No tokens, no real rex, no real window.
-# The test sources view-rex itself (bin/view may not list it yet), then calls the generic view_* dispatcher.
+# The test sources bin/view (which loads view-rex), then calls the generic view_* dispatcher with VIEW_BE=rex.
 # Usage: tests/view-rex.test.sh
 set -u
 unset DEVKIT_VIEW DEVKIT_VIEW_KEEP DEVKIT_VIEW_NOTIFY DEVKIT_DRYRUN DEVKIT_MODE
@@ -61,7 +61,7 @@ stfile() { printf '%s' "$1" > "$t/status.json"; export STUB_STATUS_FILE="$t/stat
 : > "$VLOG"; out=$(ox o1 claude ship /w tui /log/o1.log "" "")
 ok "rex open tui: parses window and block, exits 0"      'echo "$out" | grep -q "^rc=0 tab=win1 pane=blk1 err=$"'
 ok "rex open tui: explicit session, label, cwd, no focus, keep open, json" 'grep -q "^window new -s ses_t o1 · claude · ship -c /w --focus=false --keep-open --json -- sh -c " "$VLOG"'
-ok "rex open tui: the command waits up to 60 s then runs the launcher" 'grep -q "600" "$VLOG" && grep -q "exec sh" "$VLOG" && grep -qF "$run/o1.launch" "$VLOG"'
+ok "rex open tui: the command waits up to 60 s then runs the launcher" 'grep -qF 'seq 1 600' "$VLOG" && grep -q "exec sh" "$VLOG" && grep -qF "$run/o1.launch" "$VLOG"'
 ok "rex open: never runs rex new"                        '! grep -qE "^new( |$)" "$VLOG"'
 : > "$VLOG"; out=$(STUB_WIN_OUT='{
   "window_id": "win9",
@@ -95,6 +95,7 @@ ok "rex open tail: needs no VIEW_RUN_DIR (no launcher)"  'echo "$out" | grep -q 
 : > "$VLOG"; out=$(xopen d1 claude ship /w tui /log "" "")
 ok "rex open: a dry run prints the plan, no call"        'echo "$out" | grep -q "^window new -s ses_t d1 · claude · ship -c /w --focus=false --keep-open --json -- " && echo "$out" | grep -q "^rc=0 tab= pane= err=$" && [ ! -s "$VLOG" ]'
 out=$( ( export PATH="$hs:$PATH"; . "$here/bin/view-rex" || exit 99; . "$here/bin/view" || exit 99; VIEW_BE=rex; export DEVKIT_DRYRUN=1; view_prompt d1 "hello there"; view_start d1 claude blk1 --auto ) )
+ok "rex dry run: prompt and start print their plans, nothing is sent or written" 'echo "$out" | grep -q "^send d1 hello there; send-key d1 enter$" && echo "$out" | grep -q "^launch .*d1.launch exec claude --auto$"'
 
 # --- state: the app-level record, never the per-session one; empty and rc 1 when there is no record
 stfile '{"records":[{"state":"working","app":"opencode","id":"ses_a"},{"state":"idle","app":"opencode","id":""}]}'
@@ -152,7 +153,7 @@ ok "rex notify: no osascript is a quiet no-op"           '[ "$out" = "rc=0" ]'
 mode=$(stat -f %Lp "$run/l1.launch" 2>/dev/null || stat -c %a "$run/l1.launch" 2>/dev/null)
 ok "rex start: writes one launcher, mode 0700, no temp file left" '[ "$mode" = 700 ] && [ -f "$run/l1.launch" ] && ! ls "$run"/l1.launch.tmp.* >/dev/null 2>&1'
 ok "rex start: the launcher is a sh script that execs the cli" 'head -n 1 "$run/l1.launch" | grep -qx "#!/bin/sh" && grep -q "^exec .fakecli. .--auto. .two words. .q.uote.$" "$run/l1.launch"'
-ok "rex start: hostile env values reach the cli byte for byte" '[ "$(cat "$t/out")" = "has space|a'\''b|\$(touch $t/pwned)|*?[x]" ]'
+ok "rex start: hostile env values reach the cli byte for byte (a trailing newline is not kept: the shell strips it)" '[ "$(cat "$t/out")" = "has space|a'\''b|\$(touch $t/pwned)|*?[x]" ]'
 ok "rex start: a \$(...) value is never run"             '[ ! -e "$t/pwned" ]'
 ok "rex start: args with spaces and quotes stay one word each" '[ "$(cat "$t/args")" = "$(printf "%s\n" --auto "two words" "q\"uote")" ]'
 : > "$VLOG"

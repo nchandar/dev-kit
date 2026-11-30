@@ -9,9 +9,11 @@ view_rex_q() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 view_rex_open() { # <id> <cli> <shape> <cwd> <tui|tail> <log> <sid> <title> [--env] <K=V>...
   local id=$1 cli=$2 shape=$3 cwd=$4 mode=$5 log=$6 sid=$7
   shift 7
+  # view_rex_block and view_rex_envs are set here and read by start, prompt and state: the driver passes no pane
+  # to view_prompt, and the env must reach start without ever crossing a shell string
   vtab= vpane= VIEW_ERR= view_rex_block= view_rex_envs=
   local -a envs=()
-  case ${1:-} in '') ;; *) shift;; esac # <title>: the brief's first line, not used by rex
+  [ $# -eq 0 ] || shift # <title>: the brief's first line, empty or not, rex has no use for it
   while [ $# -gt 0 ]; do
     case $1 in
       --env) shift; [ $# -eq 0 ] || { envs+=("$1"); shift; };;
@@ -67,13 +69,14 @@ view_rex_start() { # <id> <cli> <pane> [args...]: write the launcher the bootstr
   if [ -n "${DEVKIT_DRYRUN:-}" ]; then printf 'launch %s/%s.launch exec %s' "${VIEW_RUN_DIR:-}" "$id" "$cli"; printf ' %s' "$@"; echo; return 0; fi
   [ -n "${VIEW_RUN_DIR:-}" ] || return 1
   tmp="$VIEW_RUN_DIR/$id.launch.tmp.$$"
-  {
-    printf '#!/bin/sh\n'
-    [ -z "${view_rex_envs:-}" ] || printf '%s' "$view_rex_envs"
-    printf 'exec %s' "$(view_rex_q "$cli")"
-    for a in "$@"; do printf ' %s' "$(view_rex_q "$a")"; done
-    printf '\n'
-  } > "$tmp" || return 1
+  ( umask 077 # the file holds the worker's env: private from its first byte, not only after the chmod
+    {
+      printf '#!/bin/sh\n'
+      [ -z "${view_rex_envs:-}" ] || printf '%s' "$view_rex_envs"
+      printf 'exec %s' "$(view_rex_q "$cli")"
+      for a in "$@"; do printf ' %s' "$(view_rex_q "$a")"; done
+      printf '\n'
+    } > "$tmp" ) || return 1
   chmod 700 "$tmp" || { rm -f "$tmp"; return 1; }
   mv -f "$tmp" "$VIEW_RUN_DIR/$id.launch" || { rm -f "$tmp"; return 1; }
 }
@@ -136,3 +139,5 @@ view_rex_notify() { # <title> <body> <sound>: Rex has no notifications; macOS os
   osascript -e 'on run argv' -e 'display notification (item 2 of argv) with title (item 1 of argv)' -e 'end run' "$1" "$2" >/dev/null 2>&1
   return 0
 }
+
+view_rex_cache_state() { return 0; } # state and alive are already two rex calls per poll; a third read would break the cost bar

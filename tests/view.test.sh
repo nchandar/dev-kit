@@ -4,7 +4,8 @@
 # PATH, so globals never leak between cases.
 # Usage: tests/view.test.sh
 set -u
-unset DEVKIT_VIEW DEVKIT_VIEW_KEEP DEVKIT_VIEW_NOTIFY DEVKIT_DRYRUN DEVKIT_MODE REX_SESSION DEVKIT_DEPTH DEVKIT_WORKER
+unset DEVKIT_VIEW DEVKIT_VIEW_KEEP DEVKIT_VIEW_NOTIFY DEVKIT_DRYRUN DEVKIT_MODE REX_SESSION DEVKIT_DEPTH DEVKIT_WORKER REX_BLOCK DEVKIT_DIR DEVKIT_TASK # a developer's own Rex pane or task must not leak into the cases
+unset CLAUDE_CODE_SESSION_ID
 here=$(cd "$(dirname "$0")/.." && pwd)
 pass=0; fail=0
 ok() { if eval "$2"; then pass=$((pass+1)); echo "ok   $1"; else fail=$((fail+1)); echo "FAIL $1   [$2]"; fi; }
@@ -36,6 +37,9 @@ printf '%s\n' "$*" >> "$RLOG"
 case "$*" in
   "--timeout 3s session inspect "*) exit "${REX_DOWN:-0}";;
   "--timeout 3s ls -s "*) exit 2;;
+  "--timeout 3s ls --json") printf '{\n  "sessions": [\n    {\n      "session_id": "ses_a",\n      "label": "a"\n    },\n    {\n      "session_id": "ses_b",\n      "label": "b"\n    }\n  ]\n}\n'; exit 0;;
+  "--timeout 3s block ls -s ses_a -q --short=false") printf 'blk_a1\n'; exit 0;;
+  "--timeout 3s block ls -s ses_b -q --short=false") printf 'blk_b1\nblk_b2\n'; exit 0;;
 esac
 exit
 S
@@ -108,7 +112,8 @@ auto|ses_x|0|0|up:rex|
 auto|ses_x|0|1|up:herdr|
 auto|ses_x|1|0|up:rex|
 auto|ses_x|1|1|down:headless|
-bogus||0|0|exit2|DEVKIT_VIEW
+bogus||0|0|up:herdr|
+bogus||1|0|down:headless|
 T
 # the messages a forced-down or bad value prints: what to do, and every allowed value
 : > "$VLOG"; : > "$RLOG"; out=$(selcase rex "" 0 0); rc=$?
@@ -118,7 +123,9 @@ ok "select: a forced rex whose probe fails names rex and the way out" '[ $rc -eq
 : > "$VLOG"; : > "$RLOG"; out=$(selcase herdr "" 1 0); rc=$?
 ok "select: DEVKIT_VIEW=herdr is today's rule: down means headless, no error" '[ $rc -eq 0 ] && [ "$out" = down:headless ] && [ ! -s "$t/sel.err" ]'
 : > "$VLOG"; : > "$RLOG"; out=$(selcase bogus "" 0 0); rc=$?
-ok "select: an unknown DEVKIT_VIEW names every allowed value" '[ $rc -eq 2 ] && grep -q "auto" "$t/sel.err" && grep -q "rex" "$t/sel.err" && grep -q "herdr" "$t/sel.err" && grep -q "off" "$t/sel.err"'
+ok "select: an unknown DEVKIT_VIEW keeps today's herdr rule, never an error" '[ $rc -eq 0 ] && [ "$out" = up:herdr ] && [ ! -s "$t/sel.err" ] && [ ! -s "$RLOG" ]'
+: > "$VLOG"; : > "$RLOG"; out=$(selcase on "" 1 0); rc=$?
+ok "select: DEVKIT_VIEW=on with herdr down is headless as before, no error" '[ $rc -eq 0 ] && [ "$out" = down:headless ] && [ ! -s "$t/sel.err" ]'
 # --- probes: rex only when a session is set and a backend would use it; off and today's unset rule never probe rex
 : > "$VLOG"; : > "$RLOG"; out=$(selcase rex ses_x 0 0)
 ok "probe: a rex selection probes once, --timeout 3s session inspect the session" '[ "$out" = up:rex ] && grep -qx -- "--timeout 3s session inspect ses_x" "$RLOG" && [ "$(wc -l < "$RLOG" | tr -d " ")" = 1 ] && [ ! -s "$VLOG" ]'
@@ -131,7 +138,28 @@ ok "probe: a forced herdr never runs rex" '[ "$out" = up:herdr ] && [ ! -s "$RLO
 : > "$VLOG"; : > "$RLOG"; out=$(selcase off ses_x 0 0)
 ok "probe: off probes neither backend" '[ "$out" = down:headless ] && [ ! -s "$VLOG" ] && [ ! -s "$RLOG" ]'
 : > "$VLOG"; : > "$RLOG"; out=$(DEVKIT_VIEW=rex plan)
-ok "probe: a plan probes nothing even with DEVKIT_VIEW=rex" '[ "$out" = herdr ] && [ ! -s "$VLOG" ] && [ ! -s "$RLOG" ]'
+ok "plan: DEVKIT_VIEW=rex prints the rex plan and probes nothing" '[ "$out" = rex ] && [ ! -s "$VLOG" ] && [ ! -s "$RLOG" ]'
+: > "$VLOG"; : > "$RLOG"; out=$(DEVKIT_VIEW=auto REX_SESSION=ses_x plan)
+ok "plan: auto with a Rex session is the rex plan, nothing probed" '[ "$out" = rex ] && [ ! -s "$VLOG" ] && [ ! -s "$RLOG" ]'
+: > "$VLOG"; : > "$RLOG"; out=$(DEVKIT_VIEW=auto plan)
+ok "plan: auto without a Rex session is the herdr plan, nothing probed" '[ "$out" = herdr ] && [ ! -s "$VLOG" ] && [ ! -s "$RLOG" ]'
+# --- a resumed agent can keep REX_BLOCK and lose REX_SESSION: the session holding that block is found, once
+rescase() { # view block session
+  ( export PATH="$hs:$PATH"; unset DEVKIT_VIEW REX_SESSION REX_BLOCK STUB_DOWN REX_DOWN
+    export DEVKIT_VIEW=$1 STUB_DOWN=0 REX_DOWN=0
+    [ -z "$2" ] || export REX_BLOCK=$2
+    [ -z "$3" ] || export REX_SESSION=$3
+    . "$here/bin/view" || exit 99
+    view_pick; printf 'up:%s sess=%s' "$VIEW_BE" "${REX_SESSION:-}" ) 2>"$t/sel.err"
+}
+: > "$VLOG"; : > "$RLOG"; out=$(rescase rex blk_b2 ""); rc=$?
+ok "resolve: no REX_SESSION, REX_BLOCK in the second session picks rex there" '[ $rc -eq 0 ] && [ "$out" = "up:rex sess=ses_b" ] && grep -qx -- "--timeout 3s session inspect ses_b" "$RLOG"'
+: > "$VLOG"; : > "$RLOG"; out=$(rescase auto blk_a1 ""); rc=$?
+ok "resolve: auto finds the session of REX_BLOCK too" '[ $rc -eq 0 ] && [ "$out" = "up:rex sess=ses_a" ]'
+: > "$VLOG"; : > "$RLOG"; out=$(rescase rex blk_b2 ses_a); rc=$?
+ok "resolve: an explicit REX_SESSION wins and nothing is listed" '[ "$out" = "up:rex sess=ses_a" ] && ! grep -q "ls --json" "$RLOG"'
+: > "$VLOG"; : > "$RLOG"; out=$(rescase rex blk_gone ""); rc=$?
+ok "resolve: a stale REX_BLOCK exits 2 and says REX_BLOCK names no live pane" '[ $rc -eq 2 ] && grep -q "REX_BLOCK" "$t/sel.err" && grep -q "REX_SESSION" "$t/sel.err"'
 
 # --- herdr open, tui: tab plus pane ids, the env pairs, and the failures
 : > "$VLOG"; out=$(open o1 claude ship /w tui /log/o1.log "" "" A=1 B=2)

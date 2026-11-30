@@ -61,3 +61,5 @@ view_herdr_read() { herdr pane read --lines "$2" "$1" 2>/dev/null; } # <pane> <l
 view_herdr_close() { herdr tab close "$1" >/dev/null 2>&1; } # <tab>
 
 view_herdr_notify() { herdr notification show "$1" --body "$2" --sound "$3" >/dev/null 2>&1; } # <title> <body> <sound>
+
+view_herdr_cache_state() { return 1; } # every herdr read goes to the server, as it always did

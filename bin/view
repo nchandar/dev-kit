@@ -2,7 +2,7 @@
 # view_X dispatches to view_${VIEW_BE}_X; VIEW_BE is rex, herdr or headless, one bin/view-<backend> each.
 #   view_pick                                  sets VIEW_BE from DEVKIT_VIEW:
 #     unset|herdr -> herdr when it answers, else headless (today's rule); off|0|false|no -> headless;
-#     rex -> rex, else exit 2; auto -> rex, else herdr, else headless; any other value exits 2
+#     rex -> rex, else exit 2; auto -> rex, else herdr, else headless; any other value is herdr's rule
 #   view_norm_state <backend> <raw>            prints working|idle|blocked|unknown; pure, no calls
 #   view_open <id> <cli> <shape> <cwd> <tui|tail> <log> <sid> <title> [env pair...]
 #     tui opens a pane that will run the CLI (the env pairs ride along); tail opens a pane that follows
@@ -16,32 +16,52 @@
 #   view_read <pane> <lines> <log>             last <lines> of output
 #   view_close <tab>                           closes the view
 #   view_notify <title> <body> <sound>         desktop notification
+#   view_cache_state                           rc 0 when a state read may be reused within one poll cycle
 view_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd) || return 2
 . "$view_dir/view-herdr" || return 2
 . "$view_dir/view-headless" || return 2
-[ ! -f "$view_dir/view-rex" ] || . "$view_dir/view-rex" || return 2
+. "$view_dir/view-rex" || return 2
 unset view_dir
 VIEW_BE=
-# a forced rex or a bad DEVKIT_VIEW must never fall back silently: the message says what to do and exit 2
-# ends spawn (view_pick runs at spawn's top level, never in a subshell). herdr keeps today's fallback.
+# a forced rex must never fall back silently: the message says what to do and exit 2 ends spawn
+# (view_pick runs at spawn's top level, never in a subshell). herdr keeps today's graceful fallback.
 view_pick_bad() { echo "spawn: $1" >&2; exit 2; }
+# a resumed agent can keep REX_BLOCK and lose REX_SESSION: find the session that holds that block, so a spawn
+# lands in the session you are working in. A block that no longer exists leaves REX_SESSION unset (the caller says so)
+view_rex_resolve() {
+  [ -z "${REX_SESSION:-}" ] && [ -n "${REX_BLOCK:-}" ] || return 0
+  local s
+  for s in $(rex --timeout 3s ls --json 2>/dev/null | sed -n 's/.*"session_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p'); do
+    if rex --timeout 3s block ls -s "$s" -q --short=false 2>/dev/null | grep -qxF -- "$REX_BLOCK"; then
+      REX_SESSION=$s; export REX_SESSION; return 0
+    fi
+  done
+  return 0
+}
 view_probe_rex() { # a Rex session that answers; no session, no rex or a failed probe is just "no"
+  view_rex_resolve
   [ -n "${REX_SESSION:-}" ] || return 1
   rex --timeout 3s session inspect "$REX_SESSION" >/dev/null 2>&1 # real rex has no `ls -s`; this exits 3 for an unknown session
 }
 view_pick() { # sets VIEW_BE; rc 0 when a visible backend answered, 1 when the view is headless
   VIEW_BE=headless
-  if [ "${1:-}" = plan ]; then VIEW_BE=herdr; return 0; fi # an interactive dry run prints a plan without probing
+  if [ "${1:-}" = plan ]; then # an interactive dry run prints a plan without probing anything
+    case "${DEVKIT_VIEW:-}" in
+      rex) VIEW_BE=rex;;
+      auto) if [ -n "${REX_SESSION:-}" ]; then VIEW_BE=rex; else VIEW_BE=herdr; fi;;
+      *) VIEW_BE=herdr;;
+    esac
+    return 0
+  fi
   case "${DEVKIT_VIEW:-}" in
     off|0|false|no) return 1;;
-    rex) view_probe_rex || view_pick_bad "DEVKIT_VIEW=rex needs a live Rex session: set REX_SESSION (rex ls lists sessions) and keep rex on PATH, or set DEVKIT_VIEW=herdr|off"
+    rex) view_probe_rex || view_pick_bad "DEVKIT_VIEW=rex needs a live Rex session: set REX_SESSION (rex ls lists sessions)${REX_BLOCK:+, REX_BLOCK=$REX_BLOCK names no live pane,} and keep rex on PATH, or set DEVKIT_VIEW=herdr|off"
          VIEW_BE=rex; return 0;;
     auto) if view_probe_rex; then VIEW_BE=rex; return 0; fi
           herdr tab list >/dev/null 2>&1 || return 1
           VIEW_BE=herdr; return 0;;
-    herdr|'') herdr tab list >/dev/null 2>&1 || return 1 # today's rule, unchanged: herdr when it answers, else headless
-         VIEW_BE=herdr; return 0;;
-    *) view_pick_bad "DEVKIT_VIEW must be auto, rex, herdr or off (also 0/false/no); got '${DEVKIT_VIEW}'";;
+    *) herdr tab list >/dev/null 2>&1 || return 1 # herdr, unset and any other value: today's rule, unchanged
+       VIEW_BE=herdr; return 0;;
   esac
 }
 view_norm_state() { # <backend> <raw>: the only words spawn acts on; anything unrecognized is unknown (never nudges)
@@ -61,3 +81,4 @@ view_read() { "view_${VIEW_BE}_read" "$@"; }
 # close with the backend that opened it: an explicit backend arg, else VIEW_BE, else herdr for an old .tab with no .be
 view_close() { local tab=${1:-} be=${2:-${VIEW_BE:-herdr}}; "view_${be}_close" "$tab"; }
 view_notify() { "view_${VIEW_BE}_notify" "$@"; }
+view_cache_state() { "view_${VIEW_BE}_cache_state"; } # rc 0: one state read may serve a whole poll cycle (a backend where each read costs a process)
