@@ -28,7 +28,7 @@ tmp=$(mktemp -d); start_s=$SECONDS; runner_pid=
 cleanup() { # kill the driver's whole process group, then drop every buffered output
   trap - INT TERM EXIT
   if [ -n "$runner_pid" ]; then
-    /bin/kill -TERM -"$runner_pid" 2>/dev/null || /bin/kill -TERM "$runner_pid" 2>/dev/null
+    /bin/kill -TERM -- -"$runner_pid" 2>/dev/null || /bin/kill -TERM "$runner_pid" 2>/dev/null
     wait "$runner_pid" 2>/dev/null
   fi
   rm -rf "$tmp"

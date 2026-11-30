@@ -1,16 +1,19 @@
 # Wall seconds each suite takes alone, not its share of the parallel cap; used only to pick the start order (longest first).
 # Format: name seconds. Suites not listed start after these, in glob order, so a new slow suite can be added here to start early; it is optional.
-spawn-interactive 21
+spawn-rex 30
 spawn 23
 verify 23
+spawn-interactive 21
 verify-gate-property 20
 ledger 12
 reconcile 9
 parallel-sections 6
 lint-budget 5
 spawn-isolation 4
+spawn-viewlog 6
 install-roots 4
 session-task 4
 verify-gate 3
 verify-scan 3
 install 3
+view-rex 3

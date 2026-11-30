@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 380" width="920" height="380" role="img" aria-label="Rex view: spawn opens a window, writes a launcher, the CLI reports status, spawn ends on the handoff">
+  <title>The Rex view: launch and status</title>
+  <style>
+    text{font-family:system-ui,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif}
+    .t{fill:#e6edf3;font-size:14px;font-weight:600;text-anchor:middle}
+    .s{fill:#8b949e;font-size:11px;text-anchor:middle}
+    .h{fill:#e6edf3;font-size:15px;font-weight:600}
+    .m{fill:#6e7681;font-size:11px}
+    .l{fill:#8b949e;font-size:11px;text-anchor:middle}
+    .n{fill:#58a6ff;font-size:13px;font-weight:700;text-anchor:middle}
+    .box{fill:#161b22;stroke:#30363d;stroke-width:1.5}
+    .hl{fill:#1c2b44;stroke:#58a6ff;stroke-width:2}
+    .e{stroke:#484f58;stroke-width:2;fill:none;marker-end:url(#ar)}
+    .d{stroke-dasharray:6 5}
+  </style>
+  <defs>
+    <marker id="ar" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#484f58"/></marker>
+  </defs>
+  <rect x="0.75" y="0.75" width="918.5" height="378.5" rx="14" fill="#0d1117" stroke="#30363d" stroke-width="1.5"/>
+  <text x="28" y="40" class="h">The Rex view: launch and status</text>
+  <text x="892" y="40" class="m" text-anchor="end">numbers follow the table in ARCHITECTURE.md</text>
+
+  <g><title>bin/spawn</title><rect class="hl" x="28" y="70" width="150" height="60" rx="10"/><text class="t" x="103" y="96">spawn</text><text class="s" x="103" y="114">your session</text></g>
+  <g><title>Rex server</title><rect class="box" x="270" y="70" width="170" height="60" rx="10"/><text class="t" x="355" y="96">Rex server</text><text class="s" x="355" y="114">sessions, windows</text></g>
+  <g><title>the new window runs a bootstrap</title><rect class="box" x="540" y="70" width="170" height="60" rx="10"/><text class="t" x="625" y="96">new window</text><text class="s" x="625" y="114">waits for the launcher</text></g>
+  <g><title>run/id.launch, mode 0700</title><rect class="box" x="540" y="170" width="170" height="60" rx="10"/><text class="t" x="625" y="196">launcher file</text><text class="s" x="625" y="214">env, then exec the CLI</text></g>
+  <g><title>the worker CLI</title><rect class="box" x="750" y="170" width="142" height="60" rx="10"/><text class="t" x="821" y="196">worker CLI</text><text class="s" x="821" y="214">reports its status</text></g>
+  <g><title>program status read through rex</title><rect class="box" x="270" y="290" width="170" height="60" rx="10"/><text class="t" x="355" y="316">program status</text><text class="s" x="355" y="334">idle, working, blocked</text></g>
+  <g><title>the handoff file is the done signal</title><rect class="box" x="28" y="290" width="150" height="60" rx="10"/><text class="t" x="103" y="316">handoff file</text><text class="s" x="103" y="334">the done signal</text></g>
+
+  <path class="e" d="M178 100H270"/><text class="n" x="224" y="92">1</text>
+  <path class="e" d="M440 100H540"/><text class="n" x="490" y="92">2</text>
+  <path class="e" d="M103 130V200H540"/><text class="n" x="120" y="162">3</text><text class="l" x="320" y="192">write launcher</text>
+  <path class="e" d="M710 200H750"/><text class="n" x="730" y="192">4</text>
+  <path class="e d" d="M821 230V320H440"/><text class="n" x="640" y="312">5</text><text class="l" x="640" y="338">status (OSC 7501)</text>
+  <path class="e" d="M270 320H178"/><text class="n" x="224" y="312">6</text>
+</svg>

@@ -1,0 +1,157 @@
+# View backend: Rex. Sourced by bin/view; every rex call in the view driver lives here.
+# The session is always explicit (-s): a person may switch the selected session mid-run.
+# A tui window starts a bootstrap that waits for the launcher view_rex_start writes, so the
+# CLI's environment never rides in a shell string (Rex has no --env at window new).
+
+# one value as a safe single-quoted shell word; no eval, so $(...) and quotes stay literal
+view_rex_q() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+
+view_rex_open() { # <id> <cli> <shape> <cwd> <tui|tail> <log> <sid> <title> [--env] <K=V>...
+  local id=$1 cli=$2 shape=$3 cwd=$4 mode=$5 log=$6 sid=$7
+  shift 7
+  # view_rex_block and view_rex_envs are set here and read by start, prompt and state: the driver passes no pane
+  # to view_prompt, and the env must reach start without ever crossing a shell string
+  vtab= vpane= VIEW_ERR= view_rex_block= view_rex_envs=
+  local -a envs=()
+  [ $# -eq 0 ] || shift # <title>: the brief's first line, empty or not, rex has no use for it
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --env) shift; [ $# -eq 0 ] || { envs+=("$1"); shift; };;
+      *=*) envs+=("$1"); shift;;
+      *) shift;;
+    esac
+  done
+  local pair k
+  for pair in ${envs[@]+"${envs[@]}"}; do # env values are saved quoted here, once, and only written by start
+    case $pair in *=*) ;; *) VIEW_ERR="bad env pair without =: $pair"; return 1;; esac
+    k=${pair%%=*}
+    case $k in ''|[0-9]*|*[!A-Za-z0-9_]*) VIEW_ERR="bad env name: $k"; return 1;; esac
+    view_rex_envs="$view_rex_envs export $k=$(view_rex_q "${pair#*=}")"$'\n'
+  done
+  local label="$id · $cli · $shape" launcher="${VIEW_RUN_DIR:-}/$id.launch"
+  local attach= closer= watch=
+  local -a cmd
+  if [ "$mode" = tui ]; then # wait up to 60 s for start's launcher, then exec it
+    # a launcher left by a kill -9 or planted in the run dir must never run: drop it before the window
+    # exists, and the bootstrap refuses a symlink (a path that is not a plain file is not ours)
+    [ -z "${VIEW_RUN_DIR:-}" ] || rm -f -- "$launcher" "$launcher".tmp.*
+    cmd=(sh -c 'for i in $(seq 1 600); do [ -f "$1" ] && [ ! -L "$1" ] && exec sh "$1"; sleep 0.1; done; exit 1' sh "$launcher")
+  elif [ "$cli" = opencode ]; then # attach to the live session, else follow the log; close the window only if this spawn dies
+    attach="for i in \$(seq 1 60); do opencode session list 2>/dev/null | grep -q $(view_rex_q "^$sid") && exec opencode -s $(view_rex_q "$sid"); sleep 0.5; done; exec tail -n +1 -f $(view_rex_q "$log")"
+    # close the pane's own block (Rex sets REX_BLOCK inside it), never a label a later window may reuse
+    closer="[ -n \"\$REX_BLOCK\" ] && rex --timeout 3s block close -s $(view_rex_q "${REX_SESSION:-}") \"\$REX_BLOCK\""
+    watch="( while kill -0 $$ 2>/dev/null; do sleep 1; done; $closer >/dev/null 2>&1 ) >/dev/null 2>&1 & $attach"
+    [ -n "${DEVKIT_VIEW_KEEP:-}" ] && watch=$attach
+    cmd=(sh -c "$watch")
+  else
+    # close the pane's own block (Rex sets REX_BLOCK inside it), never a label a later window may reuse
+    closer="[ -n \"\$REX_BLOCK\" ] && rex --timeout 3s block close -s $(view_rex_q "${REX_SESSION:-}") \"\$REX_BLOCK\""
+    watch="tail -n +1 -f $(view_rex_q "$log") & tp=\$!; while kill -0 $$ 2>/dev/null; do sleep 1; done; kill \$tp 2>/dev/null; $closer >/dev/null 2>&1"
+    [ -n "${DEVKIT_VIEW_KEEP:-}" ] && watch="tail -n +1 -f $(view_rex_q "$log")"
+    cmd=(sh -c "$watch")
+  fi
+  if [ -n "${DEVKIT_DRYRUN:-}" ]; then # the plan, not a call
+    printf 'window new -s %s %s -c %s --focus=false --keep-open --json -- ' "${REX_SESSION:-}" "$label" "$cwd"
+    printf '%s ' "${cmd[@]}"; echo
+    return 0
+  fi
+  [ -n "${REX_SESSION:-}" ] || { VIEW_ERR="REX_SESSION is not set"; return 1; }
+  [ "$mode" != tui ] || [ -n "${VIEW_RUN_DIR:-}" ] || { VIEW_ERR="VIEW_RUN_DIR is not set; no launcher path"; return 1; }
+  local out
+  out=$(rex --timeout 3s window new -s "$REX_SESSION" "$label" -c "$cwd" --focus=false --keep-open --json -- "${cmd[@]}" 2>&1)
+  local flat; flat=$(printf '%s' "$out" | tr '\n\r\t' '   ') # rex prints pretty JSON; parse it as one line
+  vtab=$(printf '%s' "$flat" | sed -n 's/.*"window_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)
+  vpane=$(printf '%s' "$flat" | sed -n 's/.*"block_ids"[[:space:]]*:[[:space:]]*\[[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)
+  VIEW_ERR=
+  [ -n "$vpane" ] || { VIEW_ERR=$(herror "$out"); VIEW_ERR="${VIEW_ERR:+$VIEW_ERR; }rex answered but gave no block"; return 1; }
+  view_rex_block=$vpane
+  return 0
+}
+
+view_rex_start() { # <id> <cli> <pane> [args...]: write the launcher the bootstrap is waiting for
+  local id=$1 cli=$2 a tmp cli_path
+  shift 3
+  if [ -n "${DEVKIT_DRYRUN:-}" ]; then printf 'launch %s/%s.launch exec %s' "${VIEW_RUN_DIR:-}" "$id" "$cli"; printf ' %s' "$@"; echo; return 0; fi
+  [ -n "${VIEW_RUN_DIR:-}" ] || return 1
+  cli_path=$(command -v "$cli" 2>/dev/null) || cli_path=$cli # the window's env is not spawn's: pin the binary we tested
+  # a random name made by mktemp cannot be pre-planted as a symlink; the old pid-based name could
+  tmp=$(umask 077; mktemp "$VIEW_RUN_DIR/$id.launch.tmp.XXXXXX") || return 1
+  {
+    printf '#!/bin/sh\n'
+    printf 'rm -f -- "$0"\n' # the file holds the worker env: gone once the shell has read it
+    [ -z "${view_rex_envs:-}" ] || printf '%s' "$view_rex_envs"
+    printf 'exec %s' "$(view_rex_q "$cli_path")"
+    for a in "$@"; do printf ' %s' "$(view_rex_q "$a")"; done
+    printf '\n'
+  } > "$tmp" || { rm -f "$tmp"; return 1; }
+  chmod 700 "$tmp" || { rm -f "$tmp"; return 1; }
+  mv -f "$tmp" "$VIEW_RUN_DIR/$id.launch" || { rm -f "$tmp"; return 1; }
+}
+
+view_rex_prompt() { # <id> <text>: wait for idle or done, then one send, a short pause and enter
+  if [ -n "${DEVKIT_DRYRUN:-}" ]; then printf 'send %s %s; send-key %s enter\n' "$1" "$2" "$1"; return 0; fi
+  [ -n "${REX_SESSION:-}" ] && [ -n "${view_rex_block:-}" ] || return 1
+  # a blocked dialog or a still-starting TUI must never get a keystroke: wait until the app-level state is
+  # working, idle or done (the todo nudge lands while the worker is busy); an empty DEVKIT_VIEW_READY counts
+  # as unset, like bin/defaults
+  local ready=${DEVKIT_VIEW_READY:-60} st= end now
+  case $ready in ''|*[!0-9]*) ready=60;; esac
+  now=$(date +%s); end=$((now+ready)) # pitfall-ok: decimal-arith epoch seconds are decimal
+  while :; do
+    st=$(view_rex_state "$1" "$view_rex_block") || st=
+    case $st in working|idle|done) break;; esac
+    now=$(date +%s)
+    if [ "$now" -ge "$end" ]; then # a wall-clock deadline: a hung rex call cannot stretch it past the budget
+      VIEW_ERR="agent not ready (state=${st:-unknown})"
+      printf '%s\n' "$VIEW_ERR" >&2
+      return 1
+    fi
+    sleep 0.5
+  done
+  rex --timeout 3s send -s "$REX_SESSION" -b "$view_rex_block" "$2" 2>&1 >/dev/null || return 1
+  sleep 0.5
+  rex --timeout 3s send-key -s "$REX_SESSION" -b "$view_rex_block" enter 2>&1 >/dev/null
+}
+
+view_rex_state() { # <id> <block>: the raw word, or empty with rc 1 when the call or the app-level record is missing
+  local out rec st
+  if [ $# -ge 5 ]; then return 0; fi # publish: rex reads the CLI's own OSC status, nothing to show
+  [ -n "${REX_SESSION:-}" ] || return 1
+  out=$(rex --timeout 3s block call -s "$REX_SESSION" --block "$2" program_status 2>/dev/null) || return 1
+  # one record per line, then keep only records without a session id ("" or null); rex has no jq
+  rec=$(printf '%s' "$out" | tr '\n\r\t' '   ' | awk '{ n=split($0, a, /}[[:space:]]*,[[:space:]]*{/); for (i=1; i<=n; i++) if (a[i] !~ /"id"[[:space:]]*:[[:space:]]*"[^"]/) print a[i] }')
+  st=$(printf '%s\n' "$rec" | sed -n 's/.*"state"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)
+  [ -n "$st" ] || return 1
+  printf '%s\n' "$st"
+}
+
+view_rex_alive() { [ -n "${REX_SESSION:-}" ] && rex --timeout 3s block inspect -s "$REX_SESSION" "$1" >/dev/null 2>&1; } # <block>
+
+view_rex_read() { # <block> <lines>: the trimmed screen, then its last n lines
+  local out rc=0
+  [ -n "${REX_SESSION:-}" ] || return 1
+  out=$(rex --timeout 3s capture -s "$REX_SESSION" --block "$1" --trim 2>/dev/null) || rc=$?
+  [ -z "$out" ] || printf '%s\n' "$out" | tail -n "$2"
+  return $rc
+}
+
+view_rex_close() { # <window>: rc ignored, a window already gone is closed
+  [ -n "${REX_SESSION:-}" ] || return 0
+  rex --timeout 3s window close -s "$REX_SESSION" "$1" >/dev/null 2>&1
+  return 0
+}
+
+view_rex_osa() { # [probe]: the notifier binary; the fixed system path, then an explicit override, then PATH
+  local p=${1:-${DEVKIT_VIEW_OSASCRIPT:-/usr/bin/osascript}}
+  if [ -x "$p" ]; then printf '%s\n' "$p"; return 0; fi
+  p=$(command -v osascript 2>/dev/null) || return 1
+  printf '%s\n' "$p"
+}
+view_rex_notify() { # <title> <body> <sound>: Rex has no notifications; macOS osascript is the only path
+  local osa
+  osa=$(view_rex_osa) || return 0 # no notifier is a quiet no-op
+  "$osa" -e 'on run argv' -e 'display notification (item 2 of argv) with title (item 1 of argv)' -e 'end run' "$1" "$2" >/dev/null 2>&1
+  return 0
+}
+
+view_rex_cache_state() { return 0; } # state and alive are already two rex calls per poll; a third read would break the cost bar

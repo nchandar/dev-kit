@@ -1,0 +1,65 @@
+# View backend: herdr. Sourced by bin/view; every herdr call in the view driver lives here.
+
+view_herdr_open() { # <id> <cli> <shape> <cwd> <tui|tail> <log> <sid> <title> [env pair...]
+  local id=$1 cli=$2 shape=$3 cwd=$4 mode=$5 log=$6 sid=$7 title=$8 out attach watch
+  shift 8
+  vtab= vpane= VIEW_ERR=
+  if [ -n "${DEVKIT_DRYRUN:-}" ]; then # the plan, not a call
+    local -a plan=(tab create --label "$id · $cli · $shape" --cwd "$cwd" --no-focus)
+    [ "$mode" != tui ] || plan+=("$@")
+    printf '%s ' "${plan[@]}"; echo
+    return 0
+  fi
+  if [ "$mode" = tui ]; then out=$(herdr tab create --label "$id · $cli · $shape" --cwd "$cwd" --no-focus "$@" 2>&1)
+  else out=$(herdr tab create --label "$id · $cli · $shape" --cwd "$cwd" --no-focus 2>/dev/null); fi
+  vtab=$(printf '%s' "$out" | grep -o '"tab_id":"[^"]*"' | head -1 | cut -d'"' -f4)
+  vpane=$(printf '%s' "$out" | grep -o '"pane_id":"[^"]*"' | head -1 | cut -d'"' -f4)
+  VIEW_ERR=$(herror "$out")
+  [ -n "$vpane" ] || { VIEW_ERR="${VIEW_ERR:+$VIEW_ERR; }herdr answered but gave no pane"; return 1; }
+  [ "$mode" = tail ] || return 0
+  # tail: the pane follows the worker log and is reported as an agent; opencode attaches to its live session
+  attach=
+  if [ "$cli" = opencode ]; then
+    attach="for i in \$(seq 1 60); do opencode session list 2>/dev/null | grep -q '^$sid' && exec opencode -s '$sid'; sleep 0.5; done; exec tail -n +1 -f '$log'"
+  fi
+  # the pane watches the spawn pid itself: a hard kill runs no EXIT trap, so it closes its own tab once the spawner is gone
+  if [ -n "$attach" ]; then
+    if [ -n "${DEVKIT_VIEW_KEEP:-}" ]; then watch="$attach"
+    else watch="( while kill -0 $$ 2>/dev/null; do sleep 1; done; herdr tab close '$vtab' >/dev/null 2>&1 ) >/dev/null 2>&1 & $attach"; fi
+  elif [ -n "${DEVKIT_VIEW_KEEP:-}" ]; then watch="tail -n +1 -f '$log'"
+  else watch="tail -n +1 -f '$log' & tp=\$!; while kill -0 $$ 2>/dev/null; do sleep 1; done; kill \$tp 2>/dev/null; herdr tab close '$vtab' >/dev/null 2>&1"; fi
+  herdr pane run "$vpane" "$watch" >/dev/null 2>&1
+  herdr pane report-metadata --source dev-kit --agent "$cli" --title "$id: $(printf '%s' "$title" | cut -c1-50)" --display-agent "$cli $shape" "$vpane" >/dev/null 2>&1
+  herdr pane report-agent --source dev-kit --agent "$cli" --state working --message "$id: running" "$vpane" >/dev/null 2>&1
+}
+
+view_herdr_start() { # <id> <cli> <pane> [args...]
+  local id=$1 cli=$2 pane=$3
+  shift 3
+  if [ -n "${DEVKIT_DRYRUN:-}" ]; then printf 'agent start %s --kind %s --pane %s -- ' "$id" "$cli" "$pane"; printf '%s ' "$@"; echo; return 0; fi
+  herdr agent start "$id" --kind "$cli" --pane "$pane" -- "$@"
+}
+
+view_herdr_prompt() { # <id> <text>
+  if [ -n "${DEVKIT_DRYRUN:-}" ]; then printf 'agent prompt %s %s\n' "$1" "$2"; return 0; fi
+  herdr agent prompt "$1" "$2"
+}
+
+view_herdr_state() { # <id> <pane>: the agent's own status word (rc is the call's own); with
+  # <id> <pane> <cli> <state> <message> it publishes that state to the panel instead
+  local out
+  if [ $# -ge 5 ]; then herdr pane report-agent --source dev-kit --agent "$3" --state "$4" --message "$1: $5" "$2" >/dev/null 2>&1; return 0; fi
+  out=$(herdr agent get "$1" 2>/dev/null) || return 1
+  printf '%s' "$out" | sed -n 's/.*"agent_status":[[:space:]]*"\([^"]*\)".*/\1/p' | head -1
+  return 0
+}
+
+view_herdr_alive() { herdr pane get "$1" >/dev/null 2>&1; } # <pane>
+
+view_herdr_read() { herdr pane read --lines "$2" "$1" 2>/dev/null; } # <pane> <lines>
+
+view_herdr_close() { herdr tab close "$1" >/dev/null 2>&1; } # <tab>
+
+view_herdr_notify() { herdr notification show "$1" --body "$2" --sound "$3" >/dev/null 2>&1; } # <title> <body> <sound>
+
+view_herdr_cache_state() { return 1; } # every herdr read goes to the server, as it always did

@@ -6,11 +6,12 @@
 #        bin/spawn --doctor                                  which CLIs are installed and still accept our flags
 #        bin/spawn --prune [-t TASK] [--yes] [--discard] [ID ...]  remove accepted workers' worktrees (dry run unless --yes)
 # Needs DEVKIT_TASK (from `ledger start`). Per-task files live in .devkit/tasks/<task>/; worker slots are repo-wide.
-# Herdr view (default when herdr is up): DEVKIT_VIEW=off disables, DEVKIT_VIEW_KEEP=1 keeps tabs (also failed ones; otherwise every failed, timed-out or killed worker closes its tab after notifying), DEVKIT_VIEW_NOTIFY=all notifies on success,
-#   spawn --close-views closes kept tabs. Failures print the id, state and last log lines to stderr.
+# View: herdr when it is up (default), a Rex window with DEVKIT_VIEW=rex (auto inside a Rex pane). DEVKIT_VIEW=off disables,
+#   DEVKIT_VIEW_KEEP=1 keeps tabs/windows (also failed ones; otherwise every failed, timed-out or killed worker closes its view after notifying), DEVKIT_VIEW_NOTIFY=all notifies on success,
+#   spawn --close-views closes kept views. Failures print the id, state and last log lines to stderr.
 #   The opencode adapter names its session (ses_dk_*), so its tab attaches to that live session with
 #   `opencode -s <id>` instead of tailing the log; other CLIs, or an attach that never finds the session, tail the log.
-# Interactive (DEVKIT_MODE=auto|interactive|headless): with herdr up, claude runs as its normal TUI in a herdr tab (visible todo panel), started with `herdr agent start`.
+# Interactive (DEVKIT_MODE=auto|interactive|headless): with a view backend up, claude runs as its normal TUI in a herdr tab or Rex window (visible todo panel).
 #   The brief goes in <task>/briefs/<id>.prompt and the agent gets one line pointing at it; the handoff file is the only DONE signal. Headless stays the fallback.
 # Workers skip permissions (DEVKIT_SAFE=1 for restricted modes). The push guard is a guardrail, not a sandbox: it stops an accidental push to a named remote, and a worker can still reach one with an explicit URL or without the git config env. Env knobs (defaults in bin/defaults, table in ARCHITECTURE.md): DEVKIT_MAX_WORKERS (repo-wide), DEVKIT_MAX_DEPTH (nesting), DEVKIT_CHILD_WAIT (nested spawns only), DEVKIT_TIMEOUT (zero turns it off), plus DEVKIT_MODEL, DEVKIT_DRYRUN (print the command only), DEVKIT_DIR
 set -u
@@ -24,9 +25,10 @@ else
   DEVKIT_SPAWN_FROZEN=$frozen DEVKIT_SPAWN_HOME=$src exec "${BASH:-bash}" "$frozen" "$@"
 fi
 . "$here/defaults" || { echo "spawn: cannot load $here/defaults" >&2; exit 2; }
+. "$here/view" || { echo "spawn: cannot load $here/view" >&2; exit 2; }
 
 # flags each adapter relies on, checked against the CLI's own --help (catches version drift on a new machine)
-doctor() { local bad=0 cli v h f need
+doctor() { local bad=0 cli v h f need miss rh
   for cli in claude codex opencode; do
     if ! command -v $cli >/dev/null 2>&1; then printf '%-9s not installed\n' $cli; continue; fi
     v=$($cli --version 2>/dev/null | head -1 | tr -d '\r')
@@ -42,9 +44,22 @@ doctor() { local bad=0 cli v h f need
       grep -Eq '"todo"[[:space:]]*:[[:space:]]*true' "$oc_cfg" 2>/dev/null || echo "          WARN opencode todo panel is off: set experimental.todo to true in $oc_cfg (or run install.sh), then 'opencode service restart'"
     fi
     if [ $cli = opencode ]; then opencode service status 2>&1 | grep -q '^http' || echo "          WARN opencode v2 needs its background service: run 'opencode service start' once in a normal terminal"; fi
-  done; return $bad; }
+  done
+  # rex is an optional view backend: absent is fine, an old one that lacks a command the Rex view calls only warns
+  if command -v rex >/dev/null 2>&1; then
+    v=$(rex --version 2>/dev/null | head -1 | tr -d '\r'); miss=""
+    rh=$(rex --help 2>&1)
+    printf '%s\n' "$rh" | grep -qE '(^|[[:space:]])capture([[:space:]]|$)' || miss="$miss capture"
+    printf '%s\n' "$rh" | grep -qE '(^|[[:space:]])send-key([[:space:]]|$)' || miss="$miss send-key"
+    rex window --help 2>&1 | grep -qE '(^|[[:space:]])new([[:space:]]|$)' || miss="$miss window-new"
+    rex session --help 2>&1 | grep -qE '(^|[[:space:]])inspect([[:space:]]|$)' || miss="$miss session-inspect"
+    rex block --help 2>&1 | grep -qE '(^|[[:space:]])call([[:space:]]|$)' || miss="$miss block-call"
+    if [ -n "$miss" ]; then printf '%-9s %-22s WARN lacks' rex "$v"; for f in $miss; do printf " '%s'" "$(printf '%s' "$f" | tr '-' ' ')"; done; echo
+    else printf '%-9s %-22s ok\n' rex "$v"; fi
+  else printf '%-9s not installed (optional)\n' rex; fi
+  return $bad; }
 [ "${1:-}" = --doctor ] && { doctor; exit $?; }
-if [ "${1:-}" = --close-views ]; then # close herdr tabs kept open by DEVKIT_VIEW_KEEP=1
+if [ "${1:-}" = --close-views ]; then # close views kept open by DEVKIT_VIEW_KEEP=1 (herdr tab or Rex window)
   task=${DEVKIT_TASK:-}
   [ -n "$task" ] || task=$("$here/ledger" current 2>/dev/null) || task=
   if [ -z "$task" ]; then
@@ -52,7 +67,29 @@ if [ "${1:-}" = --close-views ]; then # close herdr tabs kept open by DEVKIT_VIE
     case $m in *"is closed (or gone)"*) echo "spawn: ${m#ledger: }" >&2;; *) echo "spawn: no task. Set DEVKIT_TASK" >&2;; esac
     exit 2
   fi
-  for f in "$("$here/ledger" -t "$task" path)"/run/*.tab; do [ -f "$f" ] || continue; herdr tab close "$(cat "$f")" >/dev/null 2>&1; rm -f "$f"; done; exit 0
+  for f in "$("$here/ledger" -t "$task" path)"/run/*.tab; do [ -f "$f" ] || continue
+    bef=${f%.tab}.be; be=herdr; [ ! -f "$bef" ] || be=$(cat "$bef")
+    case $be in rex|herdr|headless) ;; *) be=herdr;; esac # one word from our own file, never a dispatch target from disk
+    sf=${f%.tab}.sess; sess=; [ ! -f "$sf" ] || sess=$(cat "$sf")
+    tab=$(cat "$f"); why=
+    # a record file is data: only an id in the backend's own shape may reach a close call, and a
+    # value that starts with a dash would be read as a flag
+    case $be in
+      rex) case $tab in window:*) case ${tab#window:} in ''|-*|*[!0-9A-Fa-f-]*) why=".tab value is not a rex window id";; esac;;
+             *) why=".tab value is not a rex window id";; esac;;
+      herdr) case $tab in ''|-*|*[!A-Za-z0-9:._-]*) why=".tab value is not a herdr tab id";; esac;;
+    esac
+    if [ -z "$why" ] && [ "$be" = rex ] && [ -n "$sess" ]; then
+      case $sess in
+        session:*) case ${sess#session:} in ''|-*|*[!0-9A-Fa-f-]*) why=".sess value is not a rex session id";; esac;;
+        -*|*[!A-Za-z0-9:._-]*) why=".sess value is not a rex session id or label";; esac
+    fi
+    if [ -n "$why" ]; then echo "spawn: $(basename "${f%.tab}"): record kept: $why" >&2; continue; fi
+    if [ "$be" = rex ] && [ -z "$sess" ] && [ -z "${REX_SESSION:-}" ]; then # a close that cannot reach its session must not drop the record
+      echo "spawn: $(basename "${f%.tab}"): no Rex session is recorded or set, so its window stays open; set REX_SESSION and run --close-views again" >&2; continue
+    fi
+    REX_SESSION=${sess:-${REX_SESSION:-}} view_close "$tab" "$be"; rm -f "$f" "$bef" "$sf"
+  done; exit 0
 fi
 if [ "${1:-}" = --prune ]; then # remove accepted workers' worktrees; dry run unless --yes, --discard waives only the merged check
   shift; ptask=${DEVKIT_TASK:-}; ptask_set=0; prune_yes=0; prune_discard=0; pids=
@@ -152,6 +189,7 @@ if [ -z "$task" ]; then
 fi
 H=$("$here/ledger" base); mkdir -p "$H/run"; H=$(cd "$H" && pwd)
 T=$H/tasks/$task; [ -d "$T" ] || { echo "spawn: unknown task '$task'" >&2; exit 2; }
+VIEW_RUN_DIR=$T/run # a Rex launcher lands beside the run files (a shell variable: workers must not inherit it)
 hf=$T/handoffs/$id.md; log=$T/handoffs/$id.log; st=$T/run/$id.status
 # opencode sessions must start with "ses"; a per-run suffix keeps re-spawns from inheriting an old session
 sid="ses_dk_$(printf '%s-%s' "${task:-t}" "$id" | tr -c 'A-Za-z0-9' '_')_$(date +%s)"
@@ -213,7 +251,7 @@ set_guard() { local gn r # $1=workdir
   for r in $(git -C "$1" remote 2>/dev/null); do export "GIT_CONFIG_KEY_$gn=remote.$r.pushurl" "GIT_CONFIG_VALUE_$gn=/dev/null/push-blocked-by-dev-kit"; gn=$((gn+1)); done # pitfall-ok: decimal-arith gn forced through 10# above
   [ "$gn" -eq 0 ] || export GIT_CONFIG_COUNT=$gn; }
 qesc() { local v=${1//\\/\\\\}; printf '%s' "${v//\"/\\\"}"; } # backslash and quote escaping for JSON and TOML strings
-strip_ctl() { tr -d '\000-\010\013-\037\177'; } # worker output is data: drop terminal control bytes, keep tab and newline
+strip_ctl() { LC_ALL=C sed $'s/\302[\200-\237]//g' | tr -d '\000-\010\013-\037\177'; } # worker output is data: drop C0, DEL and UTF-8 C1 (C2 80-9F), keep tab and newline
 # the pane's shell belongs to herdr, so spawn's own exports never reach the worker: pass them through tab create --env
 build_ienv() { local k i n; ienv=(--env "DEVKIT_TASK=$task" --env "DEVKIT_DEPTH=$DEVKIT_DEPTH" --env "DEVKIT_DIR=$H" --env "DEVKIT_WORKER=$id")
   for k in DEVKIT_MAX_WORKERS DEVKIT_MAX_LEADS DEVKIT_MAX_DEPTH DEVKIT_CHILD_WAIT DEVKIT_TIMEOUT DEVKIT_MODE DEVKIT_SAFE DEVKIT_MODEL; do [ -z "${!k:-}" ] || ienv+=(--env "$k=${!k}"); done
@@ -237,35 +275,42 @@ build_icmd() { # $1=workdir
     # the TUI has no -m; the model rides in the tab env. experimental.todo (todo panel) lives in the global config, see doctor
     opencode) icmd=(--auto -s "$sid");;
   esac; }
-ipanes() { # $1=workdir $2=pane id -> tabargs, startargs, promptargs
-  tabargs=(tab create --label "$id · $cli · $shape" --cwd "$1" --no-focus "${ienv[@]}")
-  startargs=(agent start "$id" --kind "$cli" --pane "$2" -- "${icmd[@]}")
-  promptargs=(agent prompt "$id" "Read $T/briefs/$id.prompt and follow it. $todorule"); }
 # the long prompt's first line is lost on some runs; the short line the agent cannot skip repeats it
 todorule="FIRST ACTION, before any other tool call: open the checklist from that file in your host todo list (TaskCreate, TodoWrite, update_plan or todowrite)."
 # glyphs and boxes a CLI draws for a task list; plain words would match our own echoed prompt
 todoseen='☐|☒|◼|◻|▢|\[[ x~-]\] |Todos'
 nudged=0; idlenudged=0; idle_since=0
 
-# herdr view or interactive mode needs a live herdr; an explicit interactive request must not silently run headless
+# a view backend or interactive mode needs one up; an explicit interactive request must not silently run headless
 view=0; imode=0; ilist=" claude codex opencode "
-if [ -n "${DEVKIT_DRYRUN:-}" ] && [ "$DEVKIT_MODE" = interactive ]; then view=1
-else case "$DEVKIT_VIEW" in off|0|false|no) ;; *) herdr tab list >/dev/null 2>&1 && view=1;; esac; fi
+if [ -n "${DEVKIT_DRYRUN:-}" ] && [ "$DEVKIT_MODE" = interactive ]; then view=1; view_pick plan
+elif view_pick; then view=1; fi
 if [ "$DEVKIT_MODE" != headless ]; then
   case "$ilist" in *" $cli "*) [ $view = 0 ] || imode=1;; esac
-  if [ $imode = 0 ] && [ "$DEVKIT_MODE" = interactive ]; then echo "spawn: DEVKIT_MODE=interactive needs a running herdr (DEVKIT_VIEW not off) and one of:$ilist" >&2; exit 2; fi
+  if [ $imode = 0 ] && [ "$DEVKIT_MODE" = interactive ]; then echo "spawn: DEVKIT_MODE=interactive needs a running view backend, herdr or rex (DEVKIT_VIEW not off) and one of:$ilist" >&2; exit 2; fi
 fi
-# herdr runs the pane command in its own shell and the log path sits inside single quotes there: a quote
+# the pane runs the command in its own shell and the log path sits inside single quotes there: a quote
 # or control byte in the repo or DEVKIT_DIR path would inject a command, so refuse before any side effect
 if [ $view = 1 ] && [ $imode != 1 ]; then
   case $log in *\'*|*[[:cntrl:]]*)
-    echo "spawn: the worker log path contains a single quote or control character; the herdr pane command cannot quote it safely. Move the repo (or DEVKIT_DIR) to a plain path, or run with DEVKIT_VIEW=off" >&2
+    echo "spawn: the worker log path contains a single quote or control character; the view pane command cannot quote it safely. Move the repo (or DEVKIT_DIR) to a plain path, or run with DEVKIT_VIEW=off" >&2
+    exit 2;; esac
+fi
+# interactive: the prompt carries the task, handoff and repo paths as typed text, where a control
+# byte is a keystroke; the log path check above covers the tail pane's shell quoting instead
+if [ $imode = 1 ]; then
+  case $T$hf$root in *[[:cntrl:]]*)
+    echo "spawn: the task, handoff or repo path contains a control character; the interactive prompt cannot carry it safely. Move the repo (or DEVKIT_DIR) to a plain path, or run with DEVKIT_MODE=headless" >&2
     exit 2;; esac
 fi
 
 if [ -n "${DEVKIT_DRYRUN:-}" ]; then
-  if [ $imode = 1 ]; then set_guard "$root"; build_ienv; build_icmd "$root"; ipanes "$root" "<pane>"
-    echo interactive; for a in tabargs startargs promptargs; do eval "printf '%s ' \"\${$a[@]}\""; echo; done; exit 0; fi
+  if [ $imode = 1 ]; then set_guard "$root"; build_ienv; build_icmd "$root"
+    echo interactive
+    view_open "$id" "$cli" "$shape" "$root" tui "$log" "$sid" "" "${ienv[@]}"
+    view_start "$id" "$cli" "<pane>" "${icmd[@]}"
+    view_prompt "$id" "Read $T/briefs/$id.prompt and follow it. $todorule"
+    exit 0; fi
   build_cmd "$root" "$(make_prompt "$(brieftext)")"; printf '%s\n' "${cmd[@]}"; exit 0
 fi
 
@@ -419,8 +464,21 @@ stop_session() { # only the opencode session this spawn created; never changes s
   wait "$dpid" 2>/dev/null
   pkill -P "$dwd" 2>/dev/null; kill "$dwd" 2>/dev/null; wait "$dwd" 2>/dev/null
   dpid=""; dwd=""; return 0; }
+# a kept view records the backend that opened it, so --close-views can dispatch; the launcher holds
+# the worker env and must not outlive the run's view
+record_view() { echo "$vtab" > "$T/run/$id.tab"; echo "$VIEW_BE" > "$T/run/$id.be"; [ "$VIEW_BE" != rex ] || echo "${REX_SESSION:-}" > "$T/run/$id.sess"; }
+drop_launch() { [ -z "${VIEW_RUN_DIR:-}" ] || rm -f "$VIEW_RUN_DIR/$id.launch" "$VIEW_RUN_DIR/$id.launch".tmp.*; }
+# a view signal: one line in <task>/view.log (epoch, worker, event, fields), never a ledger row:
+# the ledger's last row is the task state. Fields are cleaned like bin/ledger's clean(), 400 chars.
+# A logging failure must never fail the spawn.
+view_signal() ( umask 077
+  printf '%s\t%s\t%s\t%s\n' "$(date +%s)" \
+    "$(printf '%s' "$id" | tr '\n\t' '  ' | tr -d '\000-\010\013-\037\177' | cut -c1-400)" \
+    "$(printf '%s' "$1" | tr '\n\t' '  ' | tr -d '\000-\010\013-\037\177' | cut -c1-400)" \
+    "$(printf '%s' "${2:-}" | tr '\n\t' '  ' | tr -d '\000-\010\013-\037\177' | cut -c1-400)" \
+    >> "$T/view.log" ) 2>/dev/null || true
 # any exit, signals included, must not leave an orphan worker, an open tab or a held slot
-wpid=""; guard=""; vtab=""; vpane=""; vdone=0; idone=0; istarted=0
+wpid=""; guard=""; vtab=""; vpane=""; vdone=0; idone=0; istarted=0; vhow=failed; vstate_prev=; vsig_n=0
 cleanup() { local rc=$? c
   trap - EXIT
   reap_delete # a signal that landed in stop_session left its delete running
@@ -429,19 +487,23 @@ cleanup() { local rc=$? c
     kill -TERM -- "-$wpid" 2>/dev/null; kill -TERM "$wpid" 2>/dev/null; sleep 1
     kill -KILL -- "-$wpid" 2>/dev/null; kill -KILL "$wpid" 2>/dev/null
     "$here/ledger" -t "$task" spawn "$id killed" "interrupted (exit $rc)" "$hf" killed 2>/dev/null || true
+    view_signal view-fail "reason=interrupted (exit $rc)"; vhow=killed
     echo "killed $rc $(date +%s)" > "$st"
   fi
   if [ "$imode" = 1 ] && [ "$istarted" = 1 ] && [ "$idone" != 1 ]; then # before the tab exists an early exit keeps its real status
-    if [ -n "$vpane" ] && [ ! -s "$hf" ]; then { echo "# $id (auto-generated)"; echo "status: killed (exit $rc), no handoff written. Last output:"; herdr pane read --lines 20 "$vpane" 2>/dev/null | strip_ctl; } > "$hf"; fi
-    herdr notification show "$id killed" --body "$cli $shape: $hf" --sound request >/dev/null 2>&1
+    if [ -n "$vpane" ] && [ ! -s "$hf" ]; then { echo "# $id (auto-generated)"; echo "status: killed (exit $rc), no handoff written. Last output:"; view_read "$vpane" 20 "$log" | strip_ctl; } > "$hf"; fi
+    view_notify "$id killed" "$cli $shape: $hf" request
     "$here/ledger" -t "$task" spawn "$id killed" "interrupted (exit $rc)" "$hf" killed 2>/dev/null || true
+    view_signal view-fail "reason=interrupted (exit $rc)"; vhow=killed
     echo "killed $rc $(date +%s)" > "$st"
     stop_session
   fi
   declare -F iso_check >/dev/null && iso_check # killed and interrupted runs are compared here too; it exists only once the worktree run begins
   if [ "$view" = 1 ] && [ "$vdone" != 1 ] && [ -n "$vtab" ]; then # the tab is closed or recorded on every path
-    if [ -n "${DEVKIT_VIEW_KEEP:-}" ]; then echo "$vtab" > "$T/run/$id.tab"; else herdr tab close "$vtab" >/dev/null 2>&1; fi
+    if [ -n "${DEVKIT_VIEW_KEEP:-}" ]; then record_view; view_signal view-close "window=$vtab how=kept"
+    else view_close "$vtab"; view_signal view-close "window=$vtab how=$vhow"; fi
   fi
+  drop_launch # the launcher holds worker env: no exit path keeps it (a hard kill runs no trap)
   [ -z "$slot" ] || rm -rf "$slot"
   # $idclaim covers a signal between mkdir and the pid write; the pid check covers a lost variable
   c=$T/run/$id.claim; if [ -n "$idclaim" ] || [ "$(cat "$c/pid" 2>/dev/null)" = "$$" ]; then rm -rf "$c"; fi
@@ -514,64 +576,69 @@ iso_check() { local nbr nhead nst nck newf hf_n n=0
 
 set_guard "$wd"
 if [ $imode = 1 ]; then build_ienv; build_icmd "$wd"; else build_cmd "$wd" "$(make_prompt "$(brieftext)")"; fi
-# herdr view: a tab tails the worker log and the pane is reported as an agent. Execution below is unchanged.
+# a view tab tails the worker log and the pane is reported as an agent. Execution below is unchanged.
 vtab=""; vpane=""
-vreport() { herdr pane report-agent --source dev-kit --agent "$cli" --state "$1" --message "$id: $2" "$vpane" >/dev/null 2>&1; }
 if [ $imode = 1 ]; then # the worker is the TUI in this tab; nothing tails a log
   : > "$log"; istarted=1
-  vj=$(herdr tab create --label "$id · $cli · $shape" --cwd "$wd" --no-focus "${ienv[@]}" 2>&1)
-  vtab=$(printf '%s' "$vj" | grep -o '"tab_id":"[^"]*"' | head -1 | cut -d'"' -f4)
-  vpane=$(printf '%s' "$vj" | grep -o '"pane_id":"[^"]*"' | head -1 | cut -d'"' -f4)
-  if [ -z "$vpane" ]; then echo "spawn: interactive tab create failed; $id not started (no silent headless fallback; DEVKIT_MODE=headless forces it)" >&2; icreate=failed; fi
+  if ! view_open "$id" "$cli" "$shape" "$wd" tui "$log" "$sid" "" "${ienv[@]}"; then
+    echo "spawn: interactive tab create failed; $id not started (no silent headless fallback; DEVKIT_MODE=headless forces it)" >&2; icreate=failed
+  else view_signal view-open "view=$VIEW_BE window=$vtab block=$vpane label=$id · $cli · $shape"; fi
 elif [ $view = 1 ]; then
   : > "$log"
-  vj=$(herdr tab create --label "$id · $cli · $shape" --cwd "$wd" --no-focus 2>/dev/null)
-  vtab=$(printf '%s' "$vj" | grep -o '"tab_id":"[^"]*"' | head -1 | cut -d'"' -f4)
-  vpane=$(printf '%s' "$vj" | grep -o '"pane_id":"[^"]*"' | head -1 | cut -d'"' -f4)
-  if [ -n "$vpane" ]; then
-    # the pane watches the spawn pid itself: a hard kill (kill -9) runs no EXIT trap,
-    # so the pane closes its own tab once the spawner is gone (unless the tab is kept)
-    # opencode names its session, so its tab attaches to the live agent; any other CLI tails the log
-    vattach=""
-    if [ "$cli" = opencode ]; then
-      vattach="for i in \$(seq 1 60); do opencode session list 2>/dev/null | grep -q '^$sid' && exec opencode -s '$sid'; sleep 0.5; done; exec tail -n +1 -f '$log'"
-    fi
-    if [ -n "$vattach" ]; then
-      if [ -n "${DEVKIT_VIEW_KEEP:-}" ]; then vwatch="$vattach"
-      else vwatch="( while kill -0 $$ 2>/dev/null; do sleep 1; done; herdr tab close '$vtab' >/dev/null 2>&1 ) >/dev/null 2>&1 & $vattach"; fi
-    elif [ -n "${DEVKIT_VIEW_KEEP:-}" ]; then vwatch="tail -n +1 -f '$log'"
-    else vwatch="tail -n +1 -f '$log' & tp=\$!; while kill -0 $$ 2>/dev/null; do sleep 1; done; kill \$tp 2>/dev/null; herdr tab close '$vtab' >/dev/null 2>&1"; fi
-    herdr pane run "$vpane" "$vwatch" >/dev/null 2>&1
-    herdr pane report-metadata --source dev-kit --agent "$cli" --title "$id: $(brieftext | head -1 | cut -c1-50)" --display-agent "$cli $shape" "$vpane" >/dev/null 2>&1
-    vreport working running
-  else view=0; fi
+  if view_open "$id" "$cli" "$shape" "$wd" tail "$log" "$sid" "$(brieftext | head -1)"; then
+    view_signal view-open "view=$VIEW_BE window=$vtab block=$vpane label=$id · $cli · $shape"
+  else view_signal view-fail "reason=tab create failed: $VIEW_ERR"; view=0; fi
 fi
-# herdr's own error text: first 10 lines, at most 400 chars, joined to one line; empty when it said nothing
-herror() { printf '%s' "$1" | head -n 10 | tr '\n' ' ' | cut -c1-400 | sed 's/[[:space:]]*$//'; }
+# one prompt, and a readiness refusal keeps its own signal (state and real wait, no brief text)
+prompt_view() { local t0 err rc st
+  t0=$(date +%s)
+  err=$(view_prompt "$@" 2>&1); rc=$?
+  if [ $rc -ne 0 ]; then
+    case $err in *"agent not ready (state="*)
+      st=${err#*agent not ready (state=}; st=${st%%)*}
+      view_signal view-notready "state=$st waited=$(( $(date +%s) - t0 ))s";; # pitfall-ok: decimal-arith epoch seconds are decimal
+    esac
+  fi
+  printf '%s' "$err"
+  return $rc; }
 if [ $imode = 1 ]; then
   # start the TUI, hand it one line pointing at the full prompt file; the handoff file is the only DONE signal
   make_prompt "$(brieftext)" > "$T/briefs/$id.prompt"
-  ipanes "$wd" "$vpane"; istate=; ireason=; rc=0
+  istate=; ireason=; rc=0; ifailed=
   # a failing call's own text goes in front of the generic hint, so the handoff says why; silence keeps the old message
   if [ "${icreate:-}" = failed ]; then istate=failed
-    herr_out=$(herror "$vj")
-    ireason="tab create failed: herdr answered but gave no pane"
-    [ -z "$herr_out" ] || ireason="tab create failed: $herr_out; herdr answered but gave no pane"
-  elif ! hout=$(herdr "${startargs[@]}" 2>&1); then istate=failed
+    ireason="tab create failed: $VIEW_ERR"
+  elif ! hout=$(view_start "$id" "$cli" "$vpane" "${icmd[@]}" 2>&1); then istate=failed
     herr_out=$(herror "$hout")
     ireason="agent start failed: $cli not ready (trust dialog, login or update prompt?)"
     [ -z "$herr_out" ] || ireason="agent start failed: $herr_out; $cli not ready (trust dialog, login or update prompt?)"
-  elif ! hout=$(herdr "${promptargs[@]}" 2>&1); then istate=failed
+  elif ! hout=$(prompt_view "$id" "Read $T/briefs/$id.prompt and follow it. $todorule"); then istate=failed
     herr_out=$(herror "$hout")
     ireason="agent prompt rejected (agent blocked or gone)"
     [ -z "$herr_out" ] || ireason="agent prompt rejected: $herr_out; agent blocked or gone"
   fi
-  # an errored agent get is "still working" unless the pane is gone: a flaky call must not end the run on a partial handoff
-  idle_agent() { local o; if o=$(herdr agent get "$id" 2>/dev/null); then ! printf '%s' "$o" | grep -q '"agent_status": *"working"'; else ! herdr pane get "$vpane" >/dev/null 2>&1; fi; }
-  # the idle guard counts only idle or done: blocked (a dialog waits for a person) and unknown are never nudged, and an errored get is not idle
-  quit_agent() { local o; o=$(herdr agent get "$id" 2>/dev/null) || return 1; printf '%s' "$o" | grep -qE '"agent_status": *"(idle|done)"'; }
+  [ -z "$istate" ] || { view_signal view-fail "reason=$ireason"; ifailed=1; }
+  # an errored state read is "still working" unless the pane is gone: a flaky call must not end the run on a partial handoff
+  idle_agent() { local o; if o=$(view_state "$id" "$vpane"); then [ "$o" != working ]; else ! view_alive "$vpane"; fi; }
+  # one state read per poll: rex answers state and alive as two calls, so a second state read would make
+  # three (AC9). Only a backend that opts in caches (view_cache_state): herdr's call sequence must stay byte-identical.
+  # A readable state is also the one view-state signal point: only a change logs, 40 rows per worker.
+  pstate=; pok=0; pcycle=-1; cycle=0
+  probe_state() { local n
+    if view_cache_state && [ "$pcycle" = "$cycle" ]; then return "$pok"; fi
+    pcycle=$cycle
+    if pstate=$(view_state "$id" "$vpane"); then pok=0; else pok=1; pstate=; fi
+    n=$(view_norm_state "$VIEW_BE" "$pstate")
+    if [ "$n" != "${vstate_prev:-unknown}" ]; then
+      [ "$vsig_n" -ge 40 ] || { vsig_n=$((vsig_n+1)); view_signal view-state "from=${vstate_prev:-unknown} to=$n via=$VIEW_BE"; } # pitfall-ok: decimal-arith internal counter
+      vstate_prev=$n
+    fi
+    return "$pok"; }
+  # the idle guard counts only idle or done: blocked (a dialog waits for a person) and unknown are never nudged, and an errored read is not idle
+  quit_agent() { probe_state || return 1; case $pstate in idle|done) return 0;; esac; return 1; }
   t0=$(date +%s); gone=0; agone=0
   while [ -z "$istate" ]; do
+    cycle=$((cycle+1)) # pitfall-ok: decimal-arith internal counter
     # done = a handoff that ends with its ## Checklist; an early partial handoff keeps the run open
     # (DEVKIT_IDLE_WAIT=0 also takes any handoff once the agent stops working, the old rule)
     if [ -s "$hf" ] && { grep -q '^## Checklist' "$hf" || { [ "$DEVKIT_IDLE_WAIT" -le 0 ] && idle_agent; }; }; then sleep "$DEVKIT_GRACE"; istate=done; break; fi # grace: the worker may still be writing
@@ -586,7 +653,7 @@ if [ $imode = 1 ]; then
         if [ $(( now - idle_since )) -ge "$DEVKIT_IDLE_WAIT" ]; then # pitfall-ok: decimal-arith epoch seconds are decimal
           if [ "$idlenudged" = 0 ]; then
             idlenudged=1; idle_since=$now
-            herdr agent prompt "$id" "You stopped without a final handoff. Finish the work, then write your handoff, ending with its ## Checklist section, to $hf." >/dev/null 2>&1
+            prompt_view "$id" "You stopped without a final handoff. Finish the work, then write your handoff, ending with its ## Checklist section, to $hf." >/dev/null 2>&1
             "$here/ledger" -t "$task" spawn "$id nudge" "idle ${DEVKIT_IDLE_WAIT}s with no final handoff; asked the worker to finish" "$hf" nudged 2>/dev/null || true
           else istate=failed; ireason="idle without final handoff (idle ${DEVKIT_IDLE_WAIT}s after a nudge)"; break; fi
         fi
@@ -594,21 +661,22 @@ if [ $imode = 1 ]; then
     fi
     if [ "$nudged" = 0 ] && [ "$DEVKIT_NUDGE_WAIT" -gt 0 ] && [ $(( $(date +%s) - t0 )) -ge "$DEVKIT_NUDGE_WAIT" ]; then # pitfall-ok: decimal-arith epoch seconds are decimal
       nudged=1 # once only: a second nudge would read as noise to a busy agent
-      if ! herdr pane read --lines 60 "$vpane" 2>/dev/null | grep -qE "$todoseen"; then
-        herdr agent prompt "$id" "No task list is visible. Open your host todo list now (TaskCreate, TodoWrite, update_plan or todowrite) with the checklist from $T/briefs/$id.prompt, then continue." >/dev/null 2>&1
+      if ! view_read "$vpane" 60 "$log" | grep -qE "$todoseen"; then
+        prompt_view "$id" "No task list is visible. Open your host todo list now (TaskCreate, TodoWrite, update_plan or todowrite) with the checklist from $T/briefs/$id.prompt, then continue." >/dev/null 2>&1
         "$here/ledger" -t "$task" spawn "$id nudge" "no task list on screen after ${DEVKIT_NUDGE_WAIT}s; re-sent the checklist instruction" "$T/briefs/$id.prompt" nudged 2>/dev/null || true
       fi
     fi
-    if herdr pane get "$vpane" >/dev/null 2>&1; then gone=0
+    if view_alive "$vpane"; then gone=0
     else gone=$((gone+1)); if [ "$gone" -ge 3 ]; then istate=failed; ireason="pane gone (the tab or CLI exited without a handoff)"; [ ! -s "$hf" ] || istate=done; break; fi; fi # pitfall-ok: decimal-arith internal counter
     # an agent that is unknown while its pane stays open will never write a handoff: fail early, not at the timeout
     if [ ! -s "$hf" ]; then
-      if herdr agent get "$id" >/dev/null 2>&1; then agone=0
-      else agone=$((agone+1)); if [ "$agone" -ge 3 ]; then istate=failed; ireason="agent gone (unknown to herdr, pane still open, no handoff)"; break; fi; fi # pitfall-ok: decimal-arith internal counter
+      if probe_state; then agone=0
+      else agone=$((agone+1)); if [ "$agone" -ge 3 ]; then istate=failed; ireason="agent gone (unknown to the view backend, pane still open, no handoff)"; break; fi; fi # pitfall-ok: decimal-arith internal counter
     fi
     sleep "$DEVKIT_POLL"
   done
-  [ "$istate" = done ] || [ -s "$hf" ] || { herdr pane read --lines 20 "$vpane" 2>/dev/null | strip_ctl; echo "$ireason"; } > "$log" # reason last: the handoff keeps only the log tail
+  [ "$istate" != done ] && [ -z "${ifailed:-}" ] && view_signal view-fail "reason=$ireason"
+  [ "$istate" = done ] || [ -s "$hf" ] || { view_read "$vpane" 20 "$log" | strip_ctl; echo "$ireason"; } > "$log" # reason last: the handoff keeps only the log tail
   [ "$istate" = done ] || [ ! -s "$hf" ] || [ -z "$ireason" ] || echo "$ireason" >> "$log" # a kept draft still gets the reason on record
   [ "$istate" = done ] || rc=1
 else
@@ -661,26 +729,28 @@ echo "$state $rc $(date +%s)" > "$st"
 if [ $imode = 1 ]; then
   idone=1
   if [ $state = done ]; then
-    [ "${DEVKIT_VIEW_NOTIFY:-}" != all ] || herdr notification show "$id done" --body "$cli $shape: $hf" --sound done >/dev/null 2>&1
-    if [ -n "${DEVKIT_VIEW_KEEP:-}" ]; then echo "$vtab" > "$T/run/$id.tab"; else sleep "$DEVKIT_VIEW_CLOSE_DELAY"; herdr tab close "$vtab" >/dev/null 2>&1; fi
+    [ "${DEVKIT_VIEW_NOTIFY:-}" != all ] || view_notify "$id done" "$cli $shape: $hf" done
+    if [ -n "${DEVKIT_VIEW_KEEP:-}" ]; then record_view; view_signal view-close "window=$vtab how=kept"
+    else sleep "$DEVKIT_VIEW_CLOSE_DELAY"; view_close "$vtab"; view_signal view-close "window=$vtab how=done"; fi
     stop_session # a done worker must not keep acting in its opencode session
   else # the stub already holds the pane read; notify, then close so no stale tab is left (KEEP records it for --close-views)
-    herdr notification show "$id $state" --body "$cli $shape: $hf" --sound request >/dev/null 2>&1
+    view_notify "$id $state" "$cli $shape: $hf" request
     stop_session
-    if [ -n "${DEVKIT_VIEW_KEEP:-}" ]; then [ -z "$vtab" ] || echo "$vtab" > "$T/run/$id.tab"; elif [ -n "$vtab" ]; then herdr tab close "$vtab" >/dev/null 2>&1; fi
+    if [ -n "${DEVKIT_VIEW_KEEP:-}" ]; then [ -z "$vtab" ] || { record_view; view_signal view-close "window=$vtab how=kept"; }
+    elif [ -n "$vtab" ]; then view_close "$vtab"; view_signal view-close "window=$vtab how=$state"; fi
   fi
   vdone=1
 elif [ $view = 1 ]; then
   if [ $state = done ]; then
-    vreport idle done
-    [ "${DEVKIT_VIEW_NOTIFY:-}" != all ] || herdr notification show "$id done" --body "$cli $shape: $hf" --sound done >/dev/null 2>&1
+    view_state "$id" "$vpane" "$cli" idle done >/dev/null 2>&1
+    [ "${DEVKIT_VIEW_NOTIFY:-}" != all ] || view_notify "$id done" "$cli $shape: $hf" done
   else
-    vreport blocked "$state"
-    herdr notification show "$id $state" --body "$cli $shape: $hf" --sound request >/dev/null 2>&1
+    view_state "$id" "$vpane" "$cli" blocked "$state" >/dev/null 2>&1
+    view_notify "$id $state" "$cli $shape: $hf" request
   fi
   # a headless worker's tab is not interactive; the error goes to the caller and the handoff, so close it on failure too
-  if [ -n "${DEVKIT_VIEW_KEEP:-}" ]; then echo "$vtab" > "$T/run/$id.tab"
-  else sleep "$DEVKIT_VIEW_CLOSE_DELAY"; herdr tab close "$vtab" >/dev/null 2>&1; fi
+  if [ -n "${DEVKIT_VIEW_KEEP:-}" ]; then record_view; view_signal view-close "window=$vtab how=kept"
+  else sleep "$DEVKIT_VIEW_CLOSE_DELAY"; view_close "$vtab"; view_signal view-close "window=$vtab how=$state"; fi
   vdone=1
 fi
 [ $state = done ]

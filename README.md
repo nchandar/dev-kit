@@ -1,6 +1,6 @@
 # dev-kit
 
-Skills and small bash tools that make **Claude Code, Codex and OpenCode** work the same way: grill, plan, build test-first, prove it, learn from it. No Node, no Python, no tmux.
+Skills and small bash tools that make **Claude Code, Codex and OpenCode** work the same way: grill, plan, build test-first, prove it, learn from it. No Node, no Python, no tmux. Workers show up as tabs in Rex or herdr.
 
 ![One task, start to finish](docs/flow.svg)
 
@@ -24,7 +24,7 @@ Ask in plain words and run `/dev-mode`, which picks the playbook. Name one to sk
 | `dev-debug` | "login test fails", "crashes on empty input" | recon, hypotheses, repro, root cause, doubt, regression test, fix options, fix, review | a fix and its failing-then-passing test |
 | `dev-research` | "compare Redis and Postgres", "how does auth work" | grill, research plus external standard pass, checkpoint, report with labeled options | `report.md` with a build handoff, plus `report.html` for systems |
 | `dev-review` | "review my branch" | Standards and Spec scouts in parallel, blast radius | findings with file:line |
-| `dev-spawn` | "open a codex instance and run X" | one worker per task (interactive herdr tab, headless fallback) on claude, codex or opencode | a short handoff with evidence |
+| `dev-spawn` | "open a codex instance and run X" | one worker per task (a visible tab in Rex or herdr, headless fallback) on claude, codex or opencode | a short handoff with evidence |
 | `dev-eval` | "did that skill change help?" | blind candidate runs, a blind judge, a recommendation | a verdict: promote, drop or rerun |
 | `dev-learn` | "learn from this" | dedupes queued lessons, drafts a library change on a branch | a diff you approve |
 | `dev-formal-verification-skill` (support skill, not a route) | "should I model this race?" | triage: no model builds one, a drifted model gets maintained, a chart-only request runs TLC and tlachart | the right pass, with the promise and its exclusions |
@@ -37,6 +37,38 @@ Route skills are playbooks with one shape: You own, Reads (the library files and
 flowchart LR
   A([Ask]) --> B["Grill"] --> C["Plan"] --> D["Build test-first"] --> E["Review and verify"] --> F["Close out"] --> G[("Learn")]
 ```
+
+## Workers in a tab
+Each worker opens as a tab in your current session, labelled `id · cli · shape`, without taking your focus. `DEVKIT_VIEW` picks where.
+
+![Where a worker shows up](docs/views.svg)
+
+### Choosing a view
+| `DEVKIT_VIEW` | Result |
+|---|---|
+| `herdr` (default) | a herdr tab when herdr answers, else headless |
+| `rex` | a Rex window; exits 2 when there is no live Rex session (`REX_SESSION`) |
+| `auto` | Rex inside a Rex pane, else herdr when it answers, else headless |
+| `off` | headless, no view |
+
+A forced `rex` that is down exits 2. It never falls back silently.
+
+### Terminology
+| Idea | Rex | herdr |
+|---|---|---|
+| a space for one project | session | workspace |
+| a tab inside it | window (shown as a tab) | tab |
+| a split terminal in a tab | block (a pane) | pane |
+| open a worker | `rex window new -s SESSION` | `herdr tab create` |
+
+dev-kit calls it a view: one tab per worker, inside your current session or workspace.
+
+### Requirements
+- Rex 0.1.0-preview.37 or newer, for `rex` and `auto`.
+- Claude, Codex and OpenCode report their own status to Rex; nothing to set up inside them.
+- Codex asks "Trust this folder?" the first time in a new directory; answer it once.
+- OpenCode needs a working model in `~/.config/opencode/opencode.jsonc`; dev-kit never sets one.
+- `spawn --doctor` checks Rex and warns about anything missing.
 
 ## Where things live
 All local and git-ignored: `ledger start` adds `.devkit/` to the repo's own exclude file.
@@ -67,8 +99,10 @@ Workers skip permission prompts. Push URLs are disabled to stop accidents; that 
 
 | Variable | Effect |
 |---|---|
-| `DEVKIT_VIEW=off` | no herdr tabs for workers |
-| `DEVKIT_MODE` | `auto` runs claude, codex and opencode as their interactive TUI in a herdr tab when herdr is up; `headless` forces `-p`; `interactive` fails (exit 2) without herdr |
+| `DEVKIT_VIEW` | where workers show: `herdr` (default), `rex`, `auto` or `off`; see Workers in a tab |
+| `DEVKIT_MODE` | `auto` runs claude, codex and opencode as their interactive TUI in a Rex window or herdr tab when a view is up; `headless` forces `-p`; `interactive` fails (exit 2) without a view |
+| `DEVKIT_VIEW_KEEP=1` | keep a finished worker's tab or window; `spawn --close-views` closes it with the right backend |
+| `DEVKIT_VIEW_READY` | seconds the Rex prompt gate waits for a working, idle or done agent before refusing the prompt (60); a blocked or still-starting agent never gets a keystroke |
 | `DEVKIT_POLL`, `DEVKIT_GRACE` | seconds between handoff checks in interactive mode (2); seconds a worker may keep writing after its handoff appears (10) |
 | `DEVKIT_NUDGE_WAIT` | seconds after launch an interactive worker may go without a task list on screen before spawn re-sends the checklist instruction once (20); 0 disables |
 | `DEVKIT_IDLE_WAIT` | seconds an interactive worker may sit idle with no final handoff before spawn nudges it once; idle that long again fails the run; 0 disables |

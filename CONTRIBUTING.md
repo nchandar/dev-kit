@@ -99,6 +99,8 @@ Real-agent evals cost a few cents each. Run them after changing skills, `spawn` 
 |---|---|
 | `evals/e2e.sh <claude\|codex\|opencode>` | Main agent opens two other agents in parallel |
 | `evals/e2e-learn.sh <claude\|codex\|opencode>` | State, memory, closeout, and `dev-learn` stopping at the approval gate |
+| `evals/spawn-rex.sh` | Real Rex: the calls the view backend makes still behave (window, prompt, state, close) |
+| `evals/rex-perf.sh` | Real Rex: per-call latency and what an idle poll spends (calls, client CPU) |
 
 ## 7. macOS bash 3.2 gotchas
 - Empty arrays fail under `set -u`: expand as `${a[@]+"${a[@]}"}`.
