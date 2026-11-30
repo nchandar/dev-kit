@@ -38,12 +38,14 @@ view_rex_open() { # <id> <cli> <shape> <cwd> <tui|tail> <log> <sid> <title> [--e
     cmd=(sh -c 'for i in $(seq 1 600); do [ -f "$1" ] && [ ! -L "$1" ] && exec sh "$1"; sleep 0.1; done; exit 1' sh "$launcher")
   elif [ "$cli" = opencode ]; then # attach to the live session, else follow the log; close the window only if this spawn dies
     attach="for i in \$(seq 1 60); do opencode session list 2>/dev/null | grep -q $(view_rex_q "^$sid") && exec opencode -s $(view_rex_q "$sid"); sleep 0.5; done; exec tail -n +1 -f $(view_rex_q "$log")"
-    closer="rex --timeout 3s window close -s $(view_rex_q "${REX_SESSION:-}") $(view_rex_q "$label")"
+    # close the pane's own block (Rex sets REX_BLOCK inside it), never a label a later window may reuse
+    closer="[ -n \"\$REX_BLOCK\" ] && rex --timeout 3s block close -s $(view_rex_q "${REX_SESSION:-}") \"\$REX_BLOCK\""
     watch="( while kill -0 $$ 2>/dev/null; do sleep 1; done; $closer >/dev/null 2>&1 ) >/dev/null 2>&1 & $attach"
     [ -n "${DEVKIT_VIEW_KEEP:-}" ] && watch=$attach
     cmd=(sh -c "$watch")
   else
-    closer="rex --timeout 3s window close -s $(view_rex_q "${REX_SESSION:-}") $(view_rex_q "$label")"
+    # close the pane's own block (Rex sets REX_BLOCK inside it), never a label a later window may reuse
+    closer="[ -n \"\$REX_BLOCK\" ] && rex --timeout 3s block close -s $(view_rex_q "${REX_SESSION:-}") \"\$REX_BLOCK\""
     watch="tail -n +1 -f $(view_rex_q "$log") & tp=\$!; while kill -0 $$ 2>/dev/null; do sleep 1; done; kill \$tp 2>/dev/null; $closer >/dev/null 2>&1"
     [ -n "${DEVKIT_VIEW_KEEP:-}" ] && watch="tail -n +1 -f $(view_rex_q "$log")"
     cmd=(sh -c "$watch")

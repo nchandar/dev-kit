@@ -25,6 +25,7 @@ case "${1:-}" in
       call) [ -z "${STUB_STATE_FAIL:-}" ] || exit 4
         cat "${STUB_STATUS_FILE:-/dev/null}";;
       inspect) [ -z "${STUB_GONE:-}" ] || exit 7;;
+      close) :;;
       *) exit 3;;
     esac;;
   capture) printf '%b' "${STUB_PANE:-line1\nline2\nline3}";;
@@ -83,7 +84,7 @@ ok "rex open: an unset VIEW_RUN_DIR fails loudly"        'echo "$out" | grep -q 
 : > "$VLOG"; out=$(ox t1 fake ship /w tail /log/t1.log "" "do the thing")
 ok "rex open tail: parses the ids"                       'echo "$out" | grep -q "^rc=0 tab=win1 pane=blk1 "'
 ok "rex open tail: the window tails the worker log"      'grep -q "sh -c " "$VLOG" && grep -q "tail -n +1 -f ./log/t1.log." "$VLOG"'
-ok "rex open tail: the window closes itself by label when the spawn goes" 'grep -q "kill -0 [0-9]" "$VLOG" && grep -q "window close -s .ses_t. .t1 · fake · ship." "$VLOG"'
+ok "rex open tail: the window closes by its own block when the spawn goes" 'grep -q "kill -0 [0-9]" "$VLOG" && grep -q "block close -s .ses_t. .\$REX_BLOCK." "$VLOG" && ! grep -q "window close" "$VLOG"'
 : > "$VLOG"; DEVKIT_VIEW_KEEP=1 ox t2 fake ship /w tail /log/t2.log "" "x" >/dev/null
 ok "rex open tail: DEVKIT_VIEW_KEEP keeps it open"       '! grep -q "window close -s" "$VLOG"'
 : > "$VLOG"; ox t3 opencode ship /w tail /log/t3.log ses_x "x" >/dev/null
