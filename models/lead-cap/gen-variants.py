@@ -8,6 +8,7 @@ one visible diff. gen-variants.py --check says whether a copy would change.
   CountFirst  the old protocol: count live others, unlock, then publish (7e98b33^)
   NoLockSteal a dead owner's lock is never stolen
   CountStale  the cap test counts every claim dir, dead or alive, and reclaims none
+  ReleaseAny  cleanup removes every claim dir, not only the one this spawn owns
 """
 import pathlib
 import sys
@@ -67,6 +68,14 @@ VARIANTS = {
          "  /\\ leadpid' = [p \\in Procs |-> IF p = a \\/ LiveDir(p) THEN leadpid[p] ELSE NoPid]",
          "  /\\ nlead' = [nlead EXCEPT ![a] = Cardinality({p \\in Procs : p # a /\\ leaddir[p]})]\n"
          "  /\\ UNCHANGED <<leaddir, leadpid>>"),
+    ],
+    "ReleaseAny": [
+        ("  /\\ leaddir' = [leaddir EXCEPT ![a] = FALSE]\n"
+         "  /\\ leadpid' = [leadpid EXCEPT ![a] = NoPid]\n"
+         "  /\\ holds' = holds \\ {a}",
+         "  /\\ leaddir' = [p \\in Procs |-> FALSE]\n"
+         "  /\\ leadpid' = [p \\in Procs |-> NoPid]\n"
+         "  /\\ holds' = holds \\ {a}"),
     ],
 }
 

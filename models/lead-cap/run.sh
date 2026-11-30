@@ -37,5 +37,6 @@ run LeadClaimCountFirst   broken-CountFirst-cap1   'LeadsBounded is violated'
 run LeadClaimNoLockSteal  broken-NoLockSteal-cap1  'Temporal properties were violated'
 run LeadClaimCountStale   broken-CountStale-cap1   'CountsOnlyLive is violated'
 run LeadClaimCountStale   broken-CountStale-live   'Temporal properties were violated'
+run LeadClaimReleaseAny   broken-ReleaseAny-cap2   'NoLostLeadPlace is violated'
 
 [ "$fail" -eq 0 ] || { echo "run: $fail cfg(s) did not match" >&2; exit 1; }
