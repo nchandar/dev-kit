@@ -5,7 +5,7 @@ here=$(cd "$(dirname "$0")/.." && pwd); cd "$here" || exit 2
 pass=0; fail=0
 ok() { if eval "$2"; then pass=$((pass+1)); echo "ok   $1"; else fail=$((fail+1)); echo "FAIL $1   [$2]"; fi; }
 body() { awk 'NR==1&&$0!="---"{print;next} f{print} NR>1&&$0=="---"{f=1}' "$1"; }
-desc() { grep -m1 '^description:' "$1" | sed 's/^description: *//'; }
+desc() { grep -m1 '^description:' "$1" | sed -e 's/^description: *//' -e 's/^"\(.*\)"$/\1/'; }
 
 routes="feature debug refactor research review spawn eval learn"
 for r in $routes; do
