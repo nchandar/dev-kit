@@ -111,7 +111,7 @@ text{font-family:system-ui,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif}
 <text class="l" x="706" y="238">&#8226; own worktree per writer</text>
 <text class="l" x="706" y="258">&#8226; push blocked, always</text>
 <text class="l" x="706" y="278">&#8226; timeout, hung worker killed</text>
-<text class="l" x="706" y="298">&#8226; live tab in herdr (optional)</text>
+<text class="l" x="706" y="298">&#8226; live view: Rex window or herdr tab</text>
 <rect class="chip" x="702" y="314" width="266" height="40" rx="7" style=""/>
 <text class="t" x="835.0" y="332.0">handoff report</text><text class="s" x="835.0" y="346.0">PASS / ISSUES / BLOCKED + evidence</text>
 <rect class="chip" x="32" y="406" width="118" height="28" rx="7" style="animation:ca1 24s linear infinite;"/>

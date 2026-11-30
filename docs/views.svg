@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 296" width="920" height="296" role="img" aria-label="spawn picks a view: Rex window, herdr tab or headless; the worker CLI writes the handoff">
+  <title>dev-kit views: where a worker shows up</title>
+  <style>
+    text{font-family:system-ui,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif}
+    .t{fill:#e6edf3;font-size:14px;font-weight:600;text-anchor:middle}
+    .s{fill:#8b949e;font-size:11px;text-anchor:middle}
+    .h{fill:#e6edf3;font-size:15px;font-weight:600}
+    .m{fill:#6e7681;font-size:11px}
+    .box{fill:#161b22;stroke:#30363d;stroke-width:1.5}
+    .hl{fill:#1c2b44;stroke:#58a6ff;stroke-width:2}
+    .e{stroke:#484f58;stroke-width:2;fill:none;marker-end:url(#ar)}
+  </style>
+  <defs>
+    <marker id="ar" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#484f58"/></marker>
+  </defs>
+  <rect x="0.75" y="0.75" width="918.5" height="294.5" rx="14" fill="#0d1117" stroke="#30363d" stroke-width="1.5"/>
+  <text x="28" y="40" class="h">Where a worker shows up</text>
+  <text x="892" y="40" class="m" text-anchor="end">one tab per worker, inside your current session</text>
+
+  <g><title>bin/spawn: runs one worker</title><rect class="box" x="28" y="130" width="130" height="60" rx="10"/><text class="t" x="93" y="156">spawn</text><text class="s" x="93" y="174">one worker</text></g>
+  <g><title>bin/view: picks a backend from DEVKIT_VIEW</title><rect class="hl" x="208" y="130" width="140" height="60" rx="10"/><text class="t" x="278" y="156">view driver</text><text class="s" x="278" y="174">DEVKIT_VIEW</text></g>
+  <g><title>bin/view-rex</title><rect class="box" x="400" y="60" width="190" height="52" rx="10"/><text class="t" x="495" y="83">Rex window</text><text class="s" x="495" y="100">a tab in your session</text></g>
+  <g><title>bin/view-herdr</title><rect class="box" x="400" y="134" width="190" height="52" rx="10"/><text class="t" x="495" y="157">herdr tab</text><text class="s" x="495" y="174">as before</text></g>
+  <g><title>bin/view-headless</title><rect class="box" x="400" y="208" width="190" height="52" rx="10"/><text class="t" x="495" y="231">headless</text><text class="s" x="495" y="248">log file only</text></g>
+  <g><title>the worker CLI</title><rect class="box" x="650" y="130" width="242" height="60" rx="10"/><text class="t" x="771" y="156">claude, codex, opencode</text><text class="s" x="771" y="174">writes the handoff file</text></g>
+
+  <path class="e" d="M158 160H208"/>
+  <path class="e" d="M348 148H374V86H400"/>
+  <path class="e" d="M348 160H400"/>
+  <path class="e" d="M348 172H374V234H400"/>
+  <path class="e" d="M590 86H620V148H650"/>
+  <path class="e" d="M590 160H650"/>
+  <path class="e" d="M590 234H620V172H650"/>
+</svg>
