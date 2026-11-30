@@ -563,7 +563,7 @@ prompt_view() { local t0 err rc st
   if [ $rc -ne 0 ]; then
     case $err in *"agent not ready (state="*)
       st=${err#*agent not ready (state=}; st=${st%%)*}
-      view_signal view-notready "state=$st waited=$(( $(date +%s) - t0 ))s";;
+      view_signal view-notready "state=$st waited=$(( $(date +%s) - t0 ))s";; # pitfall-ok: decimal-arith epoch seconds are decimal
     esac
   fi
   printf '%s' "$err"

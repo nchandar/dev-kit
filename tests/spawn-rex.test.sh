@@ -30,11 +30,11 @@ echo "$*" >> "$REX_LOG"
 [ "${1:-}" != new ] || { echo "FORBIDDEN new $*" >> "$REX_LOG"; exit 9; }
 [ ! -e "$REX_LOG.dead" ] || exit 1 # STUB_DIE: rex is gone once the prompt was sent
 case "${1:-}" in
-  --version) echo "${STUB_REX_VERSION:-rex 9.9.9}"; exit 0;;
-  --help) if [ -n "${STUB_REX_HELP:-}" ]; then cat "$STUB_REX_HELP"; else printf 'Other:\n  capture     Print a screen\n  send-key    Send keys\n'; fi; exit 0;;
+  --version) echo "${STUB_REX_VERSION:-rex 9.9.9}"; exit;;
+  --help) if [ -n "${STUB_REX_HELP:-}" ]; then cat "$STUB_REX_HELP"; else printf 'Other:\n  capture     Print a screen\n  send-key    Send keys\n'; fi; exit;;
   session) case "${2:-}" in
     inspect) [ -z "${STUB_REX_DOWN:-}" ] || exit 1;;
-    help|--help|-h) if [ -n "${STUB_REX_HELP:-}" ]; then cat "$STUB_REX_HELP"; else printf 'Commands:\n  inspect   Inspect a session\n'; fi; exit 0;;
+    help|--help|-h) if [ -n "${STUB_REX_HELP:-}" ]; then cat "$STUB_REX_HELP"; else printf 'Commands:\n  inspect   Inspect a session\n'; fi; exit;;
     *) exit 3;; esac;;
   window) case "${2:-}" in
     new) [ -z "${STUB_OPEN_FAIL:-}" ] || { echo "${STUB_OPEN_OUT:-boom: window new}" >&2; exit 1; }
@@ -51,7 +51,7 @@ case "${1:-}" in
         ( cd "$cwd" 2>/dev/null && exec "${cmd[@]}" ) >/dev/null 2>&1 &
         echo $! > "$REX_LOG.win.$wid"
       fi;;
-    help|--help|-h) if [ -n "${STUB_REX_HELP:-}" ]; then cat "$STUB_REX_HELP"; else printf 'Commands:\n  new       Create a window\n'; fi; exit 0;;
+    help|--help|-h) if [ -n "${STUB_REX_HELP:-}" ]; then cat "$STUB_REX_HELP"; else printf 'Commands:\n  new       Create a window\n'; fi; exit;;
     close) wid=${!#}; p="$REX_LOG.win.$wid"
       [ ! -s "$p" ] || { kill "$(cat "$p")" 2>/dev/null; rm -f "$p"; };;
     *) exit 3;;
@@ -62,14 +62,14 @@ case "${1:-}" in
       if [ -n "${STUB_TOGGLE:-}" ]; then # a state that flips on every call, for the signal cap
         if [ "$(cat "$STUB_TOGGLE" 2>/dev/null)" = working ]; then st=idle; else st=working; fi
         printf '%s\n' "$st" > "$STUB_TOGGLE"
-        printf '{"records":[{"id":"","state":"%s","app":"claude"}]}\n' "$st"; exit 0
+        printf '{"records":[{"id":"","state":"%s","app":"claude"}]}\n' "$st"; exit
       fi
-      if [ -n "${STUB_STATUS_JSON:-}" ]; then [ ! -s "$STUB_STATUS_JSON" ] || cat "$STUB_STATUS_JSON"; exit 0; fi
+      if [ -n "${STUB_STATUS_JSON:-}" ]; then [ ! -s "$STUB_STATUS_JSON" ] || cat "$STUB_STATUS_JSON"; exit; fi
       st=${STUB_AGENT_STATUS:-idle}
       [ -z "${STUB_STATUS_FILE:-}" ] || [ ! -s "$STUB_STATUS_FILE" ] || st=$(cat "$STUB_STATUS_FILE")
       printf '{"records":[{"id":"","state":"%s","app":"claude"}]}\n' "$st";;
     inspect) [ -z "${STUB_GONE:-}" ] || exit 1;;
-    help|--help|-h) if [ -n "${STUB_REX_HELP:-}" ]; then cat "$STUB_REX_HELP"; else printf 'Commands:\n  call      Call a block method\n'; fi; exit 0;;
+    help|--help|-h) if [ -n "${STUB_REX_HELP:-}" ]; then cat "$STUB_REX_HELP"; else printf 'Commands:\n  call      Call a block method\n'; fi; exit;;
     *) exit 3;;
   esac;;
   capture) printf '%s\n' "${STUB_PANE:-last screen line}";;
@@ -293,7 +293,7 @@ sec_doctor() {
 # or hang: it runs on stub CLIs, the system tools and the rex stub only (same isolation as spawn.test.sh)
 ds="$base/ds"; mkdir -p "$ds"
 for c in claude codex opencode; do
-  printf '#!/bin/sh\ncase "$1 $2" in "service status") echo http://127.0.0.1:1; exit 0;; esac\necho "stub 1"\necho "-p --permission-mode --allowedTools --add-dir --no-session-persistence --model --dangerously-skip-permissions"\necho "-C -s --skip-git-repo-check --ephemeral -o -m --dangerously-bypass-approvals-and-sandbox --auto --title"\n' > "$ds/$c"; chmod +x "$ds/$c"
+  printf '#!/bin/sh\ncase "$1 $2" in "service status") echo http://127.0.0.1:1; exit;; esac\necho "stub 1"\necho "-p --permission-mode --allowedTools --add-dir --no-session-persistence --model --dangerously-skip-permissions"\necho "-C -s --skip-git-repo-check --ephemeral -o -m --dangerously-bypass-approvals-and-sandbox --auto --title"\n' > "$ds/$c"; chmod +x "$ds/$c"
 done
 mkdir -p "$base/h"
 out=$( export PATH="$ds:$hs:/usr/bin:/bin" HOME="$base/h"; "$spawn" --doctor 2>&1 ); rc=$?
