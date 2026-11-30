@@ -2,12 +2,12 @@
 # Replay the model's shortest stale-launcher trace on the REAL bin/view-rex,
 # with a stub rex that runs the window bootstrap in the background. No Rex
 # session, no real CLI:
-#   run 1 opens the window, publishes launcher gen 1; the bootstrap runs it
-#   the run is treated as kill -9: no cleanup, so today's launcher stays
-#   run 2 opens the same id, then start publishes gen 2
+#   run 1 opens a tail view (no bootstrap), publishes launcher gen 1; the run
+#         is treated as kill -9: no cleanup, so gen 1 stays with no reader
+#   run 2 opens the same id in tui mode, then start publishes gen 2
 # Today's code: run 2's bootstrap runs the gen 1 file at once (stale), so the
-# gen 2 file is never read. The fix: open removes the launcher and the
-# bootstrap refuses a symlink, so only gen 2 runs.
+# gen 2 file is never read. The fix: open removes the stale launcher before the
+# window exists, so only gen 2 runs.
 #
 #   bash replay.sh auto    detect: fixed tree -> expect no stale; today -> mark
 #                          it expected-to-differ (the fix is not in this tree)
@@ -50,16 +50,12 @@ herror() { printf '%s' "$1" | head -n 3 | tr '\n' ' '; }
 # shellcheck source=/dev/null
 . "$vr" || { echo "replay: cannot source $vr" >&2; exit 2; }
 
-wait_event() { # wait up to 5 s for one fake run
-  local n=0
-  while [ ! -s "$EVENTS" ] && [ "$n" -lt 50 ]; do sleep 0.1; n=$((n+1)); done
-}
-
-# run 1: open, publish gen 1, let the bootstrap read it
-view_rex_open lh "$scratch/fake" ship "$scratch" tui "$scratch/worker.log" sid-x "" --env RUN_GEN=1 >/dev/null || { echo "replay: open 1 failed: ${VIEW_ERR:-}" >&2; exit 2; }
+# run 1: open a tail view (no launcher bootstrap), publish gen 1, then kill -9
+# (no cleanup). The file stays on disk with nobody waiting to read it: the model's
+# stale state, a launcher from a run whose window closed before it ran.
+view_rex_open lh "$scratch/fake" ship "$scratch" tail "$scratch/worker.log" sid-x "" --env RUN_GEN=1 >/dev/null || { echo "replay: open 1 failed: ${VIEW_ERR:-}" >&2; exit 2; }
 view_rex_start lh "$scratch/fake" "$vpane" a1 || { echo "replay: start 1 failed" >&2; exit 2; }
-wait_event
-run1=$(cat "$EVENTS")
+run1="gen=1 written, no window to read it"
 
 # kill -9: no cleanup. Rotate the log so what follows belongs to run 2 only.
 : > "$EVENTS"
