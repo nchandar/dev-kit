@@ -62,6 +62,11 @@ case "${1:-}" in
     call) case " $* " in *" program_status "*) ;; *) exit 3;; esac
       [ -z "${STUB_STATUS_FAIL:-}" ] || exit 4
       if [ -n "${STUB_TOGGLE:-}" ]; then # a state that flips on every call, for the signal cap
+        if [ -n "${STUB_TOGGLE_CAP:-}" ]; then
+          n=$(cat "$STUB_TOGGLE.count" 2>/dev/null || echo 0)
+          if [ "$n" -ge "$STUB_TOGGLE_CAP" ]; then st=$(cat "$STUB_TOGGLE" 2>/dev/null); printf '{"records":[{"id":"","state":"%s","app":"claude"}]}\n' "${st:-idle}"; exit; fi
+          echo $((n+1)) > "$STUB_TOGGLE.count"
+        fi
         if [ "$(cat "$STUB_TOGGLE" 2>/dev/null)" = working ]; then st=idle; else st=working; fi
         printf '%s\n' "$st" > "$STUB_TOGGLE"
         printf '{"records":[{"id":"","state":"%s","app":"claude"}]}\n' "$st"; exit
@@ -274,8 +279,8 @@ ok "signals: the first observed state is a change from unknown" 'vhas v1 view-st
 ok "signals: a done run closes with how=done" 'vhas v1 view-close "window=win1 how=done"'
 ok "signals: no row carries brief text" '! grep -q "do the thing" $TD/ledger.tsv'
 echo working > "$base/v2.status"
-( sleep 1; echo idle > "$base/v2.status.new"; mv "$base/v2.status.new" "$base/v2.status" ) >/dev/null 2>&1 & # sleep-ok: the case's own scripted state flip
-STUB_STATUS_FILE="$base/v2.status" STUB_DROP=2 DEVKIT_TIMEOUT=20 irun "$spawn" v2 claude "$t/brief.md"; rc=$?
+( waitlog "from=unknown to=working via=rex" "$TD/ledger.tsv"; echo idle > "$base/v2.status.new"; mv "$base/v2.status.new" "$base/v2.status" ) >/dev/null 2>&1 & # sleep-ok: bounded wait on the run's own ledger row
+STUB_STATUS_FILE="$base/v2.status" STUB_DROP=3 DEVKIT_TIMEOUT=20 irun "$spawn" v2 claude "$t/brief.md"; rc=$?
 ok "signals: a state change logs from=working to=idle via=rex" 'vhas v2 view-state "from=unknown to=working via=rex" && vhas v2 view-state "from=working to=idle via=rex"'
 ok "signals: the state-change run still ends done on the handoff" '[ $rc -eq 0 ] && grep -q "^done" $TD/run/v2.status'
 STUB_STATUS_FAIL=1 DEVKIT_VIEW_READY=1 irun "$spawn" v3 claude "$t/brief.md" 2>/dev/null; rc=$?
@@ -286,7 +291,7 @@ ok "signals: the failed run closes with how=failed" 'vhas v3 view-close "window=
 STUB_OPEN_FAIL=1 STUB_OPEN_OUT="boom: no server" irun "$spawn" v4 claude "$t/brief.md" 2>/dev/null; rc=$?
 ok "signals: an open failure records the reason and no window" 'vhas v4 view-fail "reason=tab create failed: boom: no server" && ! vhas v4 view-close "window="'
 echo idle > "$base/v5.toggle"
-STUB_TOGGLE="$base/v5.toggle" DEVKIT_POLL=0 DEVKIT_IDLE_WAIT=0 DEVKIT_NUDGE_WAIT=0 DEVKIT_TIMEOUT=4 irun "$spawn" v5 claude "$t/brief.md" 2>/dev/null; rc=$?
+STUB_TOGGLE="$base/v5.toggle" STUB_TOGGLE_CAP=41 DEVKIT_POLL=0 DEVKIT_IDLE_WAIT=0 DEVKIT_NUDGE_WAIT=0 DEVKIT_TIMEOUT=6 irun "$spawn" v5 claude "$t/brief.md" 2>/dev/null; rc=$?
 ok "signals: view-state stops at 40 rows per worker" '[ $rc -ne 0 ] && [ "$(vcount v5 view-state)" -eq 40 ]'
 }
 
@@ -334,8 +339,8 @@ section() { # name fn: counters named past the section bodies so a body cannot c
 }
 group() { for s in "$@"; do section "$s" "sec_$s"; done; }
 
-group happy failures ready &
-group idle gone drop poll &
+group happy failures ready poll &
+group idle gone drop &
 group timeout keep hostile signals &
 group select doctor &
 wait
