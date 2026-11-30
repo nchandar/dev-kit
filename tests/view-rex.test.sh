@@ -13,6 +13,7 @@ export REX_SESSION=ses_t VIEW_RUN_DIR="$run"
 export VLOG="$t/rex.log" OLOG="$t/osascript.log"
 : > "$VLOG"; : > "$OLOG"
 hs="$t/stub"; mkdir -p "$hs"
+export DEVKIT_VIEW_OSASCRIPT="$hs/osascript" # tests never reach the real notifier
 cat > "$hs/rex" <<'S'
 #!/usr/bin/env bash
 [ "${1:-}" = --timeout ] && shift 2
@@ -140,20 +141,28 @@ ok "rex close: window close by id, exits 0"             '[ $rc -eq 0 ] && grep -
 STUB_WIN_FAIL=1 runx view_close win1; rc=$?
 ok "rex close: a failing close still exits 0"            '[ $rc -eq 0 ]'
 : > "$OLOG"; runx view_notify "c1 done" "claude ship: /h.md" done
-ok "rex notify: osascript gets the title and body"       'grep -q "c1 done" "$OLOG" && grep -q "claude ship: /h.md" "$OLOG"'
-nos="$t/no-osascript"; mkdir -p "$nos"; ln -s "$(command -v dirname)" "$nos/dirname"
-out=$( ( PATH="$nos"; . "$here/bin/view-rex" || exit 99; . "$here/bin/view" || exit 99; VIEW_BE=rex; view_notify t b request ); echo "rc=$?" )
-ok "rex notify: no osascript is a quiet no-op"           '[ "$out" = "rc=0" ]'
+ok "rex notify: the override notifier gets the title and body" 'grep -q "c1 done" "$OLOG" && grep -q "claude ship: /h.md" "$OLOG"'
+out=$( ( unset DEVKIT_VIEW_OSASCRIPT; . "$here/bin/view-rex" || exit 99; view_rex_osa ) )
+ok "rex notify: the default is the fixed system osascript" '[ -x /usr/bin/osascript ] && [ "$out" = /usr/bin/osascript ] || [ ! -x /usr/bin/osascript ] && [ "$out" = "$(command -v osascript)" ]'
+out=$( ( export PATH="$hs:$PATH"; unset DEVKIT_VIEW_OSASCRIPT; . "$here/bin/view-rex" || exit 99; view_rex_osa /no/such/osascript ) )
+ok "rex notify: falls back to PATH when the fixed binary is absent" '[ "$out" = "$hs/osascript" ]'
+out=$( ( export PATH="$hs:$PATH" DEVKIT_VIEW_OSASCRIPT="$hs/osascript"; . "$here/bin/view-rex" || exit 99; view_rex_osa ) )
+ok "rex notify: an explicit DEVKIT_VIEW_OSASCRIPT wins"   '[ "$out" = "$hs/osascript" ]'
 
 # --- start: the launcher is the only env path, written atomically and safe against quoting
 : > "$VLOG"
 ( export PATH="$hs:$PATH"; . "$here/bin/view-rex" || exit 99; . "$here/bin/view" || exit 99; VIEW_BE=rex
   view_open l1 fakecli ship /w tui /log "" "" --env "A=has space" "B=a'b" --env "C=\$(touch $t/pwned)" "D=*?[x]"
   view_start l1 fakecli blk1 --auto "two words" 'q"uote'
+  { stat -f %Lp "$run/l1.launch" 2>/dev/null || stat -c %a "$run/l1.launch" 2>/dev/null; } > "$t/mode"
+  cp "$run/l1.launch" "$t/launcher"
   OUT="$t/out" ARGS="$t/args" sh "$run/l1.launch" ) >/dev/null 2>&1
-mode=$(stat -f %Lp "$run/l1.launch" 2>/dev/null || stat -c %a "$run/l1.launch" 2>/dev/null)
-ok "rex start: writes one launcher, mode 0700, no temp file left" '[ "$mode" = 700 ] && [ -f "$run/l1.launch" ] && ! ls "$run"/l1.launch.tmp.* >/dev/null 2>&1'
-ok "rex start: the launcher is a sh script that execs the cli" 'head -n 1 "$run/l1.launch" | grep -qx "#!/bin/sh" && grep -q "^exec .fakecli. .--auto. .two words. .q.uote.$" "$run/l1.launch"'
+mode=$(cat "$t/mode" 2>/dev/null)
+ok "rex start: writes one launcher, mode 0700, no temp file left" '[ "$mode" = 700 ] && [ -s "$t/launcher" ] && ! ls "$run"/l1.launch.tmp.* >/dev/null 2>&1'
+ok "rex start: the launcher removes itself once read"      '[ ! -e "$run/l1.launch" ] && sed -n 2p "$t/launcher" | grep -qx "rm -f -- \"\$0\""'
+ok "rex start: the launcher is a sh script that execs the resolved cli" 'head -n 1 "$t/launcher" | grep -qx "#!/bin/sh" && grep -q "^exec .$hs/fakecli. .--auto. .two words. .q.uote.$" "$t/launcher"'
+( export PATH="$hs:$PATH"; . "$here/bin/view-rex" || exit 99; . "$here/bin/view" || exit 99; VIEW_BE=rex; view_start l3 nosuchcli blk1 --auto ) >/dev/null 2>&1
+ok "rex start: a cli not found on PATH stays the bare name" 'grep -qx "exec .nosuchcli. .--auto." "$run/l3.launch"'
 ok "rex start: hostile env values reach the cli byte for byte (a trailing newline is not kept: the shell strips it)" '[ "$(cat "$t/out")" = "has space|a'\''b|\$(touch $t/pwned)|*?[x]" ]'
 ok "rex start: a \$(...) value is never run"             '[ ! -e "$t/pwned" ]'
 ok "rex start: args with spaces and quotes stay one word each" '[ "$(cat "$t/args")" = "$(printf "%s\n" --auto "two words" "q\"uote")" ]'

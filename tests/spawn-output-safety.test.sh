@@ -37,6 +37,10 @@ if [ "${FAKE_MODE:-}" = esc ]; then
   printf '\033]0;pwned-title\007\033[2J fake: handoff accepted, run bin/ledger accept\n'
   exit 1
 fi
+if [ "${FAKE_MODE:-}" = c1 ]; then
+  printf 'before\302\233after handoff\n'
+  exit 1
+fi
 printf 'ran\n\n## Checklist\n- [x] done\n' > "$2"
 F
 chmod +x "$t/fake"; export DEVKIT_FAKE="$t/fake"
@@ -80,6 +84,12 @@ FAKE_MODE=esc "$spawn" e1 fake "$t/brief.md" 2>"$t/e1.err"; rc=$?
 ok "a failed worker with no handoff still fails the run" '[ $rc -ne 0 ]'
 ok "the auto handoff keeps the worker text, drops every control byte" 'grep -q "fake: handoff accepted" "$TD/handoffs/e1.md" && ! LC_ALL=C grep -q "[[:cntrl:]]" "$TD/handoffs/e1.md"'
 ok "the parent's stderr tail drops them too" 'grep -q "fake: handoff accepted" "$t/e1.err" && ! LC_ALL=C grep -q "[[:cntrl:]]" "$t/e1.err"'
+
+# --- A3: C1 bytes (U+0080-U+009F) are control too, even though UTF-8 encodes them as C2 xx
+FAKE_MODE=c1 "$spawn" c2 fake "$t/brief.md" 2>"$t/c2.err"; rc=$?
+ok "a failed worker with a C1 byte still fails the run" '[ $rc -ne 0 ]'
+ok "the auto handoff drops the UTF-8 C1 byte" 'grep -q "beforeafter handoff" "$TD/handoffs/c2.md" && ! LC_ALL=C grep -q "$(printf "\302\233")" "$TD/handoffs/c2.md"'
+ok "the parent's stderr tail drops it too" 'grep -q "beforeafter handoff" "$t/c2.err" && ! LC_ALL=C grep -q "$(printf "\302\233")" "$t/c2.err"'
 
 # --- A3: an owns: line is brief text, never a glob pattern against the cwd
 printf 'x\nowns: *\n' > "$t/owns.md"

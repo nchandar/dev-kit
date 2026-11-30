@@ -26,6 +26,7 @@ tmpl="$t/tmpl"
 # stub rex: records every call; window new answers JSON and runs the command (the bootstrap waits for the
 # launcher, then execs the stub CLI); send drops the handoff and follows the same STUB_* knobs the herdr stub has
 hs="$t/stub"; mkdir -p "$hs"
+export DEVKIT_VIEW_OSASCRIPT="$hs/osascript" # notifications go to the stub, never the machine
 cat > "$hs/rex" <<'S'
 #!/usr/bin/env bash
 [ "${1:-}" = --timeout ] && shift 2
