@@ -1,0 +1,41 @@
+{
+  "title": "Order checkout (sample)",
+  "summary": "A client places an order. The API stores it, queues an event, and a worker charges the payment provider.",
+  "loop": false,
+  "nodes": [
+    {"id":"client","type":"client","label":"Web app","sub":"browser","col":0,"lane":1,"does":"Sends the order","why":"Entry point","breaks":"No orders"},
+    {"id":"gw","type":"gateway","label":"API gateway","sub":"auth, routing","col":1,"lane":1,"does":"Authenticates and routes","why":"One public door","breaks":"Open backend"},
+    {"id":"orders","type":"service","label":"Order service","sub":"owns orders","col":2,"lane":1,"does":"Validates and stores the order","why":"Single owner of order state","breaks":"No order record"},
+    {"id":"cache","type":"cache","label":"Stock cache","sub":"redis","col":2,"lane":0,"does":"Answers stock checks fast","why":"Keeps reads off the database","breaks":"Slow checks"},
+    {"id":"db","type":"database","label":"Orders DB","sub":"postgres","col":2,"lane":2,"does":"Stores orders durably","why":"Source of truth","breaks":"Lost orders"},
+    {"id":"queue","type":"queue","label":"Event queue","sub":"OrderCreated","col":3,"lane":1,"does":"Buffers events","why":"Decouples payment from checkout","breaks":"Checkout waits on payment"},
+    {"id":"worker","type":"worker","label":"Payment worker","sub":"consumer","col":4,"lane":1,"does":"Charges the order","why":"Retries without blocking users","breaks":"Orders never paid"},
+    {"id":"psp","type":"external","label":"Payment API","sub":"third party","col":4,"lane":0,"does":"Moves the money","why":"Not ours to build","breaks":"No revenue"}
+  ],
+  "edges": [
+    {"from":"client","to":"gw","label":"POST /orders","step":1},
+    {"from":"gw","to":"orders","label":"validated req","step":2},
+    {"from":"orders","to":"cache","label":"stock check","step":3},
+    {"from":"orders","to":"db","label":"insert order","step":4},
+    {"from":"orders","to":"queue","label":"OrderCreated","step":5,"kind":"async"},
+    {"from":"orders","to":"gw","label":"202 Accepted","step":6,"kind":"res"},
+    {"from":"gw","to":"client","label":"orderId","step":7,"kind":"res"},
+    {"from":"queue","to":"worker","label":"consume","step":8,"kind":"async"},
+    {"from":"worker","to":"psp","label":"charge","step":9}
+  ],
+  "steps": [
+    {"n":1,"caption":"Client posts the order","why":"Starts the checkout"},
+    {"n":2,"caption":"Gateway forwards it after auth","why":"Backend stays private"},
+    {"n":3,"caption":"Service checks stock in cache","why":"Fast read, no DB hit"},
+    {"n":4,"caption":"Service writes the order","why":"Durable before we answer"},
+    {"n":5,"caption":"Service publishes OrderCreated","why":"Payment runs later"},
+    {"n":6,"caption":"Service replies 202 to the gateway","why":"Do not wait for payment"},
+    {"n":7,"caption":"Gateway returns the order id","why":"User sees instant feedback"},
+    {"n":8,"caption":"Worker consumes the event","why":"Retry-safe, off the request path"},
+    {"n":9,"caption":"Worker charges the provider","why":"Payment is async and idempotent"}
+  ],
+  "decisions": [
+    {"choice":"Queue between order and payment","why":"Checkout stays fast if payment is slow","rejected":"Synchronous charge in the request"}
+  ],
+  "open": ["What happens when the charge fails after 202?"]
+}

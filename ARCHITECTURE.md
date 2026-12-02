@@ -24,7 +24,7 @@ One line: skills, small bash tools and a shared library that make any agent CLI 
 | Entry rules | `AGENTS.md` (routes and always-rules, max 6144 B), `CLAUDE.md` | Main agent, every session |
 | Skills | `skills/dev-*/SKILL.md`: twelve skills: an entry point (dev-mode), eight routes, each a checklist, and three formal-verification support skills (dev-formal-verification-skill, dev-create-formal-verification-skill, dev-maintain-formal-verification-skill; explicit-only, not routes) | Main agent, one per task |
 | Library | `library/`: principles, core, deep, recipes | Main agent or workers, on demand |
-| Tools | `bin/`: ledger, state, reconcile, spawn, run, learn, setup, chart-svg, lint-budget | Agents run them; people can too |
+| Tools | `bin/`: ledger, state, reconcile, spawn, run, learn, setup, chart-svg, diagram, lint-budget | Agents run them; people can too |
 | Per-task files | `.devkit/tasks/<id>/` in the project repo, git-ignored | Agents resuming or reviewing a task |
 | Learning inbox | `~/.agents/learnings/` (local, outside any repo) | `learn`, then the dev-learn skill |
 | Install links | `install.sh` symlinks into each CLI's skills folder | The CLIs |

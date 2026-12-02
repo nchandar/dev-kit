@@ -93,6 +93,7 @@ Tools live in `~/.agents/dev-kit/bin/`.
 | hand a task to another agent | `spawn --prompt "..." <id> codex` |
 | check and fix my setup | `setup`, then `setup --apply` |
 | render a Mermaid chart | `chart-svg SRC.mmd OUT.svg` |
+| make an animated architecture diagram | `diagram [--gsap] SPEC.json OUT.html` (`diagram --example` prints a sample spec; `--gsap` only after the user approves a CDN) |
 
 ## Settings
 Workers skip permission prompts. Push URLs are disabled to stop accidents; that is a guardrail, not a sandbox, so a worker with network access can still push by other routes.
