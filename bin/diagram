@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Validate a diagram spec and write a self-contained animated HTML page. Usage: bin/diagram [--gsap] SPEC.json OUT.html | --example
+# --gsap loads a pinned GSAP from cdnjs (a network call); only after the user approved it for the project.
+set -u
+here=$(cd "$(dirname "$0")/.." && pwd)
+kit="$here/library/assets/diagram-kit.html"; sample="$here/library/assets/diagram-sample.json"
+[ "${1:-}" = "--example" ] && [ $# -eq 1 ] && { cat "$sample"; exit 0; }
+gsap=0; [ "${1:-}" = "--gsap" ] && { gsap=1; shift; }
+[ $# -eq 2 ] || { echo "usage: bin/diagram [--gsap] SPEC.json OUT.html | --example" >&2; exit 2; }
+[ -f "$1" ] || { echo "diagram: no such spec: $1" >&2; exit 1; }
+out=$2; tmp=$(mktemp "$(dirname "$out")/.diagram.XXXXXX") || exit 1
+trap 'rm -f "$tmp"' EXIT
+umask 022
+perl -MJSON::PP -e '
+  my ($kit, $spec, $gsap) = @ARGV; local $/;
+  open my $f, "<", $spec or die "diagram: cannot read spec\n"; my $raw = <$f>; close $f;
+  my $s = eval { JSON::PP->new->utf8->decode($raw) }; die "diagram: invalid JSON: $@" if $@;
+  my @e; my %types = map { $_ => 1 } qw(client gateway service queue database cache external worker);
+  my %kinds = map { $_ => 1 } qw(req res async);
+  sub err { push @e, @_ }
+  err("title is required") unless defined $s->{title} && !ref $s->{title} && length $s->{title};
+  for my $k (qw(nodes edges steps)) { err("$k must be a non-empty array") unless ref $s->{$k} eq "ARRAY" && @{ $s->{$k} } }
+  die join("", map { "diagram: $_\n" } @e) if @e;
+  err("at most 8 nodes per view (split into views)") if @{ $s->{nodes} } > 8;
+  my (%id, %cell);
+  for my $n (@{ $s->{nodes} }) {
+    my $i = $n->{id} // "";
+    err("bad node id [$i]") unless $i =~ /^[a-z][a-z0-9_-]*$/;
+    err("duplicate node id $i") if $id{$i}++;
+    err("node $i: unknown type " . ($n->{type} // "none")) unless $types{ $n->{type} // "" };
+    err("node $i: label required, max 14 chars") unless length($n->{label} // "") && length($n->{label}) <= 14;
+    err("node $i: sub max 22 chars") if length($n->{sub} // "") > 22;
+    for my $k (qw(col lane)) { err("node $i: $k must be an integer 0-5") unless defined $n->{$k} && $n->{$k} =~ /^[0-5]$/ }
+    err("node $i: cell col=$n->{col} lane=$n->{lane} already used") if defined $n->{col} && defined $n->{lane} && $cell{"$n->{col},$n->{lane}"}++;
+  }
+  my %st;
+  for my $x (@{ $s->{edges} }) {
+    my ($f, $t) = ($x->{from} // "", $x->{to} // "");
+    err("edge $f->$t: unknown node") unless $id{$f} && $id{$t};
+    err("edge $f->$t: from equals to") if $f eq $t;
+    err("edge $f->$t: label max 14 chars") if length($x->{label} // "") > 14;
+    err("edge $f->$t: unknown kind") if defined $x->{kind} && !$kinds{ $x->{kind} };
+    err("edge $f->$t: step must be a positive integer") unless ($x->{step} // "") =~ /^[1-9][0-9]*$/;
+    $st{ $x->{step} // 0 } = 1;
+  }
+  my $ns = @{ $s->{steps} };
+  for my $i (1 .. $ns) { err("no edge for step $i") unless $st{$i} }
+  err("edge step beyond the $ns listed steps") if grep { $_ > $ns } keys %st;
+  for my $p (@{ $s->{steps} }) { err("every step needs a caption") unless length($p->{caption} // "") }
+  die join("", map { "diagram: $_\n" } @e) if @e;
+  open my $k, "<", $kit or die "diagram: kit missing\n"; my $h = <$k>; close $k;
+  (my $j = $raw) =~ s{</}{<\\/}g;
+  (my $t = $s->{title}) =~ s/&/&amp;/g; $t =~ s/</&lt;/g;
+  $h =~ s{(<!--SPEC-->).*?(<!--/SPEC-->)}{$1<script type="application/json" id="spec">$j</script>$2}s or die "diagram: kit markers missing\n";
+  my $tag = $gsap ? q{<script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/gsap.min.js" integrity="sha384-g4NTh/Iv5PPU4xPyhEWqPcwtNXOvdaDI8LLnyYfyNZOjKJeYQyjzQ9X5275eBjpt" crossorigin="anonymous"></script>} : "";
+  $h =~ s{<!--GSAP-->}{$tag};
+  $h =~ s{<title>.*?</title>}{<title>$t</title>}s;
+  print $h;
+' "$kit" "$1" "$gsap" > "$tmp" || exit 1
+mv "$tmp" "$out" && trap - EXIT && echo "diagram: wrote $out"
