@@ -108,6 +108,9 @@ ok "claude: the full prompt is a file, argv never carries the brief" '[ -s $TD/b
 ok "claude: one short prompt line points at the file" 'grep "^agent prompt" "$HERDR_LOG" | grep -q "agent prompt c1 Read $TD/briefs/c1.prompt and follow it"'
 ok "claude: handoff drop closes the tab, no notification" 'grep -q "tab close X:t9" "$HERDR_LOG" && ! grep -q "notification show" "$HERDR_LOG"'
 ok "claude: no log tail pane (the TUI is the view)" '! grep -q "pane run" "$HERDR_LOG"'
+CLAUDE_CODE_TASK_LIST_ID=parent-list STUB_DROP=0 irun "$spawn" c2 claude "$t/brief.md"; rcl=$?
+tc2=$(grep '^tab create' "$HERDR_LOG")
+ok "claude: the worker gets its own task-list id, never the parent's" '[ "$rcl" -eq 0 ] && echo "$tc2" | grep -q -- "--env CLAUDE_CODE_TASK_LIST_ID=devkit-$TA-c2" && ! echo "$tc2" | grep -q -- "CLAUDE_CODE_TASK_LIST_ID=parent-list"'
 
 # --- done signal: an early, partial handoff must not end the run
 STUB_DROP=0 STUB_LATE=3 STUB_AGENT_STATUS=working irun "$spawn" e1 claude "$t/brief.md"; rc=$?

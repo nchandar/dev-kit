@@ -641,6 +641,17 @@ for f in --shape --model --prompt; do
 done
 out=$(arglast "$spawn" --prune -t 2>&1); rc=$?
 ok "--prune -t given last exits 2 with a usage error instead of hanging" '[ $rc -eq 2 ] && echo "$out" | grep -q "needs a value" && echo "$out" | grep -q "usage"'
+mkdir -p "$base/cl"
+cat > "$base/cl/claude" <<'S'
+#!/usr/bin/env bash
+printf 'list=%s\n' "${CLAUDE_CODE_TASK_LIST_ID:-unset}" > "$DEVKIT_DIR/cl.env"
+hf=$(printf '%s\n' "$@" | sed -n 's/.*to this absolute path: \(.*\)$/\1/p' | head -1)
+[ -z "$hf" ] || printf 'ok\n\n## Checklist\n- [x] 1. done\n' > "$hf"
+S
+chmod +x "$base/cl/claude"
+rm -f "$DEVKIT_DIR/cl.env"
+CLAUDE_CODE_TASK_LIST_ID=parent-list PATH="$base/cl:$PATH" "$spawn" hcl1 claude "$t/brief.md" 2>"$base/hcl.err"; rc=$?
+ok "headless claude: worker gets its own task-list id, never the parent's" '[ $rc -eq 0 ] && [ "$(cat "$DEVKIT_DIR/cl.env" 2>/dev/null)" = "list=devkit-$TA-hcl1" ]'
 sleep 30 & live=$! # sleep-ok: live-pid fixture, killed right after
 mkdir -p "$TD/run"; echo "running $live 1" > "$TD/run/dup.status"
 FAKE_ID=dup "$spawn" dup fake "$t/brief.md" 2>"$base/dup.err"; rc=$?
