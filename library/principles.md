@@ -1,5 +1,5 @@
 # principles
-Name the principle behind any non-obvious choice in bin/ledger (phase=principle).
+Name the principle behind any non-obvious choice in the bin/ledger reason column.
 
 ## When to Use
 - Step 0 of dev-feature, dev-refactor, dev-debug, dev-review and dev-eval. Skim, apply what fits, and open a deep file only when its trigger matches; the list exists so you do not load them all.

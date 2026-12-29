@@ -62,6 +62,7 @@ ok "entry triage renders a chart only with TLC and tlachart" "grep -qi 'chart' $
 ok "entry hands off to both skills and dev-debug"   "l=\$(grep '^\*\*Hand off to:\*\*' $entry); printf '%s' \"\$l\" | grep -q dev-create-formal-verification-skill && printf '%s' \"\$l\" | grep -q dev-maintain-formal-verification-skill && printf '%s' \"\$l\" | grep -q dev-debug"
 ok "create reads model-check and keeps the model in <task>/model" "grep -q 'library/deep/model-check' $create && grep -q '<task>/model' $create"
 ok "create names timers, expiry and stalls in the bound and the reply" "grep -qi 'timer' $create && grep -qi 'expiry' $create && grep -qi 'stall' $create && grep -qi 'timing' $create"
+ok "create skill: TLC writes a temp -metadir or removes states/" "grep -qi -- '-metadir' $create && grep -qi 'temp' $create && grep -qi 'states/' $create"
 ok "create hands off to maintain and dev-debug"      "l=\$(grep '^\*\*Hand off to:\*\*' $create); printf '%s' \"\$l\" | grep -q dev-maintain-formal-verification-skill && printf '%s' \"\$l\" | grep -q dev-debug"
 ok "maintain reads verify-sync and the diff command" "grep -q 'library/deep/verify-sync' $maint && grep -q 'git diff <sync>..HEAD' $maint"
 ok "maintain lists the four outcomes"                "for w in 'in sync' updated bug blocked; do grep -q -- \"- \$w:\" $maint || exit 1; done"
@@ -150,6 +151,7 @@ ok "create: writes the model to models/<name>/"      "grep -q 'models/<name>/' $
 ok "create: the task model dir is a draft only"      "grep -qi 'draft' $create"
 ok "maintain: reads the tracked coverage record"     "grep -q 'bin/model-drift models/<name>/coverage.env' $maint"
 ok "maintain: the task model dir is a draft only"    "grep -qi 'draft' $maint"
+ok "state closeout removes TLC states and bulk scratch" "grep -q 'TLC' library/state.md && grep -q 'states/' library/state.md && grep -qi 'scratch' library/state.md"
 ok "tests/models.test.sh checks the tracked records" "[ -x tests/models.test.sh ] && grep -q 'coverage.env' tests/models.test.sh && grep -q 'git cat-file' tests/models.test.sh"
 
 echo "$pass passed, $fail failed"; [ $fail -eq 0 ]
