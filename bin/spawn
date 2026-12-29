@@ -526,8 +526,14 @@ done
 wd=$root
 if [ $wt = 1 ]; then
   wd=$T/wt/$id; mkdir -p "$T/wt"; br="devkit/$task-$id"
-  if [ -e "$wd" ] && git worktree list --porcelain 2>/dev/null | grep -q "^worktree $wd$"; then : # repeated id: reuse its worktree
+  wdp=$(cd "$wd" 2>/dev/null && pwd -P)
+  if [ -n "$wdp" ] && git worktree list --porcelain 2>/dev/null | grep -qxF "worktree $wdp"; then : # repeated id: reuse its worktree
   else
+    # never force-remove a worktree that still holds uncommitted work
+    if [ -n "$wdp" ] && [ "$(git -C "$wd" rev-parse --show-toplevel 2>/dev/null)" = "$wdp" ] && [ -n "$(git -C "$wd" status --porcelain 2>/dev/null)" ]; then
+      echo "spawn: worktree $wd has uncommitted changes; refusing to replace it (commit, clean or remove it yourself)" >&2
+      exit 2
+    fi
     git worktree remove --force "$wd" 2>/dev/null || rm -rf "$wd"
     git worktree add -q "$wd" -b "$br" 2>/dev/null || git worktree add -q "$wd" "$br" || { echo "spawn: worktree failed" >&2; exit 1; }
     # the commit the lead started from; only a fresh worktree sets it, a respawn keeps the original
