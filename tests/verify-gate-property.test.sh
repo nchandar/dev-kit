@@ -28,6 +28,7 @@ case $BATCH in ''|*[!0-9]*|0) echo "verify-gate-property: VERIFY_GATE_PROP_BATCH
 export VERIFY_TICK=0.02 # watchdog poll resolution: faster runs, same bounds
 root=$(mktemp -d) || exit 2
 trap 'rm -rf "$root"' EXIT
+export DEVKIT_LEARN_DIR="$root/learn" # a done queues learnings: keep them out of the real inbox
 echo "verify-gate-property: seed=$SEED steps=$STEPS batch=$BATCH"
 
 pass=0; fail=0
@@ -42,8 +43,8 @@ mktemplate() { # dir
     mkdir -p bin tests docs skills/dev-x
     # no verify-scan: it has its own suites, and the gate rule is what this test models (it is
     # also the slowest part of bin/verify on a scratch repo)
-    for t in verify ledger run defaults; do cp "$TOOLS/$t" bin/ || exit 2; done
-    chmod +x bin/verify bin/ledger bin/run
+    for t in verify ledger run defaults learn; do cp "$TOOLS/$t" bin/ || exit 2; done
+    chmod +x bin/verify bin/ledger bin/run bin/learn
     printf '#!/usr/bin/env bash\necho lint-ok\n' > bin/lint-budget
     printf '#!/usr/bin/env bash\necho "ok light"\n' > tests/pitfalls.test.sh
     cat > tests/run-all.sh <<'S'

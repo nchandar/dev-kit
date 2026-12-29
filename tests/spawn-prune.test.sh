@@ -17,6 +17,7 @@ gate_pass() { local d f; d=$("$ledger" -t "$1" path) && f=$(mktemp) && printf 't
 t=$(mktemp -d); live=
 cleanup() { [ -z "$live" ] || kill "$live" 2>/dev/null; rm -rf "$t"; }
 trap cleanup EXIT
+export DEVKIT_LEARN_DIR="$t/learn" # a done queues learnings: keep them out of the real inbox
 cd "$t" && git init -q && echo base > f.txt && echo keep > keep.txt && git add -A && git -c user.name=t -c user.email=t@t commit -qm init
 export DEVKIT_DIR="$t/.devkit"
 TA=$("$ledger" start task-a x); TB=$("$ledger" start task-b y)

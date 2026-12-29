@@ -9,6 +9,7 @@ pass=0; fail=0
 root=$(mktemp -d); trap 'rm -rf "$root"' EXIT
 HOME_BIN="$here/bin"; TOOLS="$HOME_BIN"
 export VT_MARK="$root/mark"
+export DEVKIT_LEARN_DIR="$root/learn" # a done must queue to a scratch inbox, never the real one
 export VERIFY_TICK=0.02 # watchdog poll resolution: bounds unchanged, each gate invocation stops waiting a full second
 
 # scratch repo on main with copies of the gate tools; prints nothing, sets GT and TD, cds into it.
@@ -16,8 +17,8 @@ export VERIFY_TICK=0.02 # watchdog poll resolution: bounds unchanged, each gate 
 mkrepo() { local d t; d=$(mktemp -d "$root/r.XXXXXX") || return 2; cd "$d" || return 2
   git init -q -b main . && git config user.email t@t && git config user.name t || return 2
   mkdir -p bin tests docs skills/dev-x
-  for t in verify verify-scan ledger run defaults; do cp "$TOOLS/$t" bin/ || return 2; done
-  chmod +x bin/verify bin/verify-scan bin/ledger bin/run
+  for t in verify verify-scan ledger run defaults learn; do cp "$TOOLS/$t" bin/ || return 2; done
+  chmod +x bin/verify bin/verify-scan bin/ledger bin/run bin/learn
   printf '#!/usr/bin/env bash\necho lint-ok\n' > bin/lint-budget
   printf '#!/usr/bin/env bash\necho "ok light"\n' > tests/pitfalls.test.sh
   printf '#!/usr/bin/env bash\necho ran >> "$VT_MARK"\n%s\n' "${RUNALL_BODY:-echo \"a.test.sh   3 passed, 0 failed   1s\"}" > tests/run-all.sh

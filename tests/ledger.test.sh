@@ -5,6 +5,7 @@ here=$(cd "$(dirname "$0")/.." && pwd); ledger="$here/bin/ledger"
 pass=0; fail=0
 ok() { if eval "$2"; then pass=$((pass+1)); echo "ok   $1"; else fail=$((fail+1)); echo "FAIL $1   [$2]"; fi; }
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+export DEVKIT_LEARN_DIR="$t/learn" # a done queues learnings: keep them out of the real inbox
 EVID="$t/evidence.log"; : > "$EVID"
 cd "$t" && git init -q -b main && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m i && mkdir -p sub/deep
 unset DEVKIT_DIR DEVKIT_LEDGER DEVKIT_LEDGER_MIRROR DEVKIT_TASK DEVKIT_DEPTH
@@ -434,5 +435,21 @@ mkgate; echo more >> README.md; printf '#!/usr/bin/env bash\nexit 0\n' > "$TDIR/
 n0=$(wc -l < ".devkit/tasks/$GT/ledger.tsv")
 err=$(DEVKIT_DEPTH=0 "$TDIR/bin/ledger" -t "$GT" done "empty tree" 2>&1 >/dev/null); rc=$?
 ok "verify tree prints nothing: exit 4, no done row" '[ $rc -eq 4 ] && [ "$(wc -l < ".devkit/tasks/$GT/ledger.tsv")" = "$n0" ] && printf "%s\n" "$err" | grep -q "tree"'
+
+# --- closeout: a successful done queues the task's unqueued learnings; a queue failure warns, never blocks
+QL=$(mktemp -d); ( cd "$QL" && git init -q -b main && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m i )
+QID=$(cd "$QL" && "$ledger" start done-learn "x"); QS="$QL/.devkit/tasks/$QID/state.md"
+cat >> "$QS" <<'SL'
+
+- [ ] reusable lesson from the close | scope: general | ref: handoffs/x.md:1
+SL
+out=$(cd "$QL" && "$ledger" -t "$QID" done "closing" 2>&1 >/dev/null); rc=$?
+ok "done queues the task's unqueued learnings"              '[ $rc -eq 0 ] && grep -q "^- \[~\] reusable lesson from the close" "$QS" && grep -q "reusable lesson from the close" "$t/learn/inbox.tsv"'
+Q2=$(mktemp -d); ( cd "$Q2" && git init -q -b main && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m i )
+mkdir -p "$Q2/bin"; cp "$here/bin/ledger" "$here/bin/verify" "$Q2/bin/"; chmod +x "$Q2/bin/ledger" "$Q2/bin/verify"
+( cd "$Q2" && git add -A && git -c user.name=t -c user.email=t@t commit -qm tools )
+QID2=$(cd "$Q2" && DEVKIT_DEPTH=0 "$Q2/bin/ledger" start done-nolearn "x")
+err=$(cd "$Q2" && DEVKIT_DEPTH=0 "$Q2/bin/ledger" -t "$QID2" done "closing" 2>&1 >/dev/null); rc=$?
+ok "done still closes (and warns) when bin/learn is missing" '[ $rc -eq 0 ] && tail -1 "$Q2/.devkit/tasks/$QID2/ledger.tsv" | cut -f2 | grep -q done && printf "%s" "$err" | grep -q "learn"'
 
 echo "$pass passed, $fail failed"; [ $fail -eq 0 ]
