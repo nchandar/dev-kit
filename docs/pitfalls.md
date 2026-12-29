@@ -76,3 +76,4 @@ Read this file at recon (dev-debug step 1); check it with tests/pitfalls.test.sh
 | pg-68 | lint-budget passed with no AGENTS.md and read .env files outside git | tests/lint-budget.test.sh | 2026-12-29 |
 | pg-69 | install.sh died on an odd opencode config, learn done missed backslashes and let workers record, model-drift blamed the sha for CRLF | tests/install.test.sh + tests/learn.test.sh + tests/model-drift.test.sh | 2026-12-29 |
 | pg-70 | TLC state folders grew to 22 GB because nothing removed them; use a temp -metadir and clear scratch at closeout | tests/formal-verification.test.sh | 2026-12-29 |
+| pg-71 | macOS CI was cancelled three times with no runner and no steps: GitHub had too little arm64 macOS capacity, so the matrix asks for macos-15-intel until arm64 recovers | tests/ci.test.sh | 2026-12-29 |

@@ -8,7 +8,10 @@ ok() { if eval "$2"; then pass=$((pass+1)); echo "ok   $1"; else fail=$((fail+1)
 ok "workflow file exists"                            '[ -f "$wf" ]'
 ok "runs on pull_request"                            '[ -f "$wf" ] && grep -q "pull_request" "$wf"'
 ok "runs on push to main"                            '[ -f "$wf" ] && grep -q "push" "$wf" && grep -q "main" "$wf"'
-ok "matrix job tests over ubuntu and macos"          '[ -f "$wf" ] && grep -q "ubuntu-latest" "$wf" && grep -q "macos-latest" "$wf"'
+# the arm64 macOS pool left jobs unassigned for 15 min and cancelled them, so the matrix names the Intel pool
+os=$(grep -E '^[[:space:]]*os:' "$wf" 2>/dev/null)
+ok "matrix job tests over ubuntu and macos"          '[ "$(printf %s "$os" | tr -d " ")" = "os:[ubuntu-latest,macos-15-intel]" ]'
+ok "no job asks for an arm64 macOS runner"           '[ -f "$wf" ] && ! grep -v "^[[:space:]]*#" "$wf" | grep -E "macos-(latest|[0-9]+)([^-0-9]|$)"'
 ok "calls tests/run-all.sh"                          '[ -f "$wf" ] && grep -q "tests/run-all.sh" "$wf"'
 ok "checkout pinned to a full commit SHA"            '[ -f "$wf" ] && grep -qE "actions/checkout@[0-9a-f]{40}( |$)" "$wf"'
 ok "no floating action versions"                     '[ ! -f "$wf" ] || ! grep -qE "uses:[[:space:]]*[^ #]*@v[0-9]" "$wf"'
