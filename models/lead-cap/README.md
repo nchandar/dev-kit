@@ -3,11 +3,11 @@
 TLA+ model of the `--lead` cap: one repo-wide owner lock, a per-id claim dir
 published before the count, the count of live other claims (reclaiming dead
 ones), and the cap decision under the lock. It covers the caller's refusals
-(`:373-381`) and cleanup (`:482-512`, lead release at `:511`).
+(`:377-385`) and cleanup (`:486-516`, lead release at `:515`).
 
-Code under test: `bin/spawn:350-372` at `bc3ae73`. The fixed order is modelled:
+Code under test: `bin/spawn:354-376` at `39fc95a`. The fixed order is modelled:
 the cap test and a refusal's `rm -rf` stay under the lock, and a successful
-claim is the only path that takes `rm -f "$l"` (`:370-371`).
+claim is the only path that takes `rm -f "$l"` (`:374-376`).
 
 ## Promises
 
@@ -25,19 +25,19 @@ claimant counts it and blocks. That is a safe over-block.
 
 ## One model action = one code step
 
-| bin/spawn at bc3ae73 | Action |
+| bin/spawn at 39fc95a | Action |
 |---|---|
-| `slot_live` :325-332 | `LiveDir` (a live pid; wpid and ps lstart excluded) |
-| `slot_lock` :334-344 | `LeadClaimStart` (one atomic take/steal) |
-| same-id read :356-357 | `LeadSameIdRefuse` (return 3, caller exits 2) |
-| `rm -rf`; `mkdir` :358 | `LeadPublish` |
-| start + pid :360-361 | `LeadWritePid` / `LeadPublishFail` |
-| count live others, `rm -rf` dead :363-366 | `LeadCountOthers` (one command block under the lock) |
-| verify own pid :367 | `LeadVerifyOwn` / `LeadVerifyFail` |
-| `nlead < MAX` :370-371 | `LeadAccept` (under the lock) |
-| `nlead >= MAX` :370 | `LeadRefuse` (rm -rf then unlock, under the lock) |
-| `rm -f "$l"` :371 | the unlock after a successful cap test |
-| cleanup :482-512 | `LeadRelease` (view close/record and launcher removal at :502-506 touch no lead state) |
+| `slot_live` :329-336 | `LiveDir` (a live pid; wpid and ps lstart excluded) |
+| `slot_lock` :338-348 | `LeadClaimStart` (one atomic take/steal) |
+| same-id read :360-361 | `LeadSameIdRefuse` (return 3, caller exits 2) |
+| `rm -rf`; `mkdir` :362 | `LeadPublish` |
+| start + pid :364-365 | `LeadWritePid` / `LeadPublishFail` |
+| count live others, `rm -rf` dead :367-370 | `LeadCountOthers` (one command block under the lock) |
+| verify own pid :371 | `LeadVerifyOwn` / `LeadVerifyFail` |
+| `nlead < MAX` :374-376 | `LeadAccept` (under the lock) |
+| `nlead >= MAX` :374 | `LeadRefuse` (rm -rf then unlock, under the lock) |
+| `rm -f "$l"` :375 | the unlock after a successful cap test |
+| cleanup :486-516 | `LeadRelease` (view close/record and launcher removal at :506-510 touch no lead state) |
 | any kill -9 | `Die` (no EXIT trap) |
 
 ## Run
@@ -94,7 +94,7 @@ the cap is `tests/spawn-lead-cap.test.sh`.
 
 ## What the timing exclusions leave out
 
-- The lock retry budget (`tries < 100`, 10ms sleeps, `:352-355`): the model
+- The lock retry budget (`tries < 100`, 10ms sleeps, `:356-359`): the model
   waits without bound. A timeout only drops a lead (exit 4), never admits one.
   Measured live: a 2s stall still got the lock (the real budget is ~2.5s
   because each try forks `ps`).
@@ -102,12 +102,12 @@ the cap is `tests/spawn-lead-cap.test.sh`.
   and the legacy dir-lock branch, are excluded.
 - Pid reuse and `ps -o lstart` granularity: `alive[p]` is "pid alive and start
   matches"; reused-pid reclaim is covered only by the test.
-- `wpid` (`:688`): a dead spawner whose worker still runs keeps its place. The
+- `wpid` (`:698`): a dead spawner whose worker still runs keeps its place. The
   model's `Die` drops that link; only the test covers it.
-- The signal gap between `mkdir` (`:358`) and `leadclaim=$c` (`:359`): the model
+- The signal gap between `mkdir` (`:362`) and `leadclaim=$c` (`:363`): the model
   publishes in one step.
-- Cleanup's view close/record, launcher removal and view signals (`:502-506`)
-  run after cleanup starts and before the lead claim is removed (`:511`). They
+- Cleanup's view close/record, launcher removal and view signals (`:506-510`)
+  run after cleanup starts and before the lead claim is removed (`:515`). They
   write no lead state, the count does not see them, and the slot, id claim and
   lead claim are still released in that order, so the model keeps cleanup as one
   release step. A view call that hangs delays the release while its spawner is

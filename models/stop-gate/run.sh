@@ -32,7 +32,8 @@ echo 'CHECK_DEADLOCK FALSE' >> chart2.cfg # a terminal path is not a broken rule
 fail=0
 expect() { # $1=cfg stem  $2=expected verdict regex
   local line
-  java -XX:+UseParallelGC -cp "$J" tlc2.TLC -workers 8 -deadlock -config "$1.cfg" StopGate.tla > "$1.log" 2>&1
+  rm -rf "states/$1"; mkdir -p "states/$1"
+  java -XX:+UseParallelGC -cp "$J" tlc2.TLC -metadir "states/$1" -workers 8 -deadlock -config "$1.cfg" StopGate.tla > "$1.log" 2>&1
   line=$(grep -m1 -E '^Error: [A-Za-z].*|No error has been found' "$1.log" || true)
   if printf '%s' "$line" | grep -Eq -- "$2"; then
     printf 'ok   %-16s %s\n' "$1" "$line"

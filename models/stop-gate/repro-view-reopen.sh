@@ -2,7 +2,7 @@
 # Regression guard: a view signal is one line in <task>/view.log, never a ledger row.
 # Bug closed in bin/spawn: bin/ledger:57 open_task and bin/reconcile:21,47 read
 # the last non-prune ledger row as the task state, so a phase-"view" row used to
-# become that state. view_signal (bin/spawn:470-479) now appends to view.log.
+# become that state. view_signal (bin/spawn:478-483) now appends to view.log.
 #
 # D0: an open task keeps its decision in the one-line list after a view signal.
 # D1: close with every worker accepted, then a view signal: the task stays closed.
@@ -22,10 +22,11 @@ here=$(cd "$(dirname "$0")" && pwd)
 REPO=$(cd "$here/../.." && pwd)
 [ -x "$REPO/bin/ledger" ] || { echo "repro: no bin/ledger in $REPO" >&2; exit 2; }
 SC=$here/scratch/view-reopen # under the ignored scratch/ (models/.gitignore)
-rm -rf "$SC"; mkdir -p "$SC"
+LD=$here/scratch/view-reopen-learn # done queues learnings; keep the inbox outside the scratch repo
+rm -rf "$SC" "$LD"; mkdir -p "$SC"
 cd "$SC" || exit 2
 git init -q . && echo base > f.txt && git add f.txt && git -c user.name=t -c user.email=t@t commit -qm init
-export DEVKIT_DIR=$SC/dk DEVKIT_MODE=headless DEVKIT_VIEW=off DEVKIT_TIMEOUT=0 HOME=$SC/home CLAUDE_CODE_SESSION_ID=sess
+export DEVKIT_DIR=$SC/dk DEVKIT_LEARN_DIR=$LD DEVKIT_MODE=headless DEVKIT_VIEW=off DEVKIT_TIMEOUT=0 HOME=$SC/home CLAUDE_CODE_SESSION_ID=sess
 mkdir -p "$SC/home" "$DEVKIT_DIR/run"
 ok=0; rep=0
 ck() { if eval "$2"; then ok=$((ok+1)); printf 'ok   %s\n' "$1"; else rep=$((rep+1)); printf 'REPRO %s\n' "$1"; fi; }
@@ -38,7 +39,7 @@ gate() { gout=$("$REPO/bin/reconcile" --gate --session sess 2>&1); grc=$?; }
 hook() { rm -f "$DEVKIT_DIR/run/gate-sess.count"
   hout=$(printf '{"session_id":"sess"}' | "$REPO/bin/stop-gate" 2>&1); hrc=$?
   held=0; case $hout in *additionalContext*) held=1;; esac; }
-view() { printf '%s\t%s\t%s\t%s\n' "$(date +%s)" "$1" "$2" "$3" >> "$D/view.log"; } # spawn's writer (bin/spawn:474)
+view() { printf '%s\t%s\t%s\t%s\n' "$(date +%s)" "$1" "$2" "$3" >> "$D/view.log"; } # spawn's writer (bin/spawn:478)
 
 echo "## D0 an open task: a view signal leaves the decision as the task state"
 newtask d0

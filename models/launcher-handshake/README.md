@@ -7,7 +7,7 @@ and the file deletes itself once read, and `drop_launch` removes the launcher
 and its temp siblings on every ordinary exit.
 
 Code under test at the sync commit: `bin/view-rex:38` (bootstrap), `:61`
-(window new), `:71-89` (start), `bin/spawn:470` (drop_launch), `:504-506`
+(window new), `:71-89` (start), `bin/spawn:474` (drop_launch), `:508-510`
 (cleanup order). The sync commit now carries `s10`'s fix; the replay reproduces
 the stale-launcher trace on the real function and passes on this tree.
 
@@ -38,7 +38,7 @@ not from a token.
 | `bin/view-rex:78` temp write (`mktemp` under `umask 077`) | `StartTmp` |
 | `bin/view-rex:87-88` `chmod` + `mv -f` (one publish block; see exclusions) | `StartPublish` |
 | `bin/view-rex:38` wait, `[ -f ] [ ! -L ]`, `exec sh`; launcher line 2 `rm -f -- "$0"` (`:81`) | `BootstrapRun` |
-| `bin/spawn:504` window close + `:506` `drop_launch` | `Cleanup` |
+| `bin/spawn:508` window close + `:510` `drop_launch` | `Cleanup` |
 | any `kill -9` of spawn (no EXIT trap) | `Kill9` |
 | an attacker plants a symlink in the run dir | `PlantLauncherLink`, `PlantTmpLink` |
 
@@ -113,7 +113,7 @@ bash replay.sh fixed    # force the clean expectation
 VIEW_REX=/path/to/view-rex bash replay.sh fixed   # another copy
 ```
 
-On this tree (the `s10` fix merged, sync `8ad1d4a`):
+On this tree (the `s10` fix merged, sync `39fc95a`):
 
 ```
 run 1: gen=1 written, no window to read it
@@ -180,7 +180,7 @@ window, the temp write, the publish, the bootstrap run and the cleanup.
 ## Coverage
 
 `coverage.env` records the properties, bounds, exclusions and the sync commit
-(`8ad1d4a`, the commit this check was last confirmed against). The model and the
+(`39fc95a`, the commit this check was last confirmed against). The model and the
 replay describe the `s10` protocol in `bin/view-rex` and `bin/spawn`; rerun
 `run.sh` and `replay.sh auto` and advance the sync commit whenever those files
 change.
