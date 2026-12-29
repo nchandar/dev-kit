@@ -94,7 +94,8 @@ fi
 if [ "${1:-}" = --prune ]; then # remove accepted workers' worktrees; dry run unless --yes, --discard waives only the merged check
   shift; ptask=${DEVKIT_TASK:-}; ptask_set=0; prune_yes=0; prune_discard=0; pids=
   while [ $# -gt 0 ]; do case $1 in
-    -t) ptask=${2-}; ptask_set=1; shift 2;; --yes) prune_yes=1; shift;; --discard) prune_discard=1; shift;;
+    -t) [ $# -ge 2 ] || { echo "spawn: --prune: -t needs a value (usage: spawn --prune [-t TASK] [--yes] [--discard] [ID ...])" >&2; exit 2; }
+        ptask=$2; ptask_set=1; shift 2;; --yes) prune_yes=1; shift;; --discard) prune_discard=1; shift;;
     -*) echo "spawn: --prune: unknown option '$1'" >&2; exit 2;; *) case $1 in *[!A-Za-z0-9_-]*|"") echo "spawn: --prune: bad id '$1'" >&2; exit 2;; esac; pids="$pids $1"; shift;; esac; done
   if [ -z "$ptask" ] && [ "$ptask_set" = 0 ]; then ptask=$("$here/ledger" current 2>/dev/null) || ptask=; fi
   if [ -z "$ptask" ]; then
@@ -146,7 +147,9 @@ fi
 
 shape=ship; wt=0; lead=0; model=${DEVKIT_MODEL:-}; inline=
 while [ $# -gt 0 ]; do case $1 in
-  --shape) shape=${2-}; shift 2;; --worktree) wt=1; shift;; --lead) lead=1; shift;; --model) model=$2; shift 2;; --prompt) inline=$2; shift 2;; *) break;; esac; done
+  --shape|--model|--prompt) [ $# -ge 2 ] || { echo "spawn: $1 needs a value (usage: spawn [--shape ship|scout] [--worktree] [--lead] [--model M] <id> <cli> <brief-file|--prompt text>)" >&2; exit 2; }
+    case $1 in --shape) shape=$2;; --model) model=$2;; --prompt) inline=$2;; esac; shift 2;;
+  --worktree) wt=1; shift;; --lead) lead=1; shift;; *) break;; esac; done
 case $shape in ship|scout) ;; *) echo "spawn: --shape must be ship or scout" >&2; exit 2;; esac
 [ "$lead" -eq 0 ] || wt=1 # a lead can never share the main checkout
 want=3; [ -n "$inline" ] && want=2

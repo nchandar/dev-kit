@@ -634,6 +634,13 @@ sec_audit() {
 "$spawn" --shape foo sh1 fake "$t/brief.md" 2>/dev/null; rc=$?
 "$spawn" --shape "" sh2 fake "$t/brief.md" 2>"$base/sh2.err"; rc2=$?
 ok "--shape outside ship|scout exits 2 (also when empty, no shell error)" '[ $rc -eq 2 ] && [ $rc2 -eq 2 ] && ! grep -q "unary" "$base/sh2.err"'
+arglast() { perl -e 'alarm shift; exec @ARGV' 5 "$@"; }
+for f in --shape --model --prompt; do
+  out=$(arglast "$spawn" "$f" 2>&1); rc=$?
+  ok "$f given last exits 2 with a usage error instead of hanging" '[ $rc -eq 2 ] && echo "$out" | grep -q "needs a value" && echo "$out" | grep -q "usage"'
+done
+out=$(arglast "$spawn" --prune -t 2>&1); rc=$?
+ok "--prune -t given last exits 2 with a usage error instead of hanging" '[ $rc -eq 2 ] && echo "$out" | grep -q "needs a value" && echo "$out" | grep -q "usage"'
 sleep 30 & live=$! # sleep-ok: live-pid fixture, killed right after
 mkdir -p "$TD/run"; echo "running $live 1" > "$TD/run/dup.status"
 FAKE_ID=dup "$spawn" dup fake "$t/brief.md" 2>"$base/dup.err"; rc=$?
