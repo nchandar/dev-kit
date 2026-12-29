@@ -50,7 +50,7 @@ ok "all passing: no extra indented lines" '! echo "$out2" | grep -q "^    "'
 
 # per-suite seconds: integer at the end of every suite line, on pass and fail
 ok "seconds printed on a passing suite line" 'echo "$out2" | grep -q "^fake-pass.test.sh .*2 passed, 0 failed   [0-9][0-9]*s$"'
-ok "seconds printed on a failing suite line" 'echo "$out" | grep -q "^fake-fail.test.sh .*1 passed, 1 failed   [0-9][0-9]*s$"'
+ok "seconds printed on a failing suite line" 'echo "$out" | grep -q "^fake-fail.test.sh .*1 passed, 1 failed (exit 1)   [0-9][0-9]*s$"'
 ok "seconds printed on every suite line" '[ "$(echo "$out" | grep -c "test.sh .*[0-9]s$")" -eq 2 ]'
 
 # restructured runner prints exactly what the base runner (commit 5ac5174) printed: lines captured from it, seconds normalized, wall= dropped
@@ -64,8 +64,8 @@ S
   chmod +x "$1"
 }
 normrun() { sed -E 's/   [0-9]+s$/   Xs/; /^wall=[0-9]+s$/d'; }
-gold_mixed=$(printf '%s\n' 'fake-fail.test.sh          1 passed, 1 failed   Xs' '    FAIL fake thing is broken   [[ x = y ]]' 'fake-pass.test.sh          2 passed, 0 failed   Xs' 'lint-budget                tripwire                   ok')
-gold_crash=$(printf '%s\n' 'fake-crash.test.sh         boom: died before its summary   Xs' 'lint-budget                tripwire                   ok')
+gold_mixed=$(printf '%s\n' 'fake-fail.test.sh          1 passed, 1 failed (exit 1)   Xs' '    FAIL fake thing is broken   [[ x = y ]]' 'fake-pass.test.sh          2 passed, 0 failed   Xs' 'lint-budget                tripwire                   ok')
+gold_crash=$(printf '%s\n' 'fake-crash.test.sh         boom: died before its summary (exit 2)   Xs' 'lint-budget                tripwire                   ok')
 pin() { # dir label: output must equal $gold, exit code 1
   nout=$("$1/tests/run-all.sh" 2>&1); nrc=$?
   nnorm=$(printf '%s\n' "$nout" | normrun)
@@ -79,6 +79,19 @@ mkcase "$t/pin-crash"; mkcrash "$t/pin-crash/tests/fake-crash.test.sh"
 gold=$gold_crash; DEVKIT_TEST_JOBS=1 pin "$t/pin-crash" "serial runner, crash without a summary"
 gold=$gold_mixed; DEVKIT_TEST_JOBS=4 pin "$t/pin-mixed" "parallel runner, pass and fail"
 gold=$gold_crash; DEVKIT_TEST_JOBS=4 pin "$t/pin-crash" "parallel runner, crash without a summary"
+# a non-zero exit code fails the run even when the suite prints a passing summary
+mkcase "$t/lie"
+cat > "$t/lie/tests/fake-lying.test.sh" <<'S'
+#!/usr/bin/env bash
+echo "1 passed, 0 failed"
+exit 1
+S
+chmod +x "$t/lie/tests/fake-lying.test.sh"
+for jobs in 1 2; do
+  lout=$(DEVKIT_TEST_JOBS=$jobs "$t/lie/tests/run-all.sh" 2>&1); lrc=$?
+  ok "nonzero exit under a passing summary (jobs=$jobs): run-all exits non-zero" '[ "$lrc" -eq 1 ]'
+  ok "nonzero exit under a passing summary (jobs=$jobs): the suite line names the exit code" 'printf %s "$lout" | grep -q "^fake-lying.test.sh .*1 passed, 0 failed (exit 1)   [0-9][0-9]*s$"'
+done
 # a summary with text after "0 failed" is still a pass, as in the base runner
 mkcase "$t/pin-skip"; printf '#!/usr/bin/env bash\necho "3 passed, 0 failed (2 skipped)"\n' > "$t/pin-skip/tests/fake-skip.test.sh"; chmod +x "$t/pin-skip/tests/fake-skip.test.sh"
 skout=$(DEVKIT_TEST_JOBS=1 "$t/pin-skip/tests/run-all.sh" 2>&1); skrc=$?

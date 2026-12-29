@@ -60,8 +60,9 @@ run_suite() { # nn path: one suite, buffered so a driver can stream its line lat
   printf '%s\n' "$(( $(date +%s) - DEVKIT_RUNALL_T0 ))" > "$DEVKIT_RUNALL_TMP/$1.start"  # pitfall-ok: decimal-arith epoch seconds
   "$2" > "$DEVKIT_RUNALL_TMP/$1.out" 2>&1
   rc=$?
-  printf '%s\n' "$rc" > "$DEVKIT_RUNALL_TMP/$1.rc"
   printf '%s\n' "$((SECONDS-st))" > "$DEVKIT_RUNALL_TMP/$1.secs"  # pitfall-ok: decimal-arith SECONDS is an integer
+  # the printer waits for .rc to exist: rename it into place so it is never read empty
+  printf '%s\n' "$rc" > "$DEVKIT_RUNALL_TMP/$1.rc.tmp" && mv "$DEVKIT_RUNALL_TMP/$1.rc.tmp" "$DEVKIT_RUNALL_TMP/$1.rc"
 }
 export -f run_suite
 export DEVKIT_RUNALL_TMP=$tmp
@@ -71,6 +72,11 @@ print_suite() { # nn path: one line in today's format, FAIL lines indented below
   if [ -f "$tmp/$1.rc" ]; then
     summary=$(tail -n 1 "$tmp/$1.out" 2>/dev/null)
     secs=$(cat "$tmp/$1.secs" 2>/dev/null); [ -n "$secs" ] || secs=0
+    rc=$(cat "$tmp/$1.rc" 2>/dev/null)
+    case $rc in
+      0) ;;
+      *) summary="$summary (exit ${rc:-unknown})"; fail=1;;
+    esac
   else # the worker died before writing its exit code
     summary="missing rc"; secs=0
   fi
