@@ -261,4 +261,19 @@ l_with=$(env -u DEVKIT_TASK CLAUDE_CODE_SESSION_ID=$SS "$rec"); l_without=$(env 
 ok "plain reconcile (list) is unaffected by a pointer"            '[ "$l_with" = "$l_without" ] && echo "$l_with" | grep -q "$SA"'
 rm -f "$SAD"/run/* "$EOD"/run/*
 
+# --- F3: a row written after done must not reopen a closed task (sticky done, only a later start reopens)
+F3=$("$ledger" start late-writer "f"); FD=$("$ledger" -t "$F3" path); mkdir -p "$FD/run" "$FD/handoffs"
+echo sess-F3 > "$FD/run/lw.session"; echo "done 0 100" > "$FD/run/lw.status"; echo r > "$FD/handoffs/lw.md"
+"$ledger" -t "$F3" spawn "lw done" cli=fake "" done
+gate_pass "$F3"; "$ledger" -t "$F3" done "shipped"
+"$ledger" -t "$F3" gate fail-open "stop allowed after 3 checks" "" fail
+"$ledger" -t "$F3" spawn "lw done" "late exit row" "" done
+out=$("$rec")
+ok "a gate/spawn row after done does not reopen the task" '! echo "$out" | grep -q "^$F3 "'
+out=$("$rec" --all)
+ok "--all still shows the closed task as done" 'echo "$out" | grep "^$F3" | grep -q " done "'
+printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" start "reopened" "new task" "" open >> "$FD/ledger.tsv"
+out=$("$rec")
+ok "a later start row reopens a closed task" 'echo "$out" | grep -q "^$F3  open "'
+
 echo "$pass passed, $fail failed"; [ $fail -eq 0 ]

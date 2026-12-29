@@ -284,6 +284,18 @@ CLAUDE_CODE_SESSION_ID=$SN "$ledger" -t "$TN" prune "housekeeping" "x" >/dev/nul
 out=$(CLAUDE_CODE_SESSION_ID=$SN "$ledger" current); rc=$?
 ok "a prune row does not close an open task"                  '[ $rc -eq 0 ] && [ "$out" = "$TN" ]'
 
+# --- F3: a late non-state row after done (stop-gate fail-open, a late spawn exit) must not reopen a closed task
+SF3=sess-f3; TF3=$(CLAUDE_CODE_SESSION_ID=$SF3 "$ledger" start ptr-f3)
+gate_pass "$TF3"
+CLAUDE_CODE_SESSION_ID=$SF3 "$ledger" -t "$TF3" done "shipped" >/dev/null 2>&1
+"$ledger" -t "$TF3" gate fail-open "stop allowed after 3 checks" "" fail
+"$ledger" -t "$TF3" spawn "w done" "late exit row" "" done
+out=$(CLAUDE_CODE_SESSION_ID=$SF3 "$ledger" current); rc=$?
+ok "a gate/spawn row after done keeps the pointer closed"      '[ $rc -eq 1 ] && [ -z "$out" ]'
+printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" start "reopened" "new task" "" open >> ".devkit/tasks/$TF3/ledger.tsv"
+out=$(CLAUDE_CODE_SESSION_ID=$SF3 "$ledger" current); rc=$?
+ok "a later start row reopens the task"                        '[ $rc -eq 0 ] && [ "$out" = "$TF3" ]'
+
 SE=sess-sub; TE=$(CLAUDE_CODE_SESSION_ID=$SE "$ledger" start ptr-sub)
 out=$(cd sub/deep && CLAUDE_CODE_SESSION_ID=$SE "$ledger" current); rc=$?
 ok "current resolves from a subdirectory"                     '[ $rc -eq 0 ] && [ "$out" = "$TE" ]'
