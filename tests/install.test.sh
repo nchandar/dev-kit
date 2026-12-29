@@ -39,6 +39,16 @@ mk cm; printf '{\n  // mine\n  "plugin": []\n}\n' > "$(oc cm)"; cp "$(oc cm)" "$
 ok "a commented config is left untouched and the user is told how"  'cmp -s "$(oc cm)" "$t/cm.before" && grep -q "experimental" "$t/o2.out"'
 HOME="$t/oc/keep" "$inst" >/dev/null 2>&1; cp "$(oc keep)" "$t/keep.1"; HOME="$t/oc/keep" "$inst" >/dev/null 2>&1
 ok "rerun leaves the config unchanged"  'cmp -s "$(oc keep)" "$t/keep.1"'
+# unexpected config shapes: skipped and left untouched, never abort (audit F5)
+mk shp-null; printf '{"experimental": null}\n' > "$(oc shp-null)"; cp "$(oc shp-null)" "$t/shp-null.before"
+HOME="$t/oc/shp-null" "$inst" >"$t/shp-null.out" 2>&1; rc=$?
+ok "experimental:null is skipped, never aborts"  '[ $rc -eq 0 ] && cmp -s "$(oc shp-null)" "$t/shp-null.before" && grep -q "opencode service restart" "$t/shp-null.out"'
+mk shp-str; printf '{"experimental": "on"}\n' > "$(oc shp-str)"; cp "$(oc shp-str)" "$t/shp-str.before"
+HOME="$t/oc/shp-str" "$inst" >"$t/shp-str.out" 2>&1; rc=$?
+ok "experimental:string is skipped, never aborts"  '[ $rc -eq 0 ] && cmp -s "$(oc shp-str)" "$t/shp-str.before" && grep -q "opencode service restart" "$t/shp-str.out"'
+mk shp-list; printf '[]\n' > "$(oc shp-list)"; cp "$(oc shp-list)" "$t/shp-list.before"
+HOME="$t/oc/shp-list" "$inst" >"$t/shp-list.out" 2>&1; rc=$?
+ok "a list config is skipped, never aborts"  '[ $rc -eq 0 ] && cmp -s "$(oc shp-list)" "$t/shp-list.before" && grep -q "opencode service restart" "$t/shp-list.out"'
 # a symlinked config keeps its link and its 0600 mode: the write goes through to the target
 mk link; mkdir -p "$t/oc/link/dotfiles"
 printf '{"plugin":["x"]}\n' > "$t/oc/link/dotfiles/opencode.json"; chmod 600 "$t/oc/link/dotfiles/opencode.json"

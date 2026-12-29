@@ -84,6 +84,10 @@ sec_safety() {
   leak "${DASH}BEGIN RSA PRIV""ATE KEY${DASH}";           expect "private key header fails" 1 "$M"
   leak "use ~/.agents/dev-kit and \$HOME/x";        expect "tilde and \$HOME paths are fine" 0 "$M"
 
+  # --- missing AGENTS.md is a budget failure, not a silent pass
+  mut; rm "$M/AGENTS.md"
+  expect "missing AGENTS.md fails" 1 "$M"
+
   # --- public-safety reads tracked files only, and never prints the matched text
   repo="$t/repo-safety"; good "$repo"
   ( cd "$repo" && git init -q && git add -A && git -c user.name=t -c user.email=t@t commit -qm init )
@@ -100,6 +104,11 @@ sec_safety() {
   else
     f=$((f+1)); echo "FAIL a tracked secret fails by file:line and class, never the text"; printf '%s\n' "$out" | sed 's/^/     /'
   fi
+
+  # --- outside a git work tree the scan must still never read a .env
+  plain="$t/plain-safety"; good "$plain"
+  printf 'TOKEN=ghp_%s\n' "$(printf 'f%.0s' $(seq 1 36))" > "$plain/.env"
+  expect "a .env in a non-git tree is not scanned" 0 "$plain"
 }
 
 sec_budget() {
