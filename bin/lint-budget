@@ -17,6 +17,7 @@ common() { # every skill and library file: ledger line, no escaping the tree, re
   local r; for r in $(grep -oE 'library/(deep/|recipes/)?[a-z0-9-]+' "$1" | grep -v -x -E 'library/(deep|recipes)' | sort -u); do
     [ -f "$r.md" ] || bad "$1: unresolved reference $r"; done; }
 
+[ -f AGENTS.md ] || bad "AGENTS.md is missing"
 sz=$(wc -c < AGENTS.md 2>/dev/null || echo 0)
 [ "$sz" -le $AGENTS_MAX ] || bad "AGENTS.md is $sz B (max $AGENTS_MAX)"
 
@@ -113,7 +114,7 @@ leaks=""
 for c in $LEAK_CLASSES; do
   re=$(leak_re "$c")
   if [ "$in_git" -eq 1 ]; then hits=$(git grep -I -n -o -E -e "$re" -- . 2>/dev/null)
-  else hits=$(grep -rIno -E -e "$re" . --exclude-dir=.git --exclude-dir=.devkit 2>/dev/null)
+  else hits=$(grep -rIno -E -e "$re" . --exclude-dir=.git --exclude-dir=.devkit --exclude='.env*' 2>/dev/null)
   fi
   [ -n "$hits" ] || continue
   # allowed addresses are the only matches whose text is inspected; then the text is dropped

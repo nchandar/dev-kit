@@ -173,7 +173,7 @@ if c=$(scan_commit) && [ -n "$c" ] && git cat-file -e "$c:bin/verify-scan" 2>/de
 elif [ -x bin/verify-scan ]; then scanner=bin/verify-scan
 fi
 if [ -n "$scanner" ]; then
-  runlog "$scanner"
+  runlog "$scanner" ${c:+"$c"}
   case $rc in 0) evidence=$suite_ev;; 1) finish fail 1 "scan found problems";; *) cant "verify-scan crashed (exit $rc)";; esac
 fi
 

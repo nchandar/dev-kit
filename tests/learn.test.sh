@@ -62,6 +62,23 @@ ok "unknown id exits 2"                            '[ $rc -eq 2 ]'
 ok "bad outcome exits 2"                           '[ $rc -eq 2 ]'
 out=$("$learn" list)
 ok "list with nothing queued says so"              'echo "$out" | grep -qi "no learnings queued"'
+
+# --- a lesson holding a backslash still gets flipped, and a worker may not record outcomes (audit F6)
+printf -- '- [ ] quote paths like C:\\tmp in briefs | scope: general | ref: docs/x.md\n' >> "$S"
+"$learn" queue >/dev/null
+"$learn" done 3 promoted >/dev/null; rc=$?
+backslash_flipped=0
+grep -F 'quote paths like C:\tmp' "$S" | head -1 | grep -qF '[x]' && backslash_flipped=1
+ok "done flips a lesson that holds a backslash"     '[ $rc -eq 0 ] && [ $backslash_flipped -eq 1 ]'
+
+printf -- '- [ ] worker outcome lesson | scope: general | ref: docs/z.md\n' >> "$S"
+out=$("$learn" queue); rc=$?
+ok "the worker-outcome lesson queues"               '[ $rc -eq 0 ] && echo "$out" | grep -q "queued 1"'
+DEVKIT_DEPTH=1 "$learn" done 4 promoted >/dev/null 2>"$t/learn-done-worker.err"; rc=$?
+worker_box=0
+grep -F 'worker outcome lesson' "$S" | head -1 | grep -qF '[~]' && worker_box=1
+ok "a worker cannot run learn done"                '[ $rc -eq 3 ] && grep -q "worker" "$t/learn-done-worker.err" && [ $worker_box -eq 1 ]'
+
 env -u DEVKIT_TASK -u CLAUDE_CODE_SESSION_ID "$learn" queue >/dev/null 2>&1; rc=$?
 ok "queue without a task exits 2"                  '[ $rc -eq 2 ]'
 

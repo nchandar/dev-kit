@@ -8,6 +8,7 @@ p=library/principles.md
 ok "principles: root causes line, rule in debug-method"  "grep -qi 'root cause' $p && grep -q 'library/debug-method' $p"
 ok "principles: observe first links the PR 1 file"        "grep -qi 'observe first' $p && grep -q 'deep/observe-and-test' $p"
 ok "principles: deprecate and delete links the new file"  "grep -qi 'deprecate' $p && grep -q 'deep/deprecation-and-migration' $p"
+ok "principles does not demand a principle-phase ledger row" "! grep -q 'phase=principle' $p"
 ok "principles stays within 80 lines"                     "[ \$(wc -l < $p) -le 80 ]"
 for d in deprecation-and-migration ci-loop launch-and-rollback; do
   f=library/deep/$d.md

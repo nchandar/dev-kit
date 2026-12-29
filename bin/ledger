@@ -50,11 +50,11 @@ pointer_task() { # print the raw pointer id for this session, else fail
   p="$B/run/session-$s.task"; [ -f "$p" ] || return 1
   IFS= read -r id <"$p" || :
   printf '%s' "$id"; }
-open_task() { # id: 0 when its dir exists and its last non-prune row is not done
+open_task() { # id: 0 when its dir exists and its state row is not done (done is sticky until a later start)
   local id=$1 f="$B/tasks/$1" phase
   case $id in ''|.|..|*/*) return 1;; esac
   [ -d "$f" ] || return 1
-  phase=$(awk -F'\t' 'NR>1 && $2!="prune"{p=$2} END{if(p!="")print p}' "$f/ledger.tsv" 2>/dev/null)
+  phase=$(awk -F'\t' 'NR>1 && $2!="prune"{ if ($2=="start"){d=0;p=$2} else if ($2=="done"){d=1;p=$2} else if (!d) p=$2 } END{if(p!="")print p}' "$f/ledger.tsv" 2>/dev/null)
   [ -n "$phase" ] && [ "$phase" != done ]; }
 current() { # print the session's open task, else nothing (exit 1); workers never use the pointer
   local id
@@ -155,6 +155,8 @@ case ${1:-} in
     [ -z "$waive" ] || append "$D/ledger.tsv" waive "$wreason" "close allowed" "" waived
     append "$D/ledger.tsv" done "$summary" "task complete" "" done
     awk -F'\t' '$2=="waive"{print "waived: "$3}' "$D/ledger.tsv" # every waive stays visible at close
+    "$here/learn" queue -t "$task" >/dev/null 2>&1 \
+      || echo "ledger: bin/learn queue failed; run bin/learn queue -t $task to queue learnings" >&2
     n=0
     while IFS= read -r l; do case $l in "branch refs/heads/devkit/$task-"*) n=$((n+1));; esac; done < <(git worktree list --porcelain 2>/dev/null) # pitfall-ok: decimal-arith internal counter, always decimal
     [ "$n" -eq 0 ] || echo "ledger: $n worker worktree(s) left for this task; run: $(printf '%q' "$(cd "$(dirname "$0")" && pwd)/spawn") --prune -t $task --yes (add --discard if merged by squash)" >&2

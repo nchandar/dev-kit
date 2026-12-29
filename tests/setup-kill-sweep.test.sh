@@ -16,10 +16,19 @@ printf 'seed: %s\n' "$seed"
 pass=0; fail=0
 ok() { if eval "$2"; then pass=$((pass+1)); echo "ok   $1"; else fail=$((fail+1)); echo "FAIL $1   [$2]"; fi; }
 okc() { if eval "$2"; then printf 'ok   %s\n' "$1" >> "$RES"; else printf 'FAIL %s   [%s]\n' "$1" "$2" >> "$RES"; fi; }
-t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
-PY=$(command -v python3); [ -n "$PY" ] || PY=/usr/bin/python3
-CP=$(command -v cp); MV=$(command -v mv); LN=$(command -v ln); MKDIR=$(command -v mkdir)
-RM=$(command -v rm); CURL=$(command -v curl); DATE=$(command -v date)
+sysbin() { # tool: system dirs first; PATH is only a fallback so wrappers on PATH cannot leak in
+  local d p
+  for d in /bin /usr/bin /usr/sbin /sbin; do
+    if [ -x "$d/$1" ]; then printf '%s\n' "$d/$1"; return 0; fi
+  done
+  p=$(command -v "$1") || return 1
+  printf '%s\n' "$p"
+}
+t=$(mktemp -d)
+PY=$(sysbin python3); [ -n "$PY" ] || PY=/usr/bin/python3
+CP=$(sysbin cp); MV=$(sysbin mv); LN=$(sysbin ln); MKDIR=$(sysbin mkdir)
+RM=$(sysbin rm); CURL=$(sysbin curl); DATE=$(sysbin date)
+trap '"$RM" -rf "$t"' EXIT
 
 # --- a private kit: one skill, no upstream, so sync is a no-op and nothing reaches the caller's tree
 kit="$t/dev-kit"; setup="$kit/bin/setup"
@@ -42,9 +51,9 @@ git -C "$kit" -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q
 sys="$t/sys"; mkdir -p "$sys"
 for n in sh uname dirname basename mkdir cp mv diff awk sed grep head cut cat ln readlink pwd \
          chmod date mktemp rm find sort cksum tr wc env; do
-  p=$(command -v "$n") && ln -s "$p" "$sys/$n"
+  p=$(sysbin "$n") && ln -s "$p" "$sys/$n"
 done
-for n in shasum sha256sum; do p=$(command -v "$n") && ln -s "$p" "$sys/$n"; done
+for n in shasum sha256sum; do p=$(sysbin "$n") && ln -s "$p" "$sys/$n"; done
 base_path="$sys"
 
 # --- fake CLIs: every installer is a stub that logs; nothing real is installed
@@ -193,8 +202,8 @@ backups_ok() { # home baseline-home: a backup present in both has the same conte
 run_apply() { # home out kill-cat kill-ord inst toolsbin(0|1)
   local h=$1 out=$2 kc=$3 ko=$4 inst=$5 tb=$6 ppath pid st
   ppath=$inst; [ "$tb" = 1 ] && ppath="$toolsbin:$inst"
-  st="$out.state"; rm -rf "$st"; mkdir -p "$st"; : > "$st/log"; printf '0\n' > "$st/count"
-  rm -f "$out.bun-ran"
+  st="$out.state"; "$RM" -rf "$st"; mkdir -p "$st"; : > "$st/log"; printf '0\n' > "$st/count"
+  "$RM" -f "$out.bun-ran"
   ( set -m
     env HOME="$h" PATH="$shim:$fb:$ppath:$base_path" FAKE_LOG="$out.fake.log" FAKE_INSTALL="$inst" \
       FAKE_SRC="$t/bun.real" FAKE_BUN_RAN="$out.bun-ran" KILL_STATE="$st" KILL_CAT="$kc" KILL_ORD="$ko" \
@@ -226,9 +235,9 @@ make_ready_home() { # dest: links + tools present, settings behind a symlink, to
 
 # --- the two starting shapes; the fresh one also makes install.sh run (one missing link)
 fresh0="$t/fresh0"; make_ready_home "$fresh0"
-rm "$fresh0/.agents/skills/dev-mode"
-rm -rf "$fresh0/.bun" "$fresh0/.agents/dev-kit-tools"
-rm -f "$fresh0/.local/share/tla/tla2tools.jar"
+"$RM" "$fresh0/.agents/skills/dev-mode"
+"$RM" -rf "$fresh0/.bun" "$fresh0/.agents/dev-kit-tools"
+"$RM" -f "$fresh0/.local/share/tla/tla2tools.jar"
 ready0="$t/ready0"; make_ready_home "$ready0"
 
 baseline() { # label init toolsbin categories
@@ -252,7 +261,7 @@ baseline() { # label init toolsbin categories
   done
   backups "$base" > "$t/$label-base.bak"
   printf '%s: %s writes, baseline backups %s\n' "$label" "$(cat "$t/$label-base.out.state/count")" "$(cat "$t/$label-base.bak")"
-  rm -rf "$t/$label-i000"
+  "$RM" -rf "$t/$label-i000"
 }
 
 # kill_case id label init toolsbin category ordinal
@@ -273,7 +282,7 @@ kill_case() {
   okc "kill $label/$cat:$ord: the settings backup matches the baseline" '[ "$(n_backups "$h/.claude" settings.json)" = "$(n_backups "$t/$label-r000/.claude" settings.json)" ]'
   okc "kill $label/$cat:$ord: at most one settings backup" '[ "$(n_backups "$h/.claude" settings.json)" -le 1 ]'
   okc "kill $label/$cat:$ord: at most one opencode backup" '[ "$(n_backups "$h/.config/opencode" opencode.jsonc)" -le 1 ]'
-  rm -rf "$h" "$inst"
+  "$RM" -rf "$h" "$inst"
 }
 
 baseline fresh "$fresh0" 0 "links bun tools jar todo settings"

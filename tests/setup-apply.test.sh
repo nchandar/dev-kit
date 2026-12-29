@@ -7,7 +7,16 @@ set -u
 unset TLA2TOOLS  # the check honours it; the harness must not inherit the caller's
 src=$(cd "$(dirname "$0")/.." && pwd)
 pass=0; fail=0
-t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+sysbin() { # tool: system dirs first; PATH is only a fallback so wrappers on PATH cannot leak in
+  local d p
+  for d in /bin /usr/bin /usr/sbin /sbin; do
+    if [ -x "$d/$1" ]; then printf '%s\n' "$d/$1"; return 0; fi
+  done
+  p=$(command -v "$1") || return 1
+  printf '%s\n' "$p"
+}
+RM=$(sysbin rm)
+t=$(mktemp -d); trap '"$RM" -rf "$t"' EXIT
 # a private clean repo with no upstream: sync never reaches the caller's tree or a network remote
 kit="$t/dev-kit"; setup="$kit/bin/setup"
 mkdir -p "$kit"
@@ -31,9 +40,9 @@ git -C "$kit" -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q
 sys="$t/sys"; mkdir -p "$sys"
 for n in sh uname dirname basename mkdir cp mv diff awk sed grep head cut cat ln readlink pwd \
          chmod date mktemp rm find sort cksum tr wc env; do
-  p=$(command -v "$n") && ln -s "$p" "$sys/$n"
+  p=$(sysbin "$n") && ln -s "$p" "$sys/$n"
 done
-for n in shasum sha256sum; do p=$(command -v "$n") && ln -s "$p" "$sys/$n"; done
+for n in shasum sha256sum; do p=$(sysbin "$n") && ln -s "$p" "$sys/$n"; done
 base_path="$sys"
 
 # --- fake CLIs: every installer is a stub that logs; nothing real is installed
@@ -245,7 +254,7 @@ sec_linux() {
 sec_macos() {
   # --- macOS without brew: the installer is downloaded, checked, then run as a file
   H9="$t/home9"; mkdir -p "$H9"
-  log="$t/t9.log"; : > "$log"; rm -f "$t/bun-ran"
+  log="$t/t9.log"; : > "$log"; "$RM" -f "$t/bun-ran"
   yes | run_apply "$H9" "$darwinbin:$nobrew:$base_path" "$log" "$t/inst9" > "$t/t9.out" 2>&1
   ok "macos: the curl bun installer runs after y" 'grep -q "curl -fsSL -o .*bun.sh/install" "$log"'
   ok "macos: the downloaded installer runs as a file" '[ -f "$t/bun-ran" ]'
@@ -254,7 +263,7 @@ sec_macos() {
 sec_curl_fail() {
   # --- a failed download is reported and no installer runs
   H16="$t/home16"; mkdir -p "$H16"
-  log="$t/t16.log"; : > "$log"; rm -f "$t/bun-ran16"
+  log="$t/t16.log"; : > "$log"; "$RM" -f "$t/bun-ran16"
   yes | env HOME="$H16" PATH="$darwinbin:$nobrew:$base_path" FAKE_LOG="$log" FAKE_INSTALL="$t/inst16" \
     FAKE_SRC="$t/bun.real" FAKE_BUN_RAN="$t/bun-ran16" FAKE_CURL_FAIL=bun /bin/bash "$setup" --apply > "$t/t16.out" 2>&1
   ok "curl failure: says the download failed" 'grep -q "download failed" "$t/t16.out"'
@@ -396,7 +405,7 @@ sec_extra_args() {
 sec_symlinked() {
   # --- symlinked configs: both backups land beside the link the user sees, never in its target repo
   H17="$t/home17"; cp -R "$tmpl" "$H17"
-  rm -f "$H17/.config/opencode/opencode.jsonc"
+  "$RM" -f "$H17/.config/opencode/opencode.jsonc"
   printf '{"plugin":[]}\n' > "$H17/dotfiles/opencode.jsonc"
   ln -s ../../dotfiles/opencode.jsonc "$H17/.config/opencode/opencode.jsonc"
   log="$t/t17.log"; : > "$log"

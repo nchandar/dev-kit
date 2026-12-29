@@ -18,15 +18,170 @@ case $sid in ""|*[!A-Za-z0-9_-]*) exit 0;; esac # session_id becomes a filename
 cnt=$("$here/ledger" base)/run/gate-$sid.count
 # Claude re-invokes the agent when a host-tracked waiter exits, so passing here costs no turn.
 # All three fields must sit in one background_tasks object; a missing field or any parse doubt holds.
+# One small JSON scanner (POSIX awk, no jq/python): strings and escapes first, then fields per object.
 waiter_running() {
-  local arr
-  arr=$(printf '%s\n' "$payload" | sed -n 's/.*"background_tasks"[[:space:]]*:[[:space:]]*\[\([^]]*\)\][[:space:]]*[,}].*/\1/p' | head -1)
-  [ -n "$arr" ] || return 1
-  case $arr in *'['*) return 1;; esac # a nested array: parse doubt, hold
-  printf '%s\n' "$arr" | tr '}' '\n' | grep -vE '\{[^{]*\{' |
-    grep -E '"type"[[:space:]]*:[[:space:]]*"shell"' |
-    grep -E '"status"[[:space:]]*:[[:space:]]*"running"' |
-    grep -qE '"command"[[:space:]]*:[[:space:]]*"[^"]*reconcile --wait'
+  printf '%s\n' "$payload" | LC_ALL=C awk '
+    function ws(   c) {
+      while (pos <= n) {
+        c = substr(s, pos, 1)
+        if (c == " " || c == "\t" || c == "\n" || c == "\r") pos++
+        else break
+      }
+    }
+    function readstr(keep,   c, d, h, w) {
+      val = ""
+      if (substr(s, pos, 1) != "\"") { bad = 1; return }
+      pos++
+      while (pos <= n) {
+        # take plain text in runs: one character at a time is quadratic on a long message
+        w = substr(s, pos, 256)
+        if (match(w, /["\\]/) != 1) {
+          h = RSTART ? RSTART - 1 : length(w)
+          if (keep) val = val substr(w, 1, h)
+          pos += h
+          continue
+        }
+        c = substr(s, pos, 1)
+        if (c == "\"") { pos++; return }
+        if (c == "\\") {
+          pos++
+          if (pos > n) { bad = 1; return }
+          d = substr(s, pos, 1)
+          if (d == "\"" || d == "\\" || d == "/") val = val d
+          else if (d == "n") val = val "\n"
+          else if (d == "r") val = val "\r"
+          else if (d == "t") val = val "\t"
+          else if (d == "b" || d == "f") val = val "?"
+          else if (d == "u") {
+            h = substr(s, pos + 1, 4)
+            if (h !~ /^[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]$/) { bad = 1; return }
+            val = val "?"
+            pos += 4
+          } else { bad = 1; return }
+          pos++
+        }
+      }
+      bad = 1
+    }
+    function skipval(   c) {
+      if (bad) return
+      ws()
+      c = substr(s, pos, 1)
+      if (c == "\"") { readstr(0); return }
+      if (c == "{") {
+        pos++; ws()
+        if (substr(s, pos, 1) == "}") { pos++; return }
+        while (!bad) {
+          ws(); readstr(0); ws()
+          if (substr(s, pos, 1) != ":") { bad = 1; return }
+          pos++; skipval(); ws()
+          c = substr(s, pos, 1)
+          if (c == ",") { pos++; continue }
+          if (c == "}") { pos++; return }
+          bad = 1; return
+        }
+        return
+      }
+      if (c == "[") {
+        pos++; ws()
+        if (substr(s, pos, 1) == "]") { pos++; return }
+        while (!bad) {
+          skipval(); ws()
+          c = substr(s, pos, 1)
+          if (c == ",") { pos++; continue }
+          if (c == "]") { pos++; return }
+          bad = 1; return
+        }
+        return
+      }
+      if (c ~ /[-0-9]/) {
+        while (pos <= n && substr(s, pos, 1) ~ /[-+0-9.eE]/) pos++
+        return
+      }
+      if (c == "t" || c == "f" || c == "n") {
+        while (pos <= n && substr(s, pos, 1) ~ /[A-Za-z]/) pos++
+        return
+      }
+      bad = 1
+    }
+    function task(   c, key, t, st, cmd) {
+      t = ""; st = ""; cmd = ""
+      pos++; ws()
+      if (substr(s, pos, 1) == "}") { pos++; return }
+      while (!bad) {
+        ws(); readstr(1)
+        key = val
+        ws()
+        if (substr(s, pos, 1) != ":") { bad = 1; return }
+        pos++; ws()
+        if (key == "type" || key == "status" || key == "command") {
+          if (substr(s, pos, 1) != "\"") { bad = 1; return }
+          readstr(1)
+          if (key == "type") t = val
+          else if (key == "status") st = val
+          else cmd = val
+        } else skipval()
+        ws()
+        c = substr(s, pos, 1)
+        if (c == ",") { pos++; continue }
+        if (c == "}") {
+          pos++
+          if (t == "shell" && st == "running" && index(cmd, "reconcile --wait") > 0) found = 1
+          return
+        }
+        bad = 1; return
+      }
+    }
+    function tasks(   c) {
+      pos++; ws()
+      if (substr(s, pos, 1) == "]") { pos++; return }
+      while (!bad) {
+        ws()
+        if (substr(s, pos, 1) != "{") { bad = 1; return }
+        task(); ws()
+        c = substr(s, pos, 1)
+        if (c == ",") { pos++; continue }
+        if (c == "]") { pos++; return }
+        bad = 1; return
+      }
+    }
+    BEGIN { pos = 1; n = 0; bad = 0; found = 0; seen = 0 }
+    {
+      if (n == 0) s = $0
+      else s = s "\n" $0
+      n = length(s)
+    }
+    END {
+      if (bad) exit 1
+      pos = 1; ws()
+      key = ""
+      if (substr(s, pos, 1) != "{") exit 1
+      pos++; ws()
+      while (!bad) {
+        ws()
+        if (substr(s, pos, 1) == "}") { pos++; break }
+        readstr(1)
+        key = val
+        ws()
+        if (substr(s, pos, 1) != ":") { bad = 1; break }
+        pos++; ws()
+        if (key == "background_tasks") {
+          if (seen || substr(s, pos, 1) != "[") { bad = 1; break }
+          seen = 1
+          tasks()
+        } else skipval()
+        ws()
+        c = substr(s, pos, 1)
+        if (c == ",") { pos++; continue }
+        if (c == "}") { pos++; break }
+        bad = 1; break
+      }
+      ws()
+      if (pos <= n) bad = 1
+      if (bad || !found) exit 1
+      exit 0
+    }
+  '
 }
 out=$("$here/reconcile" --gate --session "$sid" 2>&1); rc=$?
 [ $rc -ne 0 ] || { rm -f "$cnt"; exit 0; }

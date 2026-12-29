@@ -8,6 +8,7 @@ pass=0; fail=0
 ok() { if eval "$2"; then pass=$((pass+1)); echo "ok   $1"; else fail=$((fail+1)); echo "FAIL $1   [$2]"; fi; }
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
 cd "$t" && git init -q -b main && unset DEVKIT_DIR
+export DEVKIT_LEARN_DIR="$t/learn" # a done queues learnings: keep them out of the real inbox
 export DEVKIT_TASK=$("$ledger" start run-test x); TD=".devkit/tasks/$DEVKIT_TASK"
 
 out=$("$run" true); rc=$?

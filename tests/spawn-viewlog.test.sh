@@ -15,6 +15,7 @@ export REX_SESSION=ses_vlog DEVKIT_VIEW=rex WID=window:01a2247b-1c90-7ca6-8258-7
 here=$(cd "$(dirname "$0")/.." && pwd); spawn="$here/bin/spawn"
 pass=0; fail=0
 t=$(mktemp -d); trap 'pkill -f "$t/stub/claude" 2>/dev/null; rm -rf "$t"' EXIT
+export DEVKIT_LEARN_DIR="$t/learn" # a done queues learnings: keep them out of the real inbox
 export DEVKIT_VIEW_CLOSE_DELAY=0 DEVKIT_POLL=1 DEVKIT_GRACE=0 DEVKIT_VIEW_READY=2
 echo "do the thing" > "$t/brief.md"
 tmpl="$t/tmpl"
