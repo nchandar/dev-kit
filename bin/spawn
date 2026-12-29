@@ -94,7 +94,8 @@ fi
 if [ "${1:-}" = --prune ]; then # remove accepted workers' worktrees; dry run unless --yes, --discard waives only the merged check
   shift; ptask=${DEVKIT_TASK:-}; ptask_set=0; prune_yes=0; prune_discard=0; pids=
   while [ $# -gt 0 ]; do case $1 in
-    -t) ptask=${2-}; ptask_set=1; shift 2;; --yes) prune_yes=1; shift;; --discard) prune_discard=1; shift;;
+    -t) [ $# -ge 2 ] || { echo "spawn: --prune: -t needs a value (usage: spawn --prune [-t TASK] [--yes] [--discard] [ID ...])" >&2; exit 2; }
+        ptask=$2; ptask_set=1; shift 2;; --yes) prune_yes=1; shift;; --discard) prune_discard=1; shift;;
     -*) echo "spawn: --prune: unknown option '$1'" >&2; exit 2;; *) case $1 in *[!A-Za-z0-9_-]*|"") echo "spawn: --prune: bad id '$1'" >&2; exit 2;; esac; pids="$pids $1"; shift;; esac; done
   if [ -z "$ptask" ] && [ "$ptask_set" = 0 ]; then ptask=$("$here/ledger" current 2>/dev/null) || ptask=; fi
   if [ -z "$ptask" ]; then
@@ -146,7 +147,9 @@ fi
 
 shape=ship; wt=0; lead=0; model=${DEVKIT_MODEL:-}; inline=
 while [ $# -gt 0 ]; do case $1 in
-  --shape) shape=${2-}; shift 2;; --worktree) wt=1; shift;; --lead) lead=1; shift;; --model) model=$2; shift 2;; --prompt) inline=$2; shift 2;; *) break;; esac; done
+  --shape|--model|--prompt) [ $# -ge 2 ] || { echo "spawn: $1 needs a value (usage: spawn [--shape ship|scout] [--worktree] [--lead] [--model M] <id> <cli> <brief-file|--prompt text>)" >&2; exit 2; }
+    case $1 in --shape) shape=$2;; --model) model=$2;; --prompt) inline=$2;; esac; shift 2;;
+  --worktree) wt=1; shift;; --lead) lead=1; shift;; *) break;; esac; done
 case $shape in ship|scout) ;; *) echo "spawn: --shape must be ship or scout" >&2; exit 2;; esac
 [ "$lead" -eq 0 ] || wt=1 # a lead can never share the main checkout
 want=3; [ -n "$inline" ] && want=2
@@ -247,6 +250,7 @@ rt_route=$(worker_route "$(brieftext)")
 # NOTE: only remote.<name>.pushurl is rewritten, so `git push <url>` with an explicit URL bypasses this; it is a guardrail, not a sandbox.
 set_guard() { local gn r # $1=workdir
   export DEVKIT_DEPTH=$((depth+1)) DEVKIT_DIR=$H DEVKIT_TASK=$task DEVKIT_WORKER=$id # pitfall-ok: decimal-arith depth validated above
+  [ "$cli" != claude ] || export CLAUDE_CODE_TASK_LIST_ID="devkit-$task-$id" # own todo list, never the parent's
   gn=$((10#${GIT_CONFIG_COUNT:-0})) # 08 is decimal 8, not an octal error
   for r in $(git -C "$1" remote 2>/dev/null); do export "GIT_CONFIG_KEY_$gn=remote.$r.pushurl" "GIT_CONFIG_VALUE_$gn=/dev/null/push-blocked-by-dev-kit"; gn=$((gn+1)); done # pitfall-ok: decimal-arith gn forced through 10# above
   [ "$gn" -eq 0 ] || export GIT_CONFIG_COUNT=$gn; }
@@ -255,7 +259,7 @@ strip_ctl() { LC_ALL=C sed $'s/\302[\200-\237]//g' | tr -d '\000-\010\013-\037\1
 # the pane's shell belongs to herdr, so spawn's own exports never reach the worker: pass them through tab create --env
 build_ienv() { local k i n; ienv=(--env "DEVKIT_TASK=$task" --env "DEVKIT_DEPTH=$DEVKIT_DEPTH" --env "DEVKIT_DIR=$H" --env "DEVKIT_WORKER=$id")
   for k in DEVKIT_MAX_WORKERS DEVKIT_MAX_LEADS DEVKIT_MAX_DEPTH DEVKIT_CHILD_WAIT DEVKIT_TIMEOUT DEVKIT_MODE DEVKIT_SAFE DEVKIT_MODEL; do [ -z "${!k:-}" ] || ienv+=(--env "$k=${!k}"); done
-  [ "$cli" != claude ] || ienv+=(--env "CLAUDE_CODE_ENABLE_TODO_TOOLS=1") # without it a worker claude has no TaskCreate/TodoWrite, so no checklist panel
+  [ "$cli" != claude ] || ienv+=(--env "CLAUDE_CODE_ENABLE_TODO_TOOLS=1" --env "CLAUDE_CODE_TASK_LIST_ID=devkit-$task-$id") # todo tools give the checklist panel; own list id keeps it out of the parent's list
   [ "$cli" != opencode ] || [ -z "$model" ] || ienv+=(--env "OPENCODE_CONFIG_CONTENT={\"model\":\"$(qesc "$model")\"}")
   n=$((10#${GIT_CONFIG_COUNT:-0})); [ "$n" -eq 0 ] || ienv+=(--env "GIT_CONFIG_COUNT=$n")
   i=0; while [ "$i" -lt "$n" ]; do k=GIT_CONFIG_KEY_$i; ienv+=(--env "$k=${!k}"); k=GIT_CONFIG_VALUE_$i; ienv+=(--env "$k=${!k}"); i=$((i+1)); done; } # pitfall-ok: decimal-arith n forced through 10# above
@@ -526,8 +530,14 @@ done
 wd=$root
 if [ $wt = 1 ]; then
   wd=$T/wt/$id; mkdir -p "$T/wt"; br="devkit/$task-$id"
-  if [ -e "$wd" ] && git worktree list --porcelain 2>/dev/null | grep -q "^worktree $wd$"; then : # repeated id: reuse its worktree
+  wdp=$(cd "$wd" 2>/dev/null && pwd -P)
+  if [ -n "$wdp" ] && git worktree list --porcelain 2>/dev/null | grep -qxF "worktree $wdp"; then : # repeated id: reuse its worktree
   else
+    # never force-remove a worktree that still holds uncommitted work
+    if [ -n "$wdp" ] && [ "$(git -C "$wd" rev-parse --show-toplevel 2>/dev/null)" = "$wdp" ] && [ -n "$(git -C "$wd" status --porcelain 2>/dev/null)" ]; then
+      echo "spawn: worktree $wd has uncommitted changes; refusing to replace it (commit, clean or remove it yourself)" >&2
+      exit 2
+    fi
     git worktree remove --force "$wd" 2>/dev/null || rm -rf "$wd"
     git worktree add -q "$wd" -b "$br" 2>/dev/null || git worktree add -q "$wd" "$br" || { echo "spawn: worktree failed" >&2; exit 1; }
     # the commit the lead started from; only a fresh worktree sets it, a respawn keeps the original

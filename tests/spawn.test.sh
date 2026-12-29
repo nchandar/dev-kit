@@ -605,6 +605,18 @@ FAKE_ID=w2 "$spawn" --worktree w2 fake "$t/brief.md"
 FAKE_ID=w2 "$spawn" --worktree w2 fake "$t/brief.md" 2>"$base/w2.err"; rc=$?
 ok "re-running an id with --worktree reuses the worktree" '[ $rc -eq 0 ] && [ -s $TD/handoffs/w2.md ]'
 
+FAKE_ID=wr "$spawn" --worktree wr fake "$t/brief.md"
+echo keep > "$TD/wt/wr/untracked.txt"
+ln -s "$base" "$base/base.lnk"
+( cd "$base/base.lnk/repo" && DEVKIT_DIR="$base/base.lnk/.devkit" FAKE_ID=wr "$spawn" --worktree wr fake "$t/brief.md" ) 2>"$base/wr.err"; rc=$?
+ok "respawn from a symlinked repo path reuses the worktree and keeps uncommitted work" '[ $rc -eq 0 ] && [ -f "$TD/wt/wr/untracked.txt" ]'
+
+mkdir -p "$base/other" && git -C "$base/other" init -q && git -C "$base/other" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
+git -C "$base/other" worktree add -q "$TD/wt/wdirty" -b other
+echo keep > "$TD/wt/wdirty/pending.txt"
+FAKE_ID=wdirty "$spawn" --worktree wdirty fake "$t/brief.md" 2>"$base/wdirty.err"; rc=$?
+ok "a dirty worktree is refused with exit 2 and its uncommitted file survives" '[ $rc -eq 2 ] && [ -f "$TD/wt/wdirty/pending.txt" ] && grep -q "uncommitted" "$base/wdirty.err"'
+
 sleep 30 & live=$! # sleep-ok: live-pid fixture, the 30s guard never elapses (killed right after)
 mkdir -p "$DEVKIT_DIR/run/slot.3"; echo "$live" > "$DEVKIT_DIR/run/slot.3/pid"; LC_ALL=C TZ=UTC ps -o lstart= -p "$live" > "$DEVKIT_DIR/run/slot.3/start"
 DEVKIT_DEPTH=1 DEVKIT_CHILD_WAIT=1 DEVKIT_MAX_WORKERS=1 "$spawn" lk8 fake "$t/brief.md" 2>/dev/null; rc=$?
@@ -622,6 +634,24 @@ sec_audit() {
 "$spawn" --shape foo sh1 fake "$t/brief.md" 2>/dev/null; rc=$?
 "$spawn" --shape "" sh2 fake "$t/brief.md" 2>"$base/sh2.err"; rc2=$?
 ok "--shape outside ship|scout exits 2 (also when empty, no shell error)" '[ $rc -eq 2 ] && [ $rc2 -eq 2 ] && ! grep -q "unary" "$base/sh2.err"'
+arglast() { perl -e 'alarm shift; exec @ARGV' 5 "$@"; }
+for f in --shape --model --prompt; do
+  out=$(arglast "$spawn" "$f" 2>&1); rc=$?
+  ok "$f given last exits 2 with a usage error instead of hanging" '[ $rc -eq 2 ] && echo "$out" | grep -q "needs a value" && echo "$out" | grep -q "usage"'
+done
+out=$(arglast "$spawn" --prune -t 2>&1); rc=$?
+ok "--prune -t given last exits 2 with a usage error instead of hanging" '[ $rc -eq 2 ] && echo "$out" | grep -q "needs a value" && echo "$out" | grep -q "usage"'
+mkdir -p "$base/cl"
+cat > "$base/cl/claude" <<'S'
+#!/usr/bin/env bash
+printf 'list=%s\n' "${CLAUDE_CODE_TASK_LIST_ID:-unset}" > "$DEVKIT_DIR/cl.env"
+hf=$(printf '%s\n' "$@" | sed -n 's/.*to this absolute path: \(.*\)$/\1/p' | head -1)
+[ -z "$hf" ] || printf 'ok\n\n## Checklist\n- [x] 1. done\n' > "$hf"
+S
+chmod +x "$base/cl/claude"
+rm -f "$DEVKIT_DIR/cl.env"
+CLAUDE_CODE_TASK_LIST_ID=parent-list PATH="$base/cl:$PATH" "$spawn" hcl1 claude "$t/brief.md" 2>"$base/hcl.err"; rc=$?
+ok "headless claude: worker gets its own task-list id, never the parent's" '[ $rc -eq 0 ] && [ "$(cat "$DEVKIT_DIR/cl.env" 2>/dev/null)" = "list=devkit-$TA-hcl1" ]'
 sleep 30 & live=$! # sleep-ok: live-pid fixture, killed right after
 mkdir -p "$TD/run"; echo "running $live 1" > "$TD/run/dup.status"
 FAKE_ID=dup "$spawn" dup fake "$t/brief.md" 2>"$base/dup.err"; rc=$?
