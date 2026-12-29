@@ -5,53 +5,54 @@ a worker it spawned is running or its latest run has no accept newer than its
 exit row, except that a live host-tracked waiter lets it park the turn until the
 waiter exits and wakes it.
 
-Code under test: `bin/stop-gate` as of bc3ae73 (the Rex view backend, view signals in view.log):
-`bin/stop-gate:12,35` (block counter), `:31-33` (reconcile exit: 0 passes and
-clears the counter), `:49-64` (hold text), `:65-70` (fail-open and its ledger
-row), `:19-30,34` (the tracked-waiter pass), `bin/reconcile:24-34` (`gate_task`:
-`:30` running check, `:33` accept newer than the newest exit row), `:47` (a
-closed task gates only its running workers), `:59-71` (`--wait` polls until
-nothing runs), `bin/spawn:318-320` (respawn guard), `:442-453` (`claim_id`),
-`:538-543` (parent record, start row, status running), `:691,698` (timeout
-kill), `:723-726` (exit row before status), `:489-497` (killed rows),
-`:470-479` (`view_signal`: one line in `<task>/view.log`, never the ledger),
-`bin/ledger:176-196` (accept append).
+Code under test: `bin/` as of 39fc95a (the audit-findings merge: awk JSON waiter
+scanner, sticky `done` rows):
+`bin/stop-gate:12,190` (block counter), `:186-188` (reconcile exit: 0 passes and
+clears the counter), `:204-218` (hold text), `:220-226` (fail-open and its ledger
+row), `:22-185,189` (the tracked-waiter pass), `bin/reconcile:24-34` (`gate_task`:
+`:30` running check, `:33` accept newer than the newest exit row), `:21,47`
+(sticky `done` state and a closed task gates only its running workers), `:59-71`
+(`--wait` polls until nothing runs), `bin/spawn:322-324` (respawn guard),
+`:446-456` (`claim_id`), `:548-553` (parent record, start row, status running),
+`:701,708` (timeout kill), `:733-736` (exit row before status), `:493-501`
+(killed rows), `:478-483` (`view_signal`: one line in `<task>/view.log`, never
+the ledger), `bin/ledger:178-198` (accept append).
 
 ## Rules
 
 | Rule | Sentence | Code |
 |---|---|---|
-| StopNeedsAccept (R1) | A final stop without fail-open needs every spawned worker neither running nor never-accepted. | stop-gate:31-33,49-70; reconcile:30,33 |
-| StaleAcceptIgnored (R2) | An accept older than the worker's latest start row never counts. | reconcile:33 `ac>ex`; spawn:540 |
-| NoFalseBlock (R3) | A finished worker the parent accepted is not reported outstanding. | reconcile:33; spawn:723-726 |
-| FailOpenAfterBlocks (R4) | Fail-open only after `MAX` blocks, and only with work outstanding. | stop-gate:31,35,65-70 |
-| NoEndTurnWhileRunningOrUnaccepted (R5) | The parent cannot end its turn while a worker runs or its latest run is unaccepted, unless a tracked waiter is live: that stop is parked, not final, and R6 guards it. | stop-gate:31-33; reconcile:30,33 |
-| WaiterWakesParent (R6) | A stop that passes under a waiter is never final while work is outstanding: the turn is over only with a live tracked waiter, whose exit re-invokes the parent. | stop-gate:19-30,34; reconcile:59-71 |
+| StopNeedsAccept (R1) | A final stop without fail-open needs every spawned worker neither running nor never-accepted. | stop-gate:186-188,204-226; reconcile:30,33 |
+| StaleAcceptIgnored (R2) | An accept older than the worker's latest start row never counts. | reconcile:33 `ac>ex`; spawn:550 |
+| NoFalseBlock (R3) | A finished worker the parent accepted is not reported outstanding. | reconcile:33; spawn:733-736 |
+| FailOpenAfterBlocks (R4) | Fail-open only after `MAX` blocks, and only with work outstanding. | stop-gate:12,190,204,220-226 |
+| NoEndTurnWhileRunningOrUnaccepted (R5) | The parent cannot end its turn while a worker runs or its latest run is unaccepted, unless a tracked waiter is live: that stop is parked, not final, and R6 guards it. | stop-gate:186-188; reconcile:30,33 |
+| WaiterWakesParent (R6) | A stop that passes under a waiter is never final while work is outstanding: the turn is over only with a live tracked waiter, whose exit re-invokes the parent. | stop-gate:22-185,189; reconcile:59-71 |
 
 `accepted` is `reconcile:33` exactly: the newest accept row is newer than the
 newest row that counts as an exit row, and a running worker is outstanding
 whatever its accepts (`reconcile:30`).
 
 `stopped` is a final stop. A stop that passes on a live tracked waiter sets
-`parked` instead (`stop-gate:34`): the turn is over, the parent is asleep, its
+`parked` instead (`stop-gate:189`): the turn is over, the parent is asleep, its
 workers keep running, and the host re-invokes the parent when the waiter exits.
 R1 and R5 describe the final stop; the waiter pass is their stated exception and
 R6 is the promise that replaces it. `waiter` is `tracked` when the host lists the
-task in `background_tasks` (`stop-gate:21-30`) and `untracked` for a nohup or
+task in `background_tasks` (`stop-gate:22-185`) and `untracked` for a nohup or
 detached waiter, which exits the same way but never wakes the parent.
 
 ## Row types (what counts as an exit row)
 
 `reconcile:33` ignores only the second word `nudge` and `scout`; everything
-else with phase `spawn` counts: `running` (start, `:540`), `done|failed|timeout|killed`
-(`:724`, `:698`, `:489-497`), `isolation-violation` (`:573`), `owns-overlap`
-(`:399`), `route-warning` (`:227`). A worker's own accept is now refused by
-`bin/ledger:176-196`, so the gate stays a parent decision; the model already
+else with phase `spawn` counts: `running` (start, `:550`), `done|failed|timeout|killed`
+(`:734`, `:708`, `:493-501`), `isolation-violation` (`:583`), `owns-overlap`
+(`:403`), `route-warning` (`:230`). A worker's own accept is now refused by
+`bin/ledger:178-198`, so the gate stays a parent decision; the model already
 assumes the parent is the only accept writer. The tracked-waiter pass writes no
-row and leaves the counter file alone (`stop-gate:34`), so it neither resets the
+row and leaves the counter file alone (`stop-gate:189`), so it neither resets the
 hold count nor records a decision.
 
-View signals (`spawn:490,497,503,504,585,589,590,599,620,633,678,733,734,739,740,752,753`) are
+View signals (`spawn:494,501,507,508,595,599,600,609,630,643,688,743,744,749,750,762,763`) are
 now written to `<task>/view.log`, not the ledger, so `reconcile` never sees one.
 A phase `view` row, should an older build leave one, would still be neither an
 exit nor an accept: `reconcile:33` counts a row only when its phase is `spawn`
@@ -64,7 +65,7 @@ this model; `VIEWROWEXIT` is the break that makes one count as the run's exit.
 ```sh
 ./run.sh   # every cfg below, one line each; exits 1 on a mismatch
 java -XX:+UseParallelGC -cp "${TLA2TOOLS:-$HOME/.local/share/tla/tla2tools.jar}" \
-  tlc2.TLC -deadlock -workers 8 -config clean.cfg StopGate.tla
+  tlc2.TLC -metadir "$(mktemp -d)" -deadlock -workers 8 -config clean.cfg StopGate.tla
 ```
 
 Constants: `W={w1,w2,w3}`, `MAXRUNS=2`, `MAXBLOCKS=3`, `TRACKEDONLY=TRUE`,
@@ -114,19 +115,21 @@ exit and drops the accept (C9b).
 
 ## Closed bug: a view row was taken as the task state
 
-The bug is fixed in `bin/spawn`: `view_signal` (`spawn:470-479`) appends one
+The bug is fixed in `bin/spawn`: `view_signal` (`spawn:478-483`) appends one
 tab-separated line to `<task>/view.log` and never writes a ledger row, so
-`bin/ledger:57` (`open_task`) and `bin/reconcile:21,81,47` keep reading the last
-real decision. `bin/ledger`, `bin/reconcile` and `bin/stop-gate` are untouched.
-`tests/spawn-viewlog.test.sh` is the guard: no phase `view` row in the ledger,
-40 view-state events leave the decisions visible, and a view signal after `done`
-leaves the task closed with the Stop gate clear.
+`bin/ledger:57` (`open_task`) and `bin/reconcile:21,82,47` keep reading the last
+real decision. `bin/ledger`, `bin/reconcile` and `bin/stop-gate` write no view
+row. `tests/spawn-viewlog.test.sh` is the guard: no phase `view` row in the
+ledger, 40 view-state events leave the decisions visible, and a view signal
+after `done` leaves the task closed with the Stop gate clear.
 
 Kept as a regression guard. `repro-view-reopen.sh` now drives the same events
 through `<task>/view.log` and reports 0 reproduced: a view signal never changes
 the task state, so `reconcile` lists the task as done, `bin/ledger current`
 returns nothing, and `reconcile:47` keeps honouring the closed branch. A
 regression (a view signal back in the ledger) makes it report the old opens.
+Its learn inbox is kept outside the scratch repo (`DEVKIT_LEARN_DIR`) because
+`bin/ledger` `done` now queues learnings.
 
 ```sh
 bash repro-view-reopen.sh   # exit 0 = the bug stays closed (0 reproduced)
@@ -139,27 +142,36 @@ The boundary stays modelled: `broken-ViewRow` (`VIEWROWEXIT=TRUE`) is a phase
 ## What the timing exclusions leave out
 
 - The status file is read non-atomically; a half-written status is skipped by
-  `reconcile:27`, and `spawn:723-726` writes the row before the status.
+  `reconcile:27`, and `spawn:733-736` writes the row before the status.
 - The 3-block counter is per session and reset when the gate passes with
-  nothing outstanding (`stop-gate:32`); a waiter pass leaves it alone (`:34`).
+  nothing outstanding (`stop-gate:187`); a waiter pass leaves it alone (`:189`).
   The model bounds it at `MAXBLOCKS`.
 - Real kills (`kill -9`) run no EXIT trap: the model's `Kill9` writes no row and
   no status, which is why the start row, not the exit row, keeps a respawn
   unreviewed.
 - Pane or agent idleness, `DEVKIT_IDLE_WAIT`, `nudge` and view modes are not
-  modelled; they only add rows the gate ignores.
+  modelled; they only add rows the gate ignores. Spawn's flag validation
+  (`spawn:97-98,150-151`), worktree setup (`spawn:533-544`) and the claude
+  task-list id (`spawn:253,262`) are equally outside the accept protocol.
 - Task open/closed state is not modelled: neither `bin/ledger` `open_task` nor
-  `reconcile:47` has a variable. The former bug (a view row taken as the task
-  state) is closed: `spawn:470-479` writes view signals to `<task>/view.log`;
+  `reconcile:47` has a variable. A `done` row is sticky until a later `start`
+  row (`bin/ledger:53-58`, `reconcile:21`). `reconcile` marks an open task whose
+  newest state row is older than 14 days stale (`reconcile:80-86`), listing text
+  only that `--gate` never reads. `bin/ledger` `done` queues the task's
+  unqueued learnings after the `done` row and warns without blocking on failure
+  (`bin/ledger:158-159`). The former bug (a view row taken as the task
+  state) is closed: `spawn:478-483` writes view signals to `<task>/view.log`;
   `repro-view-reopen.sh` replays it and now reports 0 reproduced.
 - The worker's own handoff/checklist content is not modelled; `done` is a row.
-- The hook parses the payload with `sed` (`stop-gate:23-25`): a pretty-printed
-  payload, a nested `background_tasks` array or any other parse doubt holds, and
-  the model takes the waiter's presence and tracking as a fact.
+- The hook finds the tracked waiter with a POSIX awk JSON scanner
+  (`stop-gate:22-185`): it scans strings and escapes, reads long strings in
+  chunks, and accepts a pretty-printed payload; a malformed payload, duplicate
+  or non-array `background_tasks`, or any parse doubt holds. The model takes
+  the waiter's presence and tracking as a fact.
 - The interactive (non-headless) Stop payload was not captured; the docs say it
   has the same shape as the headless one the research logged.
 - A same-user spoof passes the stop: any shell task whose command contains
-  `reconcile --wait` matches (`stop-gate:29`). This is not a security boundary,
+  `reconcile --wait` matches (`stop-gate:129`). This is not a security boundary,
   the same stance as the push guard. The match is also text-only, so a waiter on
   another session passes, and the model treats it as tracked.
 - A tracked waiter still live at a clean stop (nothing outstanding) is not

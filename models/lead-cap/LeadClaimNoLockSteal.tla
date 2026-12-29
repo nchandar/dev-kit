@@ -1,11 +1,11 @@
 ----------------------------- MODULE LeadClaimNoLockSteal ---------------------------
-\* A model of bin/spawn claim_lead at HEAD (bc3ae73, :350-372), its caller's
-\* refusal paths (:373-381) and cleanup (:482-512, lead release at :511).
+\* A model of bin/spawn claim_lead at HEAD (39fc95a, :354-376), its caller's
+\* refusal paths (:377-385) and cleanup (:486-516, lead release at :515).
 \*
 \* Promises, one sentence each:
 \*  (I1) At most MAX accepted lead places are live at any instant.
 \*       INVARIANT LeadsBounded. A claimant's candidate is a live dir from
-\*       publish (:358) to its decision (:370), so another counter sees it and
+\*       publish (:362) to its decision (:374), so another counter sees it and
 \*       blocks: a safe over-block, never an extra place.
 \*  (I2) A live claimant keeps its candidate dir from mkdir until it accepts
 \*       or is refused, and a live accepted lead keeps its claim dir.
@@ -19,18 +19,18 @@
 \*       so a live claimant is never refused while no accepted place is live.
 \*       PROPERTY Progress on FairSpec.
 \*
-\* Code map (bin/spawn at bc3ae73):
-\*  slot_live        :325-332  LiveDir (wpid + ps lstart excluded, see README)
-\*  slot_lock        :334-344  LeadClaimStart (one atomic take/steal)
-\*  same-id read     :356-357  LeadSameIdRefuse
-\*  rm -rf; mkdir    :358      LeadPublish
-\*  start + pid      :360-361  LeadWritePid / LeadPublishFail
-\*  count live others:363-366  LeadCountOthers (also rm -rf of dead dirs)
-\*  verify own pid   :367      LeadVerifyOwn / LeadVerifyFail
-\*  nlead < MAX      :370-371  LeadAccept (under the lock)
-\*  nlead >= MAX     :370      LeadRefuse (rm -rf then unlock, under the lock)
-\*  rm -f lock       :371      the unlock after a successful cap test
-\*  cleanup          :482-512  LeadRelease (release :511)
+\* Code map (bin/spawn at 39fc95a):
+\*  slot_live        :329-336  LiveDir (wpid + ps lstart excluded, see README)
+\*  slot_lock        :338-348  LeadClaimStart (one atomic take/steal)
+\*  same-id read     :360-361  LeadSameIdRefuse
+\*  rm -rf; mkdir    :362      LeadPublish
+\*  start + pid      :364-365  LeadWritePid / LeadPublishFail
+\*  count live others:367-370  LeadCountOthers (also rm -rf of dead dirs)
+\*  verify own pid   :371      LeadVerifyOwn / LeadVerifyFail
+\*  nlead < MAX      :374-376  LeadAccept (under the lock)
+\*  nlead >= MAX     :374      LeadRefuse (rm -rf then unlock, under the lock)
+\*  rm -f lock       :375      the unlock after a successful cap test
+\*  cleanup          :486-516  LeadRelease (release :515)
 \*  process death    : any kill  Die (no EXIT trap after kill -9)
 \* --------------------------------------------------------------------------
 EXTENDS Naturals, FiniteSets, TLC
@@ -45,7 +45,7 @@ VARIABLES alive, leaddir, leadpid, lock, stage, nlead, holds
 vars == <<alive, leaddir, leadpid, lock, stage, nlead, holds>>
 
 \* slot_live: a dir is live iff its pid answers. A missing start file still
-\* counts as live (:328); the ps lstart reuse check is excluded (README).
+\* counts as live (:332); the ps lstart reuse check is excluded (README).
 LiveDir(p) == leaddir[p] /\ leadpid[p] \in Procs /\ alive[leadpid[p]]
 
 LiveOthers(a) == Cardinality({p \in Procs : p # a /\ LiveDir(p)})
@@ -95,21 +95,21 @@ InitDeadLock ==
 Init == InitBase /\ (InitNoLead \/ InitOtherLive \/ InitOtherDead \/ InitDeadLock)
 
 \* --------------------------------------------------------------------------
-\* :352 until slot_lock "$l": take the repo-wide lock, or steal it from a dead owner.
+\* :356 until slot_lock "$l": take the repo-wide lock, or steal it from a dead owner.
 LeadClaimStart(a) ==
   /\ alive[a] /\ stage[a] = "try" /\ CanLock
   /\ lock' = a
   /\ stage' = [stage EXCEPT ![a] = "locked"]
   /\ UNCHANGED <<alive, leaddir, leadpid, nlead, holds>>
 
-\* :356-357 the same id already has a live claim: release the lock, return 3 (exit 2).
+\* :360-361 the same id already has a live claim: release the lock, return 3 (exit 2).
 LeadSameIdRefuse(a) ==
   /\ alive[a] /\ stage[a] = "locked" /\ LiveDir(a)
   /\ lock' = NoPid
   /\ stage' = [stage EXCEPT ![a] = "refused"]
   /\ UNCHANGED <<alive, leaddir, leadpid, nlead, holds>>
 
-\* :358 rm -rf a stale same-id dir, then mkdir it: the dir exists with no pid yet.
+\* :362 rm -rf a stale same-id dir, then mkdir it: the dir exists with no pid yet.
 LeadPublish(a) ==
   /\ alive[a] /\ stage[a] = "locked" /\ ~LiveDir(a)
   /\ leaddir' = [leaddir EXCEPT ![a] = TRUE]
@@ -117,14 +117,14 @@ LeadPublish(a) ==
   /\ stage' = [stage EXCEPT ![a] = "made"]
   /\ UNCHANGED <<alive, lock, nlead, holds>>
 
-\* :360-361 write start and pid: the claim is now live.
+\* :364-365 write start and pid: the claim is now live.
 LeadWritePid(a) ==
   /\ alive[a] /\ stage[a] = "made" /\ leaddir[a]
   /\ leadpid' = [leadpid EXCEPT ![a] = a]
   /\ stage' = [stage EXCEPT ![a] = "published"]
   /\ UNCHANGED <<alive, leaddir, lock, nlead, holds>>
 
-\* :358 mkdir failed, or :361 the pid write landed on a removed dir: return 1 (exit 4).
+\* :362 mkdir failed, or :365 the pid write landed on a removed dir: return 1 (exit 4).
 LeadPublishFail(a) ==
   /\ alive[a] /\ stage[a] = "made" /\ ~leaddir[a]
   /\ leaddir' = [leaddir EXCEPT ![a] = FALSE]
@@ -133,7 +133,7 @@ LeadPublishFail(a) ==
   /\ stage' = [stage EXCEPT ![a] = "failed"]
   /\ UNCHANGED <<alive, nlead, holds>>
 
-\* :363-366 count live others; every other dir with a dead or empty pid is rm -rf'd.
+\* :367-370 count live others; every other dir with a dead or empty pid is rm -rf'd.
 \* The loop is one command block and runs under the lock, so it is one step here.
 LeadCountOthers(a) ==
   /\ alive[a] /\ stage[a] = "published" /\ lock = a
@@ -143,13 +143,13 @@ LeadCountOthers(a) ==
   /\ stage' = [stage EXCEPT ![a] = "counted"]
   /\ UNCHANGED <<alive, lock, holds>>
 
-\* :367 the pid still names us: the claim is ours.
+\* :371 the pid still names us: the claim is ours.
 LeadVerifyOwn(a) ==
   /\ alive[a] /\ stage[a] = "counted" /\ leadpid[a] = a
   /\ stage' = [stage EXCEPT ![a] = "verified"]
   /\ UNCHANGED <<alive, leaddir, leadpid, lock, nlead, holds>>
 
-\* :367 the pid does not name us (the dir was lost): rm -rf, unlock, return 1.
+\* :371 the pid does not name us (the dir was lost): rm -rf, unlock, return 1.
 LeadVerifyFail(a) ==
   /\ alive[a] /\ stage[a] = "counted" /\ leadpid[a] # a
   /\ leaddir' = [leaddir EXCEPT ![a] = FALSE]
@@ -160,7 +160,7 @@ LeadVerifyFail(a) ==
 
 \* Fixed order: the cap test runs under the lock, and a refusal removes the
 \* candidate before the unlock, so no next claimant can count it.
-\* :370-371 nlead < MAX: the place is ours until cleanup; then release the lock.
+\* :374-376 nlead < MAX: the place is ours until cleanup; then release the lock.
 LeadAccept(a) ==
   /\ alive[a] /\ stage[a] = "verified" /\ lock = a /\ nlead[a] < Max
   /\ holds' = holds \cup {a}
@@ -168,7 +168,7 @@ LeadAccept(a) ==
   /\ stage' = [stage EXCEPT ![a] = "holding"]
   /\ UNCHANGED <<alive, leaddir, leadpid, nlead>>
 
-\* :370 nlead >= MAX: rm -rf the candidate, release the lock, return 2 (exit 4).
+\* :374 nlead >= MAX: rm -rf the candidate, release the lock, return 2 (exit 4).
 LeadRefuse(a) ==
   /\ alive[a] /\ stage[a] = "verified" /\ lock = a /\ nlead[a] >= Max
   /\ leaddir' = [leaddir EXCEPT ![a] = FALSE]
@@ -177,8 +177,8 @@ LeadRefuse(a) ==
   /\ stage' = [stage EXCEPT ![a] = "refused"]
   /\ UNCHANGED <<alive, nlead, holds>>
 
-\* :482-512 cleanup: remove only a claim this spawn owns (the lead dir at :511).
-\* The view close/record, launcher removal and view signals (:502-506) touch no
+\* :486-516 cleanup: remove only a claim this spawn owns (the lead dir at :515).
+\* The view close/record, launcher removal and view signals (:506-510) touch no
 \* lead state, and the slot, id claim and lead claim are still released in that
 \* order, so cleanup remains one step.
 LeadRelease(a) ==

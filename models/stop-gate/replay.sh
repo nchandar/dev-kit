@@ -101,7 +101,7 @@ hook; ok "C1: the stop hook holds (additionalContext, rc 0)" '[ $hrc -eq 0 ] && 
 release w1; gate; ok "C1: after the exit row, the mid-run accept is stale" '[ $grc -eq 1 ] && printf "%s" "$out" | grep -q "w1 done, unaccepted"'
 accept w1; gate; ok "C1: a fresh accept clears the gate" '[ $grc -eq 0 ] && [ -z "$out" ]'
 
-echo "## C2 R2: an accept of run 1 never covers run 2 (spawn:478 start row)"
+echo "## C2 R2: an accept of run 1 never covers run 2 (spawn:550 start row)"
 newtask c2; start_plain w1 spawn; wait "$sp"; sp=
 waitfor w1 done; accept w1; gate; ok "C2: run 1 accepted, gate clear" '[ $grc -eq 0 ]'
 start_held w1 spawn; gate; ok "C2: the respawn blocks while it runs" '[ $grc -eq 1 ] && printf "%s" "$out" | grep -q "w1 running"'
@@ -130,7 +130,7 @@ gate; ok "C3b broken order: the window shows done, unaccepted" '[ $grc -eq 1 ] &
 accept w1; gate; ok "C3b broken order: the early accept clears the gate" '[ $grc -eq 0 ]'
 wait "$sp"; sp=; gate; ok "C3b broken order: the exit row then invalidates it (NoFalseBlock)" '[ $grc -eq 1 ] && printf "%s" "$out" | grep -q "w1 done, unaccepted"'
 
-echo "## C4 R4: fail-open only after the 3 blocks (stop-gate:17-27)"
+echo "## C4 R4: fail-open only after the 3 blocks (stop-gate:190,204-226)"
 newtask c4; start_held w1 spawn
 hook; r1=$held; hook; r2=$held; hook; r3=$held; hook; r4=$held; r4rc=$hrc
 ok "C4: the first three stops are held" '[ "$r1$r2$r3" = 111 ]'
@@ -138,7 +138,7 @@ ok "C4: the fourth fails open (rc 0, no hold)" '[ "$r4" -eq 0 ] && [ "$r4rc" -eq
 ok "C4: the fail-open is ledgered" 'rows | grep -q "fail-open"'
 release w1
 
-echo "## C5 timeout: the kill leaves a timeout row and an unaccepted worker (spawn:581,623-630)"
+echo "## C5 timeout: the kill leaves a timeout row and an unaccepted worker (spawn:700-708)"
 newtask c5; FAKE_SLEEP=30 DEVKIT_TIMEOUT=2 FAKE_ID=w1 "$SC/bin/spawn" w1 fake "$SC/brief.md" > "$SC/w1.out" 2>&1 & sp=$!
 waitfor w1 timeout; wait "$sp"; sp=
 ok "C5: status is timeout" '[ "$(status w1)" = timeout ]'
@@ -146,7 +146,7 @@ ok "C5: the timeout row counts as an exit row" 'rows | grep -q "w1 timeout"'
 gate; ok "C5: unaccepted until the parent accepts" '[ $grc -eq 1 ] && printf "%s" "$out" | grep -q "w1 timeout, unaccepted"'
 accept w1; gate; ok "C5: accepting clears it" '[ $grc -eq 0 ]'
 
-echo "## C6 killed row: a signal writes a killed row before the status (spawn:431-437)"
+echo "## C6 killed row: a signal writes a killed row before the status (spawn:493-503)"
 newtask c6; start_held w1 spawn; waitfake w1; sleep 0.2 # sleep-ok: past the :481..:616 window where no killed row exists
 kill -TERM "$sp" 2>/dev/null; wait "$sp" 2>/dev/null; sp=
 waitfor w1 killed; ok "C6: status is killed" '[ "$(status w1)" = killed ]'; echo "  dbg: status=$(status w1) sp=$sp rows=$(rows | tr "\n" "|")"
@@ -154,14 +154,14 @@ ok "C6: the killed row counts as an exit row" 'rows | grep -q "w1 killed"'
 gate; ok "C6: unaccepted until the parent accepts" '[ $grc -eq 1 ] && printf "%s" "$out" | grep -q "w1 killed, unaccepted"'
 accept w1; gate; ok "C6: accepting clears it" '[ $grc -eq 0 ]'
 
-echo "## C7 respawn guard: a respawn is refused while the old spawn's status still says running (spawn:275)"
+echo "## C7 respawn guard: a respawn is refused while the old spawn's status still says running (spawn:322-324)"
 newtask c7; STALL=6 start_plain w1 spawn-stallstatus; waitrow "w1 done"; sleep 0.3 # sleep-ok: the row lands before the status
 ok "C7: status still says running in the exit window" '[ "$(status w1)" = running ]'
 "$SC/bin/spawn" w1 fake "$SC/brief.md" > "$SC/w1b.out" 2>&1; rc=$?
 ok "C7: the second spawn is refused (exit 2, already running)" '[ $rc -eq 2 ] && grep -q "already running" "$SC/w1b.out"'
 wait "$sp"; sp=; waitfor w1 done; ok "C7: the first spawn then publishes status done" '[ "$(status w1)" = done ]'
 
-echo "## C8 the :487..:622 window: a signal before the worker launch leaves no killed row"
+echo "## C8 the :553..:686 window: a signal before the worker launch leaves no killed row"
 newtask c8; STALL=6 start_plain w1 spawn-stallafterstatus; waitfor w1 running; sleep 0.3 # sleep-ok: inside the injected stall
 kill -TERM "$sp" 2>/dev/null; wait "$sp" 2>/dev/null; sp=
 ok "C8: status stays running (no terminal status write)" '[ "$(status w1)" = running ]'
@@ -169,7 +169,7 @@ ok "C8: no killed row is written" '! rows | grep -q "w1 killed"'
 gate; ok "C8: the gate still blocks (unaccepted)" '[ $grc -eq 1 ] && printf "%s" "$out" | grep -q "unaccepted"'
 echo "  note: this is the model's no-row kill (Kill9); it breaks no rule, the gate blocks"
 
-echo "## C9 view rows: an older build's phase-view row is neither an accept nor an exit (spawn:470-479 now uses view.log; reconcile:33)"
+echo "## C9 view rows: an older build's phase-view row is neither an accept nor an exit (spawn:478-483 now uses view.log; reconcile:33)"
 newtask c9; start_plain w1 spawn; wait "$sp"; sp=; waitfor w1 done
 viewrow() { "$SC/bin/ledger" -t "$T" view "$1 $2" "$3"; } # an older build's row, same call shape
 viewrow w1 view-open 'view=herdr window=w1 block=p1 label=w1 · fake · ship'
