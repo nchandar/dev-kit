@@ -9,6 +9,7 @@ pass=0; fail=0
 root=$(mktemp -d); trap 'rm -rf "$root"' EXIT
 HOME_BIN="$here/bin"; TOOLS="$HOME_BIN"
 export VT_MARK="$root/mark"
+export DEVKIT_LEARN_DIR="$root/learn" # a done must queue to a scratch inbox, never the real one
 export VERIFY_TICK=0.02 # watchdog poll resolution: bounds unchanged, each gate invocation stops waiting a full second
 
 # scratch repo on main with copies of the gate tools; prints nothing, sets GT and TD, cds into it.
@@ -16,8 +17,8 @@ export VERIFY_TICK=0.02 # watchdog poll resolution: bounds unchanged, each gate 
 mkrepo() { local d t; d=$(mktemp -d "$root/r.XXXXXX") || return 2; cd "$d" || return 2
   git init -q -b main . && git config user.email t@t && git config user.name t || return 2
   mkdir -p bin tests docs skills/dev-x
-  for t in verify verify-scan ledger run defaults; do cp "$TOOLS/$t" bin/ || return 2; done
-  chmod +x bin/verify bin/verify-scan bin/ledger bin/run
+  for t in verify verify-scan ledger run defaults learn; do cp "$TOOLS/$t" bin/ || return 2; done
+  chmod +x bin/verify bin/verify-scan bin/ledger bin/run bin/learn
   printf '#!/usr/bin/env bash\necho lint-ok\n' > bin/lint-budget
   printf '#!/usr/bin/env bash\necho "ok light"\n' > tests/pitfalls.test.sh
   printf '#!/usr/bin/env bash\necho ran >> "$VT_MARK"\n%s\n' "${RUNALL_BODY:-echo \"a.test.sh   3 passed, 0 failed   1s\"}" > tests/run-all.sh
@@ -81,6 +82,13 @@ flow_gate_edit() { mkrepo || return 2; echo '# touched' >> bin/verify.budget
 flow_ledger_gate_edit() { mkrepo || return 2
   perl -i -pe 's/\[ "\$t" != "\$b" \]/[ "\$t" != "\$t" ]/' bin/ledger || return 2
   grep -q '\[ "\$t" != "\$t" \]' bin/ledger || return 2
+  bin/verify >/dev/null 2>&1; local rc=$?
+  [ $rc -eq 1 ] && [ "$(field 6)" = fail ] && grep -q "gate-edit bin/ledger needs user approval" "$(field 5)"; }
+
+# F2: a gate edit committed on main with no origin must still fail the scan (base = the task's start commit,
+# not the working tree's own HEAD, which is what the scanner's merge-base fallback resolves to here)
+flow_committed_gate_edit() { mkrepo || return 2
+  echo '# neutered' >> bin/ledger; git add -A; git commit -qm neuter || return 2
   bin/verify >/dev/null 2>&1; local rc=$?
   [ $rc -eq 1 ] && [ "$(field 6)" = fail ] && grep -q "gate-edit bin/ledger needs user approval" "$(field 5)"; }
 flow_runner_gate_edit() { mkrepo || return 2; setrun 'echo "a.test.sh   1 passed, 0 failed   1s"'
@@ -165,6 +173,7 @@ ok "A1: a removed assertion makes verify exit 1"    'flow_removed_assertion'
 ok "a gate-file edit is reported"                   'flow_gate_edit'
 ok "A1: a bin/ledger edit with no gate word fails verify" 'flow_ledger_gate_edit'
 ok "A1: a stubbed tests/run-all.sh fails verify"    'flow_runner_gate_edit'
+ok "F2: a gate edit committed on main with no origin still fails" 'flow_committed_gate_edit'
 ok "A8: --waive closes and prints the reason"       'flow_waive'
 ok "A4: a not-run result never closes"              'flow_not_run'
 ok "a flaky suite fails with flaky: <suite>"        'flow_flaky'

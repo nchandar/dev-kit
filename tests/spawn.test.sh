@@ -18,6 +18,7 @@ gate_pass() { local d f; d=$("$ledger" -t "$1" path) && f=$(mktemp) && printf 't
   && mkdir -p "$d/runs" && echo gate > "$d/runs/gate.log" \
   && DEVKIT_GATE_TOKEN_FILE="$f" DEVKIT_GATE_TOKEN=test-token "$ledger" -t "$1" gate-row full "tree $("$verify" tree) 1s" "$d/runs/gate.log" pass; }
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+export DEVKIT_LEARN_DIR="$t/learn" # a done queues learnings: keep them out of the real inbox
 export DEVKIT_VIEW=off DEVKIT_VIEW_CLOSE_DELAY=0
 # one prebuilt scratch repo: each section copies it, so no section builds or mutates a repo the others use.
 # The .gitignore is load-bearing: bin/spawn hashes every untracked file per run, so the harness's own
