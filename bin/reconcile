@@ -77,9 +77,13 @@ case ${1:-} in
   --wait) shift; wait_ "$@"; exit $?;;
   ""|--all)
     [ -d "$TD" ] && ls "$TD"/*/ledger.tsv >/dev/null 2>&1 || { echo "no tasks in this repo. Start one: bin/ledger start <slug>"; exit 0; }
+    cutoff=$(date -u -v-14d +%FT%TZ 2>/dev/null || date -u -d '14 days ago' +%FT%TZ 2>/dev/null)
     for d in "$TD"/*/; do d=${d%/}; id=$(basename "$d"); [ -f "$d/ledger.tsv" ] || continue
       row=$(lastrow "$d"); ph=$(printf '%s' "$row" | cut -f2); dec=$(printf '%s' "$row" | cut -f3)
-      if [ "$ph" = done ]; then [ "${1:-}" = --all ] || continue; state=done; else state=open; fi
+      if [ "$ph" = done ]; then [ "${1:-}" = --all ] || continue; state=done; else
+        state=open
+        if [ -n "$cutoff" ] && [ "$(printf '%s' "$row" | cut -f1)" \< "$cutoff" ]; then state="open stale"; fi
+      fi
       printf '%s  %s  %s: %s  [%s]\n' "$id" "$state" "$ph" "$(data "$dec" 60)" "$(workers "$d")"
     done
     n=$("$here/learn" count 2>/dev/null); [ "${n:-0}" -eq 0 ] || echo "learnings queued: $n (run dev-learn)";;

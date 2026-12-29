@@ -276,4 +276,14 @@ printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" start "reopened" "new tas
 out=$("$rec")
 ok "a later start row reopens a closed task" 'echo "$out" | grep -q "^$F3  open "'
 
+# --- stale: an open task whose newest row is older than 14 days is marked stale
+ST=$("$ledger" start stale-mark "s"); STD=$("$ledger" -t "$ST" path)
+old=$(date -u -v-20d +%FT%TZ 2>/dev/null || date -u -d '20 days ago' +%FT%TZ 2>/dev/null)
+printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$old" note "old note" "reason" "" "" >> "$STD/ledger.tsv"
+out=$("$rec")
+ok "an open task with a 20-day-old newest row is marked stale" 'echo "$out" | grep -q "^$ST  open stale "'
+fresh=$("$ledger" start fresh-mark "s")
+out=$("$rec")
+ok "a freshly written open task is not stale" 'echo "$out" | grep -q "^$fresh  open  " && ! echo "$out" | grep -q "^$fresh  open stale "'
+
 echo "$pass passed, $fail failed"; [ $fail -eq 0 ]
