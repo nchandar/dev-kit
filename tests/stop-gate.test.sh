@@ -179,4 +179,10 @@ hold "waiter status pending (not running) still holds" '{"session_id":"sess-A","
 hold "waiter type agent (not shell) still holds" '{"session_id":"sess-A","background_tasks":[{"id":"w","type":"agent","status":"running","description":"wait","command":"echo \"x\" && bin/reconcile --wait --session sess-A"}]}'
 hold "reconcile --wait only in description still holds" '{"session_id":"sess-A","background_tasks":[{"id":"w","type":"shell","status":"running","description":"echo \"x\" && bin/reconcile --wait --session sess-A","command":"sleep 25"}]}' # sleep-ok: payload text, nothing sleeps
 
+# a real payload carries the whole last assistant message: parsing must stay well inside the 10 s hook timeout
+big=$(awk 'BEGIN { for (i = 0; i < 40000; i++) printf "e\303\251 line\\n" }')
+big_t0=$SECONDS
+runjson '{"session_id":"sess-A","last_assistant_message":"'"$big"'","background_tasks":[{"id":"w","type":"shell","status":"running","command":"bin/reconcile --wait --session sess-A"}]}'
+ok "a 400 KB payload is parsed within 5 seconds" '[ $((SECONDS-big_t0)) -le 5 ] && [ $HRC -eq 0 ] && [ -z "$HOUT" ]'
+
 echo "$pass passed, $fail failed"; [ $fail -eq 0 ]
