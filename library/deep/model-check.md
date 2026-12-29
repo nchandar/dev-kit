@@ -15,7 +15,7 @@
 6. Run plain TLC before any chart (Java 11+; checked on 27; `tla2tools.jar` from the TLA+ releases page):
 
    ```sh
-   java -XX:+UseParallelGC -cp "${TLA2TOOLS:-$HOME/.local/share/tla/tla2tools.jar}" tlc2.TLC -workers 1 -deadlock -config SPEC.cfg SPEC.tla
+   java -XX:+UseParallelGC -cp "${TLA2TOOLS:-$HOME/.local/share/tla/tla2tools.jar}" tlc2.TLC -metadir "$(mktemp -d)" -workers 1 -deadlock -config SPEC.cfg SPEC.tla
    ```
 
    Quote the real line: "No error has been found" or the invariant TLC names. No Java or jar: report blocked and ask; do not install unasked. Terminal states are not deadlocks, hence `-deadlock`. Spec too big to exhaust: run it under a time quota, `timeout 60 java ... tlc2.TLC -simulate num=1000 -seed N -depth D -config SPEC.cfg SPEC.tla` (`num` bounds the traces; without it nothing prints until the quota), record the seed and depth, and never report a simulate pass as holds: it samples behaviors.
