@@ -32,6 +32,7 @@ while IFS= read -r line || [ -n "$line" ]; do
 done < "$record"
 [ -n "$sync" ] || die "record has no sync="
 [ -n "$files" ] || die "record has no files="
+case "$sync" in *$'\r') die "record has CRLF line endings";; esac
 git -C "$root" cat-file -e "$sync^{commit}" 2>/dev/null || die "unknown sync sha: $sync"
 
 changed=

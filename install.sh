@@ -46,7 +46,11 @@ except ValueError:
     print("skip"); sys.exit()
 except OSError:
     print("skip"); sys.exit()
+if not isinstance(cfg, dict):
+    print("skip"); sys.exit()
 exp = cfg.setdefault("experimental", {})
+if not isinstance(exp, dict):
+    print("skip"); sys.exit()
 if "todo" in exp:
     print("same"); sys.exit()
 exp["todo"] = True
@@ -60,7 +64,7 @@ except OSError:
 os.replace(tmp, real)
 print("set")
 PY
-)
+) || res=skip
     case $res in
       set) echo "opencode: enabled experimental.todo in $oc_cfg; apply it with: opencode service restart";;
       skip) echo "opencode: $oc_cfg has comments or is not plain JSON, left untouched; $hint";;

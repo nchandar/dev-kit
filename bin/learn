@@ -57,6 +57,9 @@ case $cmd in
       END { print q + 0 > cnt }' "$S" > "$S.new" && mv "$S.new" "$S"
     echo "queued $(cat "$cnt")";;
   done)
+    depth=${DEVKIT_DEPTH:-0}
+    case $depth in ''|*[!0-9]*) echo "learn: a worker (DEVKIT_DEPTH=${DEVKIT_DEPTH:-unset}) must not record learn outcomes; the parent records them at closeout" >&2; exit 3;; esac
+    [ "$((10#$depth))" -eq 0 ] || { echo "learn: a worker (DEVKIT_DEPTH=$depth) must not record learn outcomes; the parent records them at closeout" >&2; exit 3; }
     id=${1:-}; out=${2:-}
     case $id in ''|*[!0-9]*) die "usage: learn done <id> promoted|dropped";; esac
     case $out in promoted|dropped) ;; *) die "outcome must be promoted or dropped";; esac
@@ -67,7 +70,7 @@ case $cmd in
     S=$from/tasks/$task/state.md
     if [ -f "$S" ]; then
       box=x; [ "$out" = dropped ] && box=-
-      awk -v pre="- [~] $lesson | scope: " -v box="$box" 'index($0, pre) == 1 { $0 = "- [" box "] " substr($0, 7) } { print }' "$S" > "$S.new" && mv "$S.new" "$S"
+      pre="- [~] $lesson | scope: " awk -v box="$box" 'index($0, ENVIRON["pre"]) == 1 { $0 = "- [" box "] " substr($0, 7) } { print }' "$S" > "$S.new" && mv "$S.new" "$S"
     fi
     echo "learning $id $out";;
   *) die "usage: learn queue|list|count|done";;

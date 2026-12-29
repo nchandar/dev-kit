@@ -74,8 +74,9 @@ printf 'sync=%s\nfiles=x.txt' "$fs" > "$t/nonl.env"
 out=$("$drift" "$t/nonl.env" --repo "$fresh" 2>&1); rc=$?
 ok "last line without a newline is read" '[ $rc -eq 0 ] && [ "$out" = in-sync ]'
 printf 'sync=%s\r\nfiles=x.txt\r\n' "$fs" > "$t/crlf.env"
-"$drift" "$t/crlf.env" --repo "$fresh" >/dev/null 2>&1; rc=$?
+out=$("$drift" "$t/crlf.env" --repo "$fresh" 2>&1); rc=$?
 ok "CRLF record never reads as in-sync" '[ $rc -ne 0 ]'
+ok "CRLF record: error names the line endings, not the sha" '[ $rc -eq 2 ] && echo "$out" | grep -qi "CRLF" && ! echo "$out" | grep -qi "unknown sync"'
 printf 'sync=%s\nfiles x.txt\n' "$fs" > "$t/noeq.env"
 "$drift" "$t/noeq.env" --repo "$fresh" >/dev/null 2>&1; rc=$?
 ok "a line without = is a bad record: exits 2" '[ $rc -eq 2 ]'
