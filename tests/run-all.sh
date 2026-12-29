@@ -71,6 +71,11 @@ print_suite() { # nn path: one line in today's format, FAIL lines indented below
   if [ -f "$tmp/$1.rc" ]; then
     summary=$(tail -n 1 "$tmp/$1.out" 2>/dev/null)
     secs=$(cat "$tmp/$1.secs" 2>/dev/null); [ -n "$secs" ] || secs=0
+    rc=$(cat "$tmp/$1.rc" 2>/dev/null)
+    case $rc in
+      ''|0) ;;
+      *) summary="$summary (exit $rc)"; fail=1;;
+    esac
   else # the worker died before writing its exit code
     summary="missing rc"; secs=0
   fi
