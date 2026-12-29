@@ -162,7 +162,21 @@ ok "background_tasks absent holds as today" '[ $HRC -eq 0 ] && printf "%s" "$HOU
 long=$(printf '%1000s' '' | tr ' ' x)
 hold "truncated background_tasks array"  '{"session_id":"sess-A","background_tasks":[{"id":"x","type":"shell","status":"running","command":"bin/reconcile --wait'
 hold "background_tasks key with no brackets" '{"session_id":"sess-A","background_tasks":}'
-hold "a command containing a bracket"    '{"session_id":"sess-A","background_tasks":[{"id":"x","type":"shell","status":"running","description":"odd","command":"echo ]"},{"id":"w","type":"shell","status":"running","description":"wait","command":"bin/reconcile --wait --session sess-A"}]}'
 hold "a very long command"               "{\"session_id\":\"sess-A\",\"background_tasks\":[{\"id\":\"x\",\"type\":\"shell\",\"status\":\"running\",\"command\":\"$long\"}]}"
+
+# a waiter beside a task whose command contains ] } { or escaped quotes still wakes the agent
+rm -f "$CNT"; echo 2 > "$CNT"
+runjson '{"session_id":"sess-A","background_tasks":[{"id":"x","type":"shell","status":"running","description":"odd","command":"echo ]"},{"id":"w","type":"shell","status":"running","description":"wait","command":"bin/reconcile --wait --session sess-A"}]}'
+ok "a command containing a bracket beside a waiter still ends the turn silently" '[ $HRC -eq 0 ] && [ -z "$HOUT" ] && [ ! -s "$HERR" ] && [ "$(cat "$CNT")" = 2 ]'
+rm -f "$CNT"; echo 2 > "$CNT"
+runjson '{"session_id":"sess-A","background_tasks":[{"id":"a","type":"shell","status":"running","description":"odd ] } { \"quote\"","command":"echo ] } { \"x\""},{"id":"w","type":"shell","status":"running","description":"Wait for workers","command":"DEVKIT_WAIT=3600 bin/reconcile --wait --session sess-A"}]}'
+ok "brackets, braces and escaped quotes in another task still end the turn silently" '[ $HRC -eq 0 ] && [ -z "$HOUT" ] && [ ! -s "$HERR" ] && [ "$(cat "$CNT")" = 2 ]'
+rm -f "$CNT"; echo 2 > "$CNT"
+runjson '{"session_id":"sess-A","background_tasks":[{"id":"w","type":"shell","status":"running","description":"Wait for workers","command":"echo \"pre\" && DEVKIT_WAIT=3600 bin/reconcile --wait --session sess-A"}]}'
+ok "waiter whose own command has an escaped quote before reconcile --wait ends the turn silently" '[ $HRC -eq 0 ] && [ -z "$HOUT" ] && [ ! -s "$HERR" ] && [ "$(cat "$CNT")" = 2 ]'
+hold "no background_tasks key still holds" '{"session_id":"sess-A","description":"bin/reconcile --wait"}'
+hold "waiter status pending (not running) still holds" '{"session_id":"sess-A","background_tasks":[{"id":"w","type":"shell","status":"pending","description":"wait","command":"echo \"x\" && bin/reconcile --wait --session sess-A"}]}'
+hold "waiter type agent (not shell) still holds" '{"session_id":"sess-A","background_tasks":[{"id":"w","type":"agent","status":"running","description":"wait","command":"echo \"x\" && bin/reconcile --wait --session sess-A"}]}'
+hold "reconcile --wait only in description still holds" '{"session_id":"sess-A","background_tasks":[{"id":"w","type":"shell","status":"running","description":"echo \"x\" && bin/reconcile --wait --session sess-A","command":"sleep 25"}]}' # sleep-ok: payload text, nothing sleeps
 
 echo "$pass passed, $fail failed"; [ $fail -eq 0 ]
