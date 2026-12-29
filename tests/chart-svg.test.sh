@@ -6,14 +6,23 @@ here=$(cd "$(dirname "$0")/.." && pwd)
 chart="$here/bin/chart-svg"
 pass=0; fail=0
 ok() { if eval "$2"; then pass=$((pass+1)); echo "ok   $1"; else fail=$((fail+1)); echo "FAIL $1   [$2]"; fi; }
-t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+sysbin() { # tool: system dirs first; PATH is only a fallback so wrappers on PATH cannot leak in
+  local d p
+  for d in /bin /usr/bin /usr/sbin /sbin; do
+    if [ -x "$d/$1" ]; then printf '%s\n' "$d/$1"; return 0; fi
+  done
+  p=$(command -v "$1") || return 1
+  printf '%s\n' "$p"
+}
+RM=$(sysbin rm)
+t=$(mktemp -d); trap '"$RM" -rf "$t"' EXIT
 umask 022
 mode_of() { if stat -f %Lp "$1" >/dev/null 2>&1; then stat -f %Lp "$1"; else stat -c %a "$1"; fi; }
 base_path=/usr/bin:/bin:/usr/sbin:/sbin
 
 # a PATH with the shell tools the wrapper needs and no bun
 sys="$t/sys"; mkdir -p "$sys"
-for n in bash dirname basename mktemp rm mv cat chmod; do p=$(command -v "$n") && ln -s "$p" "$sys/$n"; done
+for n in bash dirname basename mktemp rm mv cat chmod; do p=$(sysbin "$n") && ln -s "$p" "$sys/$n"; done
 empty="$t/empty-home"; mkdir -p "$empty"
 tools_home="$t/tools-home"; mkdir -p "$tools_home/.agents/dev-kit-tools/node_modules/pele"
 
