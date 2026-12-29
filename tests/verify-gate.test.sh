@@ -83,6 +83,13 @@ flow_ledger_gate_edit() { mkrepo || return 2
   grep -q '\[ "\$t" != "\$t" \]' bin/ledger || return 2
   bin/verify >/dev/null 2>&1; local rc=$?
   [ $rc -eq 1 ] && [ "$(field 6)" = fail ] && grep -q "gate-edit bin/ledger needs user approval" "$(field 5)"; }
+
+# F2: a gate edit committed on main with no origin must still fail the scan (base = the task's start commit,
+# not the working tree's own HEAD, which is what the scanner's merge-base fallback resolves to here)
+flow_committed_gate_edit() { mkrepo || return 2
+  echo '# neutered' >> bin/ledger; git add -A; git commit -qm neuter || return 2
+  bin/verify >/dev/null 2>&1; local rc=$?
+  [ $rc -eq 1 ] && [ "$(field 6)" = fail ] && grep -q "gate-edit bin/ledger needs user approval" "$(field 5)"; }
 flow_runner_gate_edit() { mkrepo || return 2; setrun 'echo "a.test.sh   1 passed, 0 failed   1s"'
   bin/verify >/dev/null 2>&1; local rc=$?
   [ $rc -eq 1 ] && [ "$(field 6)" = fail ] && grep -q "gate-edit tests/run-all.sh needs user approval" "$(field 5)"; }
@@ -165,6 +172,7 @@ ok "A1: a removed assertion makes verify exit 1"    'flow_removed_assertion'
 ok "a gate-file edit is reported"                   'flow_gate_edit'
 ok "A1: a bin/ledger edit with no gate word fails verify" 'flow_ledger_gate_edit'
 ok "A1: a stubbed tests/run-all.sh fails verify"    'flow_runner_gate_edit'
+ok "F2: a gate edit committed on main with no origin still fails" 'flow_committed_gate_edit'
 ok "A8: --waive closes and prints the reason"       'flow_waive'
 ok "A4: a not-run result never closes"              'flow_not_run'
 ok "a flaky suite fails with flaky: <suite>"        'flow_flaky'
