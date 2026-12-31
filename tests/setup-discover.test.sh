@@ -9,6 +9,8 @@ here=$(cd "$(dirname "$0")/.." && pwd)
 pass=0; fail=0
 ok() { if eval "$2"; then pass=$((pass+1)); echo "ok   $1"; else fail=$((fail+1)); echo "FAIL $1   [$2]"; fi; }
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+unset DEVKIT_DIR DEVKIT_TASK DEVKIT_SETTINGS
+export DEVKIT_DIR="$t/nodevkit"
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_NOSYSTEM=1
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 for i in 0 1 2 3 4 5 6 7 8 9; do unset "GIT_CONFIG_KEY_$i" "GIT_CONFIG_VALUE_$i"; done
@@ -19,6 +21,8 @@ base_path=/usr/bin:/bin:/usr/sbin:/sbin
 kit="$t/dev-kit"
 mkdir -p "$kit/bin" "$kit/skills/dev-sync"
 cp "$here/bin/setup" "$kit/bin/setup"
+cp "$here/bin/settings" "$here/bin/ledger" "$kit/bin/"; chmod +x "$kit/bin/settings" "$kit/bin/ledger"
+cp "$here/settings.conf" "$kit/settings.conf"
 printf '# dev-sync\n' > "$kit/skills/dev-sync/SKILL.md"
 git -C "$kit" init -q -b main
 git -C "$kit" add -A
@@ -35,7 +39,8 @@ for n in claude codex opencode bun java; do fake "$n" ':'; done
 
 base_home() { # dest: every skills root linked, so --apply offers no installer of its own
   h=$1
-  mkdir -p "$h/.claude/skills" "$h/.codex/skills" "$h/.agents/skills" "$t/foreign/skills/dev-foreign"
+  mkdir -p "$h/.claude/skills" "$h/.codex/skills" "$h/.agents/skills" "$t/foreign/skills/dev-foreign" "$h/.config/dev-kit"
+  printf 'view = off\n' > "$h/.config/dev-kit/settings.conf"
   printf '# dev-foreign\n' > "$t/foreign/skills/dev-foreign/SKILL.md"
   [ -d "$t/foreign/.git" ] || { git -C "$t/foreign" init -q -b main; git -C "$t/foreign" add -A; git -C "$t/foreign" commit -qm base; }
   ln -s "$kit" "$h/.agents/dev-kit"

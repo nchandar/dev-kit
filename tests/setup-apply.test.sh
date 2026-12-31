@@ -17,10 +17,13 @@ sysbin() { # tool: system dirs first; PATH is only a fallback so wrappers on PAT
 }
 RM=$(sysbin rm)
 t=$(mktemp -d); trap '"$RM" -rf "$t"' EXIT
+unset DEVKIT_DIR DEVKIT_TASK DEVKIT_SETTINGS
+export DEVKIT_DIR="$t/nodevkit"
 # a private clean repo with no upstream: sync never reaches the caller's tree or a network remote
 kit="$t/dev-kit"; setup="$kit/bin/setup"
 mkdir -p "$kit"
 cp -R "$src/bin" "$src/skills" "$src/library" "$src/opencode" "$kit/"
+cp "$src/settings.conf" "$kit/settings.conf"
 cp "$src/install.sh" "$kit/install.sh"; chmod +x "$kit/install.sh"
 git -C "$kit" init -q -b main
 git -C "$kit" add -A
@@ -124,7 +127,8 @@ make_ready_home() { # dest: links + tools present, settings behind a symlink, to
   h=$1
   mkdir -p "$h/.claude/skills" "$h/.agents/skills" "$h/.agents/dev-kit-tools/node_modules/pele" \
     "$h/.local/share/tla" "$h/.bun/install/global/node_modules/tlachart/src" "$h/.bun/bin" \
-    "$h/.config/opencode" "$h/dotfiles"
+    "$h/.config/opencode" "$h/.config/dev-kit" "$h/dotfiles"
+  printf 'view = off\n' > "$h/.config/dev-kit/settings.conf"
   ln -s "$kit" "$h/.agents/dev-kit"
   for d in "$kit"/skills/dev-*; do
     ln -s "$d" "$h/.claude/skills/${d##*/}"
@@ -174,7 +178,8 @@ printf '#!/bin/bash\necho Darwin\n' > "$darwinbin/uname"; chmod +x "$darwinbin/u
 
 sec_fresh() {
   # --- fresh HOME: yes accepts every prompt and the fakes install in order
-  H="$t/fresh"; mkdir -p "$H" "$t/inst1"; log="$t/t1.log"; : > "$log"
+  H="$t/fresh"; mkdir -p "$H" "$t/inst1" "$H/.config/dev-kit"; log="$t/t1.log"; : > "$log"
+  printf 'view = off\n' > "$H/.config/dev-kit/settings.conf"
   yes | run_apply "$H" "$fb:$t/inst1:$base_path" "$log" "$t/inst1" > "$t/fresh.out" 2>&1; rc=$?
   ok "fresh: exits 0" '[ $rc -eq 0 ]'
   ok "fresh: final verdict ready" '[ "$(tail -n 1 "$t/fresh.out")" = "verdict: ready" ]'
@@ -236,6 +241,8 @@ sec_n() {
   ok "n: no links created" '[ ! -L "$H3/.agents/dev-kit" ]'
   ok "n: no bun, no tlachart" '[ ! -d "$H3/.bun" ]'
   ok "n: no settings file" '[ ! -e "$H3/.claude/settings.json" ]'
+  ok "n: the settings line says run /dev-setup" 'grep -q "missing  settings  run /dev-setup" "$t/t3.out"'
+  ok "n: apply never writes the computer settings file" '[ ! -e "$H3/.config/dev-kit/settings.conf" ]'
   ok "n: no opencode config" '[ ! -e "$H3/.config/opencode" ]'
   ok "n: no jar" '[ ! -e "$H3/.local/share/tla/tla2tools.jar" ]'
   ok "n: no backup" '[ "$(backups "$H3")" = 0 ]'

@@ -61,7 +61,24 @@ ok "symlinked config: no temp file is left"  '[ ! -e "$t/oc/link/dotfiles/openco
 # opencode command: one /dev-mode entry in the picker, linked to the repo's command file
 cmd() { echo "$t/oc/$1/.config/opencode/commands/dev-mode.md"; }
 old() { echo "$t/oc/$1/.config/opencode/commands/dev.md"; }
+cmdset() { echo "$t/oc/$1/.config/opencode/commands/dev-setup.md"; }
 ok "the /dev-mode command links to the repo file"  '[ "$(readlink "$(cmd fresh)")" = "$here/opencode/commands/dev-mode.md" ] && [ -f "$(cmd fresh)" ]'
+ok "the /dev-setup command links beside dev-mode in opencode" '[ "$(readlink "$(cmdset fresh)")" = "$here/opencode/commands/dev-setup.md" ] && [ -f "$(cmdset fresh)" ]'
+ok "the dev-setup command names /dev-setup and \$ARGUMENTS" 'grep -q "^description: dev-kit:" "$(cmdset fresh)" && grep -q "setup-computer" "$(cmdset fresh)" && grep -q "\$ARGUMENTS" "$(cmdset fresh)"'
+before=$(readlink "$(cmdset fresh)"); HOME="$t/oc/fresh" "$inst" >/dev/null 2>&1
+ok "rerun keeps the dev-setup command link unchanged" '[ -n "$before" ] && [ "$(readlink "$(cmdset fresh)")" = "$before" ]'
+mkdir -p "$t/oc/realset/.config/opencode/commands"; echo mine > "$(cmdset realset)"; HOME="$t/oc/realset" "$inst" >/dev/null 2>&1
+ok "a real opencode dev-setup command file is never replaced" '[ ! -L "$(cmdset realset)" ] && grep -qx mine "$(cmdset realset)"'
+mkdir -p "$t/oc/staleset/.config/opencode/commands"; ln -s /tmp "$(cmdset staleset)"; HOME="$t/oc/staleset" "$inst" >/dev/null 2>&1
+ok "a stale opencode dev-setup symlink is re-pointed" '[ "$(readlink "$(cmdset staleset)")" = "$here/opencode/commands/dev-setup.md" ]'
+# claude commands: dev-setup is linked there too, symlinks only
+ok "the /dev-setup command links into ~/.claude/commands" '[ "$(readlink "$t/.claude/commands/dev-setup.md")" = "$here/opencode/commands/dev-setup.md" ] && [ -f "$t/.claude/commands/dev-setup.md" ]'
+Hc1="$t/claude-cmd-real"; mkdir -p "$Hc1/.claude/commands"; echo mine > "$Hc1/.claude/commands/dev-setup.md"
+HOME="$Hc1" "$inst" >/dev/null 2>&1; rc=$?
+ok "a real ~/.claude/commands/dev-setup.md is never replaced" '[ $rc -eq 0 ] && [ ! -L "$Hc1/.claude/commands/dev-setup.md" ] && grep -qx mine "$Hc1/.claude/commands/dev-setup.md"'
+Hc2="$t/claude-cmd-link"; mkdir -p "$Hc2/.claude/commands"; ln -s /tmp "$Hc2/.claude/commands/dev-setup.md"
+HOME="$Hc2" "$inst" >/dev/null 2>&1
+ok "a stale claude dev-setup symlink is re-pointed" '[ "$(readlink "$Hc2/.claude/commands/dev-setup.md")" = "$here/opencode/commands/dev-setup.md" ]'
 before=$(readlink "$(cmd fresh)"); HOME="$t/oc/fresh" "$inst" >/dev/null 2>&1
 ok "rerun keeps the command link unchanged"  '[ -n "$before" ] && [ "$(readlink "$(cmd fresh)")" = "$before" ]'
 mkdir -p "$t/oc/real/.config/opencode/commands"; echo mine > "$(cmd real)"; HOME="$t/oc/real" "$inst" >/dev/null 2>&1

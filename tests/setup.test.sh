@@ -6,10 +6,14 @@ src=$(cd "$(dirname "$0")/.." && pwd)
 pass=0; fail=0
 ok() { if eval "$2"; then pass=$((pass+1)); echo "ok   $1"; else fail=$((fail+1)); echo "FAIL $1   [$2]"; fi; }
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+unset DEVKIT_DIR DEVKIT_TASK DEVKIT_SETTINGS
+export DEVKIT_DIR="$t/nodevkit"
 # a private clean repo: the sync section must not depend on the caller's tree state or remotes
 kit="$t/dev-kit"; setup="$kit/bin/setup"
 mkdir -p "$kit/bin" "$kit/library"
 cp "$src/bin/setup" "$kit/bin/setup"
+cp "$src/bin/settings" "$src/bin/ledger" "$kit/bin/"; chmod +x "$kit/bin/settings" "$kit/bin/ledger"
+cp "$src/settings.conf" "$kit/settings.conf"
 cp "$src/library/setup.pins" "$kit/library/setup.pins"
 cp -R "$src/skills" "$kit/skills"
 git -C "$kit" init -q -b main
@@ -20,7 +24,7 @@ base_path=/usr/bin:/bin:/usr/sbin:/sbin  # no ~/.bun/bin, no user tools; every f
 # --- fake binaries: core versions are controlled, optional tools are presence-only
 fb="$t/bin"; mkdir -p "$fb"
 fake() { { printf '#!/bin/bash\n'; printf '%s\n' "$2"; } > "$fb/$1"; chmod +x "$fb/$1"; }
-fake bash 'case "${1:-}" in --version) echo "GNU bash, version 5.2.15(1)-release (test)";; *) exit 1;; esac'
+fake bash 'case "${1:-}" in --version) echo "GNU bash, version 5.2.15(1)-release (test)";; *) exec /bin/bash "$@";; esac'
 fake git 'case "${1:-}" in --version) echo "git version 2.43.0";; *) exec /usr/bin/git "$@";; esac'
 fake perl 'echo "This is perl 5, version 34, subversion 1 (v5.34.1)"'
 PY=$(command -v python3); [ -n "$PY" ] || PY=/usr/bin/python3
@@ -31,7 +35,8 @@ fake opencode 'case "${1:-} ${2:-}" in "service status") echo "http://127.0.0.1:
 # --- a fully set HOME: links, target, Stop-gate, jar, pele and tlachart at ~/.bun/bin
 H="$t/home"
 mkdir -p "$H/.claude/skills" "$H/.agents/skills" "$H/.local/share/tla" "$H/.agents/dev-kit-tools/node_modules/pele"
-mkdir -p "$H/.bun/bin" "$H/.bun/install/global/node_modules/tlachart/src/cli" "$H/.config/opencode"
+mkdir -p "$H/.bun/bin" "$H/.bun/install/global/node_modules/tlachart/src/cli" "$H/.config/opencode" "$H/.config/dev-kit"
+printf 'view = off\n' > "$H/.config/dev-kit/settings.conf"
 ln -s "$kit" "$H/.agents/dev-kit"
 for d in "$kit"/skills/dev-*; do ln -s "$d" "$H/.claude/skills/${d##*/}"; ln -s "$d" "$H/.agents/skills/${d##*/}"; done
 printf '%s\n' '{"experimental":{"todo":true}}' > "$H/.config/opencode/opencode.jsonc"
@@ -72,8 +77,10 @@ mkdir -p "$t/fresh/.agents/skills"  # codex/opencode links, so a faked CLI in a 
 for d in "$kit"/skills/dev-*; do ln -s "$d" "$t/fresh/.agents/skills/${d##*/}"; done
 HOME="$t/fresh" PATH="$t/empty" /bin/bash "$setup" > "$t/fresh.out" 2>&1; rc=$?
 ok "fresh HOME: exits 1" '[ $rc -eq 1 ]'
-for n in bash git perl cli; do ok "fresh HOME: missing $n listed" "grep -q '^missing  $n  ' '$t/fresh.out'"; done
-ok "fresh HOME: verdict counts the four" 'grep -qx "verdict: 4 missing" "$t/fresh.out"'
+for n in bash git perl cli settings; do ok "fresh HOME: missing $n listed" "grep -q '^missing  $n  ' '$t/fresh.out'"; done
+ok "fresh HOME: settings hint names /dev-setup" 'grep -qx "missing  settings  run /dev-setup" "$t/fresh.out"'
+ok "fresh HOME: verdict counts the five" 'grep -qx "verdict: 5 missing" "$t/fresh.out"'
+mkdir -p "$t/fresh/.config/dev-kit"; printf 'view = off\n' > "$t/fresh/.config/dev-kit/settings.conf"
 
 # --- fully set HOME: ready, exits 0
 run "$H" "$fb:$base_path" "$t/ready.out"; rc=$?
@@ -209,6 +216,7 @@ ok  bash  5.2.15
 ok  git  2.43.0
 ok  perl  present
 ok  cli  claude codex opencode
+ok  settings  configured
 [tools]
 ok  python3  found
 ok  herdr  found
@@ -235,6 +243,15 @@ skipped  sync:dev-kit  no upstream
 verdict: ready
 EOF
 golden "golden: all present" 0 "$t/want-all" "$H" "$fb:$base_path"
+
+# --- settings line: exists and passes settings check is ok; invalid or absent is missing with /dev-setup
+Hg="$t/home-badset"; copy_home "$H" "$Hg"; printf 'feature.speed-gate = maybe\n' > "$Hg/.config/dev-kit/settings.conf"
+run "$Hg" "$fb:$base_path" "$t/badset.out"; rc=$?
+ok "bad computer settings: exits 1" '[ $rc -eq 1 ]'
+ok "bad computer settings: reported missing with /dev-setup" 'grep -qx "missing  settings  run /dev-setup" "$t/badset.out"'
+Hm="$t/home-noset"; copy_home "$H" "$Hm"; rm -f "$Hm/.config/dev-kit/settings.conf"
+run "$Hm" "$fb:$base_path" "$t/noset.out"; rc=$?
+ok "missing computer file: reported missing with /dev-setup" '[ $rc -eq 1 ] && grep -qx "missing  settings  run /dev-setup" "$t/noset.out"'
 
 pnoh="$t/bin-noherdr"; mkdir -p "$pnoh"
 for f in "$fb"/*; do case ${f##*/} in herdr) ;; *) ln -s "$f" "$pnoh/${f##*/}";; esac; done

@@ -7,6 +7,8 @@ here=$(cd "$(dirname "$0")/.." && pwd)
 pass=0; fail=0
 ok() { if eval "$2"; then pass=$((pass+1)); echo "ok   $1"; else fail=$((fail+1)); echo "FAIL $1   [$2]"; fi; }
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+unset DEVKIT_DIR DEVKIT_TASK DEVKIT_SETTINGS
+export DEVKIT_DIR="$t/nodevkit"
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_NOSYSTEM=1
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 for i in 0 1 2 3 4 5 6 7 8 9; do unset "GIT_CONFIG_KEY_$i" "GIT_CONFIG_VALUE_$i"; done
@@ -17,6 +19,8 @@ base_path=/usr/bin:/bin:/usr/sbin:/sbin
 kit="$t/dev-kit"
 mkdir -p "$kit/bin" "$kit/skills/dev-sync"
 cp "$here/bin/setup" "$kit/bin/setup"
+cp "$here/bin/settings" "$here/bin/ledger" "$kit/bin/"; chmod +x "$kit/bin/settings" "$kit/bin/ledger"
+cp "$here/settings.conf" "$kit/settings.conf"
 printf '# dev-sync\n' > "$kit/skills/dev-sync/SKILL.md"
 git -C "$kit" init -q -b main
 git -C "$kit" add -A
@@ -39,10 +43,11 @@ fake perl 'echo "This is perl 5, version 34, subversion 1 (v5.34.1)"'
 for n in codex bun java; do fake "$n" ':'; done
 export FAKE_LOG="$t/git.log"; : > "$FAKE_LOG"
 
-base_home() { # dest: links complete, optional tools present, no settings/opencode
+base_home() { # dest: links complete, optional tools present, no opencode
   h=$1
   mkdir -p "$h/.agents/skills" "$h/.claude/skills" "$h/.codex/skills" \
-    "$h/.local/share/tla" "$h/.agents/dev-kit-tools/node_modules/pele" "$h/.bun/bin"
+    "$h/.local/share/tla" "$h/.agents/dev-kit-tools/node_modules/pele" "$h/.bun/bin" "$h/.config/dev-kit"
+  printf 'view = off\n' > "$h/.config/dev-kit/settings.conf"
   : > "$h/.local/share/tla/tla2tools.jar"
   ln -s "$kit" "$h/.agents/dev-kit"
   ln -s "$kit/skills/dev-sync" "$h/.agents/skills/dev-sync"
@@ -276,6 +281,8 @@ git init -q --bare -b main "$t/remotes/kitpull.git"
 git init -q -b main "$kseed"
 mkdir -p "$kseed/bin" "$kseed/skills/dev-sync"
 cp "$here/bin/setup" "$kseed/bin/setup"
+cp "$here/bin/settings" "$here/bin/ledger" "$kseed/bin/"; chmod +x "$kseed/bin/settings" "$kseed/bin/ledger"
+cp "$here/settings.conf" "$kseed/settings.conf"
 cp "$here/install.sh" "$kseed/install.sh"; chmod +x "$kseed/install.sh"
 printf '# dev-sync\n' > "$kseed/skills/dev-sync/SKILL.md"
 git -C "$kseed" remote add origin "$t/remotes/kitpull.git"
@@ -284,7 +291,8 @@ local="$t/local/kitpull"; clone_repo kitpull "$local"
 w="$t/seed/kitpull"; mkdir -p "$w/skills/dev-new"; printf '# dev-new\n' > "$w/skills/dev-new/SKILL.md"
 git -C "$w" add -A; git -C "$w" commit -qm "new skill"; git -C "$w" push -q origin HEAD
 H="$t/home-pull"
-mkdir -p "$H/.agents/skills" "$H/.claude/skills" "$H/.codex/skills"
+mkdir -p "$H/.agents/skills" "$H/.claude/skills" "$H/.codex/skills" "$H/.config/dev-kit"
+printf 'view = off\n' > "$H/.config/dev-kit/settings.conf"
 ln -s "$local" "$H/.agents/dev-kit"
 ln -s "$local/skills/dev-sync" "$H/.agents/skills/dev-sync"
 yes | HOME="$H" PATH="$fb:$base_path" /bin/bash "$local/bin/setup" --apply > "$t/pull.out" 2>&1; rc=$?
@@ -300,6 +308,8 @@ git init -q --bare -b main "$t/remotes/kitfrozen.git"
 git init -q -b main "$kseed"
 mkdir -p "$kseed/bin" "$kseed/skills/dev-sync"
 cp "$here/bin/setup" "$kseed/bin/setup"
+cp "$here/bin/settings" "$here/bin/ledger" "$kseed/bin/"; chmod +x "$kseed/bin/settings" "$kseed/bin/ledger"
+cp "$here/settings.conf" "$kseed/settings.conf"
 printf '# dev-sync\n' > "$kseed/skills/dev-sync/SKILL.md"
 git -C "$kseed" remote add origin "$t/remotes/kitfrozen.git"
 git -C "$kseed" add -A; git -C "$kseed" commit -qm base; git -C "$kseed" push -q -u origin main
@@ -308,7 +318,8 @@ printf '#!/usr/bin/env bash\necho NEW-CODE-RAN >&2\nexit 9\n' > "$kseed/bin/setu
 git -C "$kseed" add -A; git -C "$kseed" commit -qm rewrite; git -C "$kseed" push -q origin main
 H="$t/home-frozen"
 mkdir -p "$H/.agents/skills" "$H/.claude/skills" "$H/.codex/skills" \
-  "$H/.local/share/tla" "$H/.agents/dev-kit-tools/node_modules/pele" "$H/.bun/bin"
+  "$H/.local/share/tla" "$H/.agents/dev-kit-tools/node_modules/pele" "$H/.bun/bin" "$H/.config/dev-kit"
+printf 'view = off\n' > "$H/.config/dev-kit/settings.conf"
 : > "$H/.local/share/tla/tla2tools.jar"
 ln -s "$local" "$H/.agents/dev-kit"
 ln -s "$local/skills/dev-sync" "$H/.agents/skills/dev-sync"

@@ -27,7 +27,7 @@ else
   frozen=$(mktemp "${TMPDIR:-/tmp}/dk-spawn.XXXXXX") && cp "$0" "$frozen" || { echo "spawn: cannot freeze a copy of itself" >&2; exit 2; }
   DEVKIT_SPAWN_FROZEN=$frozen DEVKIT_SPAWN_HOME=$src exec "${BASH:-bash}" "$frozen" "$@"
 fi
-case ${DEVKIT_VIEW+x} in
+case ${DEVKIT_VIEW-} in
   '') view_from_env=0;;
   *) view_from_env=1;;
 esac
@@ -188,7 +188,14 @@ case $cli in
     cli=$r_cli
     if [ "$model_flag" = 1 ]; then :
     elif [ -n "$r_model" ]; then model=$r_model
-    else model=${DEVKIT_MODEL:-}
+    else model= # a role without a model uses the CLI's own default, never DEVKIT_MODEL
+    fi
+    if ! command -v "$cli" >/dev/null 2>&1; then
+      echo "spawn: job @$role_name needs cli '$cli', which is not installed on this computer; run /dev-setup" >&2
+      exit 2
+    fi
+    if [ ! -f "${HOME:-}/.config/dev-kit/settings.conf" ]; then
+      echo "this computer is not set up; using the shared defaults; run /dev-setup" >&2
     fi
     printf 'spawn: @%s: cli=%s model=%s\n' "$role_name" "$cli" "${model:-default}"
     ;;

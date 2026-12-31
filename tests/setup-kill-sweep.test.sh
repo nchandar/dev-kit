@@ -25,6 +25,8 @@ sysbin() { # tool: system dirs first; PATH is only a fallback so wrappers on PAT
   printf '%s\n' "$p"
 }
 t=$(mktemp -d)
+unset DEVKIT_DIR DEVKIT_TASK DEVKIT_SETTINGS
+export DEVKIT_DIR="$t/nodevkit"
 PY=$(sysbin python3); [ -n "$PY" ] || PY=/usr/bin/python3
 CP=$(sysbin cp); MV=$(sysbin mv); LN=$(sysbin ln); MKDIR=$(sysbin mkdir)
 RM=$(sysbin rm); CURL=$(sysbin curl); DATE=$(sysbin date)
@@ -34,10 +36,12 @@ trap '"$RM" -rf "$t"' EXIT
 kit="$t/dev-kit"; setup="$kit/bin/setup"
 mkdir -p "$kit/bin" "$kit/library" "$kit/skills" "$kit/opencode/commands"
 cp "$src/bin/setup" "$kit/bin/setup"
+cp "$src/bin/settings" "$src/bin/ledger" "$kit/bin/"; chmod +x "$kit/bin/settings" "$kit/bin/ledger"
+cp "$src/settings.conf" "$kit/settings.conf"
 cp "$src/library/setup.pins" "$kit/library/setup.pins"
 cp "$src/install.sh" "$kit/install.sh"; chmod +x "$kit/install.sh"
 cp -R "$src/skills/dev-mode" "$kit/skills/dev-mode"
-cp "$src/opencode/commands/dev-mode.md" "$kit/opencode/commands/dev-mode.md"
+cp "$src/opencode/commands/dev-mode.md" "$src/opencode/commands/dev-setup.md" "$kit/opencode/commands/"
 sha_of() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi; }
 printf 'jar\n' > "$t/fake-tla.jar"
 grep -v '^tla2tools ' "$kit/library/setup.pins" > "$t/pins.base"
@@ -219,10 +223,13 @@ make_ready_home() { # dest: links + tools present, settings behind a symlink, to
   mkdir -p "$h/.claude/skills" "$h/.codex/skills" "$h/.agents/skills"
   mkdir -p "$h/.agents/dev-kit-tools/node_modules/pele" "$h/.local/share/tla"
   mkdir -p "$h/.bun/install/global/node_modules/tlachart/src" "$h/.bun/bin"
-  mkdir -p "$h/.config/opencode/commands" "$h/dotfiles"
+  mkdir -p "$h/.config/opencode/commands" "$h/.config/dev-kit" "$h/.claude/commands" "$h/dotfiles"
+  printf 'view = off\n' > "$h/.config/dev-kit/settings.conf"
   ln -s "$kit" "$h/.agents/dev-kit"
   for root in .claude/skills .codex/skills .agents/skills; do ln -s "$kit/skills/dev-mode" "$h/$root/dev-mode"; done
   ln -s "$kit/opencode/commands/dev-mode.md" "$h/.config/opencode/commands/dev-mode.md"
+  ln -s "$kit/opencode/commands/dev-setup.md" "$h/.config/opencode/commands/dev-setup.md"
+  ln -s "$kit/opencode/commands/dev-setup.md" "$h/.claude/commands/dev-setup.md"
   : > "$h/.local/share/tla/tla2tools.jar"
   printf '{"plugin":[]}\n' > "$h/.config/opencode/opencode.jsonc"
   printf '{"name":"tlachart","version":"0.1.0"}\n' > "$h/.bun/install/global/node_modules/tlachart/package.json"

@@ -245,6 +245,11 @@ agents=""
 for c in claude codex opencode; do have "$c" && agents="$agents $c"; done
 agents=${agents# }
 if [ -n "$agents" ]; then ok_line cli "$agents"; else missing_line cli "none of claude codex opencode"; fi
+if [ -f "$HOME/.config/dev-kit/settings.conf" ] && [ -x "$here/bin/settings" ] && "$here/bin/settings" check >/dev/null 2>&1; then
+  ok_line settings configured
+else
+  missing_line settings "run /dev-setup"
+fi
 
 section tools
 opt() { if have "$1"; then ok_line "$1" found; else say optional "$1" "not found"; fi; }

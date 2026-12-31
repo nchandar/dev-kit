@@ -822,6 +822,9 @@ ok "a failed exit row is not reported done" '[ $rc -ne 0 ] && [ "$(cut -d" " -f1
 
 sec_role() {
 # --- @ROLE resolves through bin/settings role before any side effect
+rb="$base/rolebin"; mkdir -p "$rb"
+for c in claude codex opencode; do printf '#!/bin/sh\nexit 0\n' > "$rb/$c"; chmod +x "$rb/$c"; done
+export PATH="$rb:$PATH"
 out=$(DEVKIT_DRYRUN=1 "$spawn" r1 @build "$t/brief.md" 2>"$base/r1.err"); rc=$?; line=$(printf '%s\n' "$out" | tr '\n' ' ')
 ok "@build resolves through settings role and prints the chosen cli and model" '[ $rc -eq 0 ] && printf "%s\n" "$out" | grep -q "^spawn: @build: cli=opencode model=scratch/build-model$" && echo "$line" | grep -q "run .* -m scratch/build-model"'
 ok "the role line is one line" '[ "$(printf "%s\n" "$out" | grep -c "^spawn: @build:")" -eq 1 ]'
@@ -832,7 +835,7 @@ ok "the role model beats DEVKIT_MODEL" '[ $rc -eq 0 ] && printf "%s\n" "$out" | 
 out=$(DEVKIT_DRYRUN=1 "$spawn" rd @research-deep "$t/brief.md" 2>"$base/rd.err"); rc=$?
 ok "@research-deep resolves through settings role" '[ $rc -eq 0 ] && printf "%s\n" "$out" | grep -q "^spawn: @research-deep: cli=claude model=scratch/deep-model$"'
 out=$(DEVKIT_MODEL=env-model DEVKIT_DRYRUN=1 "$spawn" r4 @hunt2 "$t/brief.md" 2>"$base/r4.err"); rc=$?; line=$(printf '%s\n' "$out" | tr '\n' ' ')
-ok "a role with no model falls back to DEVKIT_MODEL" '[ $rc -eq 0 ] && printf "%s\n" "$out" | grep -q "^spawn: @hunt2: cli=claude model=env-model$" && echo "$line" | grep -q -- "--model env-model"'
+ok "a role with no model uses the CLI default, never DEVKIT_MODEL" '[ $rc -eq 0 ] && printf "%s\n" "$out" | grep -q "^spawn: @hunt2: cli=claude model=default$" && ! echo "$line" | grep -q -- "--model" && ! echo "$line" | grep -q "env-model"'
 out=$(DEVKIT_MODEL=env-model DEVKIT_DRYRUN=1 "$spawn" r5 opencode "$t/brief.md" 2>"$base/r5.err"); rc=$?; line=$(printf '%s\n' "$out" | tr '\n' ' ')
 ok "plain cli works as before and prints no role line" '[ $rc -eq 0 ] && ! printf "%s\n" "$out" | grep -q "^spawn: @" && echo "$line" | grep -q -- "-m env-model"'
 
@@ -847,6 +850,19 @@ before=$(fcount); beforen=$(rowsn)
 out=$(DEVKIT_DRYRUN=1 DEVKIT_SETTINGS="$badkit" "$spawn" bad2 @build "$t/brief.md" 2>"$base/bad2.err"); rc=$?
 ok "bad cli in a role exits 2 and names the file to edit" '[ $rc -eq 2 ] && grep -q "bogus" "$base/bad2.err" && grep -q "$badkit" "$base/bad2.err"'
 ok "bad cli leaves no side effect or role line" '[ "$before" = "$(fcount)" ] && [ "$beforen" = "$(rowsn)" ] && ! printf "%s\n" "$out" | grep -q "^spawn: @"'
+
+# no computer file: one stderr line for @job only; CLI not installed refuses before any side effect
+noh="$base/nohome"; mkdir -p "$noh"
+out=$(HOME="$noh" DEVKIT_DRYRUN=1 "$spawn" rw1 @build "$t/brief.md" 2>"$base/rw1.err"); rc=$?
+ok "@job with no computer file warns once on stderr and continues" '[ $rc -eq 0 ] && [ "$(grep -cFx "this computer is not set up; using the shared defaults; run /dev-setup" "$base/rw1.err")" -eq 1 ] && printf "%s\n" "$out" | grep -q "^spawn: @build: cli=opencode model=scratch/build-model$"'
+out=$(HOME="$noh" DEVKIT_DRYRUN=1 "$spawn" rw2 opencode "$t/brief.md" 2>"$base/rw2.err"); rc=$?
+ok "plain CLI never prints the not-set-up warning" '[ $rc -eq 0 ] && ! grep -q "not set up" "$base/rw2.err"'
+wh="$base/withhome"; mkdir -p "$wh/.config/dev-kit"; printf 'view = off\n' > "$wh/.config/dev-kit/settings.conf"
+out=$(HOME="$wh" DEVKIT_DRYRUN=1 "$spawn" rw3 @build "$t/brief.md" 2>"$base/rw3.err"); rc=$?
+ok "@job with a computer file prints no warning" '[ $rc -eq 0 ] && ! grep -q "not set up" "$base/rw3.err"'
+b1=$(fcount); r1=$(rowsn)
+out=$(HOME="$noh" DEVKIT_DRYRUN=1 PATH="/usr/bin:/bin" "$spawn" rw4 @build "$t/brief.md" 2>"$base/rw4.err"); rc=$?
+ok "@job whose CLI is not installed exits 2 naming job, cli and /dev-setup, no side effect" '[ $rc -eq 2 ] && [ -z "$out" ] && grep -q "@build" "$base/rw4.err" && grep -q "opencode" "$base/rw4.err" && grep -q "/dev-setup" "$base/rw4.err" && [ "$b1" = "$(fcount)" ] && [ "$r1" = "$(rowsn)" ]'
 
 clbin="$base/clbin"; mkdir -p "$clbin"
 cat > "$clbin/claude" <<'S'
