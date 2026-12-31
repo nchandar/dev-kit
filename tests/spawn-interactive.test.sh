@@ -478,11 +478,12 @@ for bad in "a b" "a/b" "a;b" 'a$b' "../x" "-x y"; do
   irun "$spawn" "$bad" claude "$t/brief.md" 2>/dev/null; rc=$?
   ok "edge: worker id '$bad' is rejected (exit 2), no herdr call" '[ $rc -eq 2 ] && [ ! -s "$HERDR_LOG" ]'
 done
-STUB_DROP=1 irun "$spawn" lv1 claude "$t/brief.md" >/dev/null 2>&1 &
+lv="$base/lv1.go" # the first spawn ends only after the second has been refused
+STUB_DROP_SEEN=go STUB_DROP_IN="$lv" STUB_DROP=0 irun "$spawn" lv1 claude "$t/brief.md" >/dev/null 2>&1 &
 lp=$!; waitlog "^agent prompt lv1 " # poll until the first spawn holds the id instead of a fixed 2 s
 irun2 "$spawn" lv1 claude "$t/brief.md" 2>"$base/lv1.err"; rc=$?
 ok "edge: a second live spawn of the same id exits 2 and does not touch herdr" '[ $rc -eq 2 ] && grep -q "already running" "$base/lv1.err" && [ $(grep -c "^tab create" "$HERDR_LOG") -eq 1 ]'
-wait $lp
+echo go > "$lv"; wait $lp
 ok "edge: the first spawn of that id still finished" 'grep -q "^done" $TD/run/lv1.status'
 STUB_DROP=0 DEVKIT_DEPTH=1 irun "$spawn" nd1 claude "$t/brief.md"
 ok "edge: a nested spawn from a worker (depth 1) puts depth 2 in its tab env" 'grep "^tab create" "$HERDR_LOG" | grep -q -- "--env DEVKIT_DEPTH=2" && grep -q "at depth 2 of 3" $TD/briefs/nd1.prompt'
