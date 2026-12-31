@@ -218,7 +218,7 @@ check_commit() {
   local co_re='^[[:space:]]*co-authored-by[[:space:]]*:'
   local gen_re='generated[[:space:]]+with'
   local ai_re='(^|[^a-z])(claude|anthropic|openai|codex|opencode|chatgpt|copilot|gemini|deepseek)([^a-z]|$)'
-  local subj_re='^(feat|fix|docs|refactor|test|chore|perf|build|ci|style|merge|revert)(\([^()[:space:]]+\))?: .*[^[:space:]]'
+  local subj_re='^(feat|fix|docs|refactor|test|chore|perf|build|ci|style|merge|revert)(\([^()[:space:]]+\))?!?: .*[^[:space:]]'
   while IFS= read -r line || [ -n "$line" ]; do
     lineno=$((10#$lineno + 1))
     line=${line%$'\r'}
