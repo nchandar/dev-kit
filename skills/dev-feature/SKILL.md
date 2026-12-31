@@ -21,14 +21,14 @@ Open the host todo list (todowrite, TodoWrite or TaskCreate, whichever exists; e
 
 ## Checklist
 - [ ] 0. Skim library/principles (about 700 tokens); open a deep file only when its trigger matches. Building, deploying or setting up tooling? Also check library/recipes/index.
-- [ ] 1. Recon, options, clarify: fresh research report wins; else follow skills/dev-research/SKILL.md (clarify skipped, checkpoint folds into options). List 2-3 options + recommendation; grill to approved goal, non-goals, check. `GOALS.md` at the repo root decides between two good things. `bin/feature asked` exits 1? Ask once which of `bin/feature list` this project needs (all off by default), then `bin/feature mark-asked`. Unknowns loop back to recon, up to 3 rounds. Refresh state.md (a worker uses `<task>/state.<worker>.md` or skips it; only the main agent writes `state.md`).
+- [ ] 1. Recon, options, clarify: fresh research report wins; else follow skills/dev-research/SKILL.md (clarify skipped, checkpoint folds into options). List 2-3 options + recommendation; grill to approved goal, non-goals, check. `GOALS.md` at the repo root decides between two good things. `bin/settings asked` exits 1? Show `bin/settings`, ask once which features this project needs (all off by default), then `bin/settings mark-asked`. Unknowns loop back to recon, up to 3 rounds. Refresh state.md (a worker uses `<task>/state.<worker>.md` or skips it; only the main agent writes `state.md`).
   - Fresh report: user-named path, else newest `.devkit/tasks/*/report.md` for this request.
   - dev-research run: code plus the external industry-standard/cutting-edge pass.
 - [ ] 2. Spec: follow library/spec; save `<task>/spec.md`. Interface or data shape involved? also library/architecture. Show the flow on an explain-html page (library/explain-html) for the user's confirmation unless trivial; code crossing a function boundary? follow library/deep/sketch first.
 - [ ] 3. Quality bar: no `CONSTRAINTS.md`? follow library/quality-bar; run the baseline.
 - [ ] 4. Plan: follow library/plan; write slices to `<task>/plan.json`.
 - [ ] 5. Per slice, in order: follow library/tdd (red, green), then run the slice check. Ledger red and green. Refresh state.md at each plan checkpoint.
-- [ ] 6. Independent slices: run in parallel worktrees via dev-spawn (ship shape); you merge, workers never do. User will not be watching? library/deep/overnight (`bin/always-on` when switched on).
+- [ ] 6. Independent slices: run as `@build` in parallel worktrees via dev-spawn (ship shape); you merge, workers never do. User will not be watching? library/deep/overnight (`bin/always-on` when switched on).
 - [ ] 7. Runtime path touched? follow library/observability: a signal added is asserted in a test (library/deep/observe-and-test).
 - [ ] 7a. User-visible? follow library/ui-browser. External library? follow library/docs-grounding. Building an app? also library/deep/app-verification-recipe; TypeScript: library/deep/typescript; UI: library/deep/experience-first.
 - [ ] 8. Review: follow skills/dev-review/SKILL.md on the full diff; fix blockers.

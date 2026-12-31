@@ -23,7 +23,7 @@ Open the host todo list (todowrite, TodoWrite or TaskCreate, whichever exists; e
 - [ ] 0. Skim library/principles (about 700 tokens); open a deep file only when its trigger matches.
 - [ ] 1. Clarify: follow library/grill, one question at a time with your recommendation, until the question and the decision it feeds are clear. Skip only if already stated, and say so.
 - [ ] 2. List sources: code paths, docs, logs, upstream repos, primary sources first. Always include an external industry-standard/cutting-edge pass for the problem, from primary sources (official docs, upstream repos, recent releases), grounded with library/docs-grounding; bulk web reading goes to scouts.
-- [ ] 3. Bulk reading goes to scouts via dev-spawn; keep only their reports.
+- [ ] 3. Bulk reading goes to `@research` scouts via dev-spawn; keep only their reports.
 - [ ] 4. Spike only if reading cannot answer: throwaway code in `<task>/spike/`, never in the project tree. Record what it proved. Adopting an idea from outside? If the project has a `GOALS.md`, name the priority it serves; none: drop it. Name any library/principles line it breaks and why it is still worth it. Then write down the result that would prove it wrong here, and run that test.
 - [ ] 5. Write findings as claims, each with file:line, URL, or command output as evidence, plus a confidence level.
 - [ ] 6. Any claim that drives a decision: run library/doubt on it.

@@ -68,5 +68,15 @@ hanging() { # prints whatever the walk did not meet
 }
 loose=$(hanging | tr '\n' ' ')
 ok "no skill, library file or tool hangs outside the playbooks: ${loose:-none}" '[ -z "$loose" ]'
+# --- models live in settings.conf only: a playbook names a job, every job it names exists, and every job is used
+prose="skills library AGENTS.md GOALS.md"
+models=$(grep -rniE 'deepseek|kimi|qwen|minimax|sonnet|haiku|\bopus\b|\bfable\b|\bglm-|\bgpt-|cheap (opencode )?default|--model [a-z]' $prose)
+ok "no playbook or library file names a model" '[ -z "$models" ]'
+named=$(grep -rhoE '@(main|build|research|review|judge|hunt[0-9]*)\b' $prose | tr -d '@' | sort -u)
+roles=$(sed -n 's/^role\.\([a-z0-9]*\) *=.*/\1/p' settings.conf | sort -u)
+miss=$(for r in $named; do printf '%s\n' "$roles" | grep -qx "$r" || echo "$r"; done)
+ok "every job a playbook names is in settings.conf: ${miss:-all}" '[ -z "$miss" ]'
+unused=$(for r in $roles; do [ "$r" = hunt2 ] || printf '%s\n' "$named" | grep -qx "$r" || echo "$r"; done) # hunt2 sits in "@hunt1 to @hunt3"
+ok "every job in settings.conf is used by a playbook: ${unused:-all}" '[ -z "$unused" ]'
 ok "lint-budget passes"                           'bin/lint-budget >/dev/null 2>&1'
 echo "$pass passed, $fail failed"; [ $fail -eq 0 ]
