@@ -20,6 +20,7 @@ One ledger task per route (`bin/ledger start <slug>`). Playbooks own their steps
 - [ ] 2. Announce `route: <skill>, <size>`, then `bin/ledger mode <skill> "<size>"`. Trivial or none: `route: none`, do it, no ledger.
 - [ ] 3. Mixed request: one task per route, order research, debug, feature; review last.
 - [ ] 4. Read ~/.agents/dev-kit/skills/dev-<route>/SKILL.md, then open the todo list (AGENTS.md; ToolSearch if deferred); pass route, size, request. Do not copy steps.
+- [ ] 4a. Conflict between two good things: `GOALS.md` at the repo root decides. Building, and `bin/feature asked` exits 1? Ask once which of `bin/feature list` this project needs (all off by default), then `bin/feature mark-asked`.
 - [ ] 5. Follow its Hand off to line.
 - [ ] 6. Close with its Reply line (library/deep/ketchup, library/deep/writing). `bin/ledger done "<summary>"` per task; follow library/state.
 
