@@ -335,7 +335,7 @@ ok "GOALS.md is found from a subdirectory" '[ $rc -eq 0 ]'
 # --- lean needs lean on PATH; never install anything
 r=$(newrepo); f="$r/bin/settings"
 sys="$t/sys"; mkdir -p "$sys"
-for n in bash basename cat dirname env git mkdir mv rm tail; do p=$(sysbin "$n") && ln -s "$p" "$sys/$n"; done
+for n in bash basename cat date dirname env git ln mkdir mv ps readlink rm sleep tail; do p=$(sysbin "$n") && ln -s "$p" "$sys/$n"; done
 runf "$r" env PATH="$sys" "$f" set feature.lean on
 ok "lean refused when not on PATH, naming the user approval needed" '[ $rc -eq 1 ] && echo "$err" | grep -qi "approval"'
 runf "$r" env PATH="$sys" "$f" is lean
@@ -522,6 +522,22 @@ ok "a silent nonzero CLI fails with exit code" '[ $rc -eq 1 ] && [ "$out" = "FAI
 tokbin="$t/tokbin"; mkdir -p "$tokbin"; printf '#!/usr/bin/env bash\necho "invalid token, look it up"\n' > "$tokbin/claude"; chmod +x "$tokbin/claude"
 out=$(cd "$r" && env PATH="$tokbin:$PATH" "$f" test claude); rc=$?
 ok "an answer that only contains the letters ok inside a word fails" '[ $rc -eq 1 ] && [ "$out" = "FAIL invalid token, look it up" ]'
+ansbin="$t/ansbin"; mkdir -p "$ansbin"
+printf '#!/usr/bin/env bash\nprintf "%%b\\n" "$FAKE_ANSWER"\n' > "$ansbin/claude"; chmod +x "$ansbin/claude"
+out=$(cd "$r" && env PATH="$ansbin:$PATH" FAKE_ANSWER="Not OK: model unavailable" "$f" test claude); rc=$?
+ok "test fails when the answer says Not OK" '[ $rc -eq 1 ] && [ "$out" = "FAIL Not OK: model unavailable" ]'
+out=$(cd "$r" && env PATH="$ansbin:$PATH" FAKE_ANSWER="not ok." "$f" test claude); rc=$?
+ok "test fails when the answer says not ok with punctuation" '[ $rc -eq 1 ] && [ "$out" = "FAIL not ok." ]'
+out=$(cd "$r" && env PATH="$ansbin:$PATH" FAKE_ANSWER="OK!" "$f" test claude); rc=$?
+ok "test passes an ok answer in uppercase with punctuation around it" '[ $rc -eq 0 ] && [ "$out" = ok ]'
+out=$(cd "$r" && env PATH="$ansbin:$PATH" FAKE_ANSWER="  (ok)  " "$f" test claude); rc=$?
+ok "test passes an ok answer surrounded by spaces and punctuation" '[ $rc -eq 0 ] && [ "$out" = ok ]'
+out=$(cd "$r" && env PATH="$ansbin:$PATH" FAKE_ANSWER='\033[32mok\033[0m' "$f" test claude); rc=$?
+ok "test passes ok wrapped in ANSI colours" '[ $rc -eq 0 ] && [ "$out" = ok ]'
+out=$(cd "$r" && env PATH="$ansbin:$PATH" FAKE_ANSWER='Not OK\nok' "$f" test claude); rc=$?
+ok "test passes when one answer line is exactly ok" '[ $rc -eq 0 ] && [ "$out" = ok ]'
+out=$(cd "$r" && env PATH="$ansbin:$PATH" FAKE_ANSWER='Not OK\nstill not ok' "$f" test claude); rc=$?
+ok "test fails when no answer line is exactly ok" '[ $rc -eq 1 ] && [ "$out" = "FAIL Not OK" ]'
 runf "$r" "$f" test a b
 ok "test with two arguments exits 2" '[ $rc -eq 2 ]'
 runf "$r" "$f" test bogus
@@ -577,5 +593,220 @@ ok "set through a symlink keeps the link" '[ $rc -eq 0 ] && [ -L "$r/.devkit/set
 ok "set through a symlink updates the target" 'grep -qx "feature.speed-gate = on" "$r/dotfiles/settings.conf"'
 ok "set through a symlink keeps the target file mode" '[ "$(mode_of "$r/dotfiles/settings.conf")" = 600 ]'
 ok "set through a symlink leaves no temp file" '! ls "$r/dotfiles"/settings.conf.tmp.* "$r/.devkit"/settings.conf.tmp.* >/dev/null 2>&1'
+
+# --- inline comments: # is a comment only after a space or tab; set keeps it
+r=$(newrepo); f="$r/bin/settings"; mkdir -p "$r/.devkit"; pf="$r/.devkit/settings.conf"
+printf 'view = off # no tabs\n' > "$pf"
+runf "$r" "$f" get view
+ok "inline comment after a space is stripped from the value" '[ $rc -eq 0 ] && [ "$out" = off ] && [ -z "$err" ]'
+printf 'view = rex\t# tab comment\n' > "$pf"
+runf "$r" "$f" get view
+ok "inline comment after a tab is stripped from the value" '[ $rc -eq 0 ] && [ "$out" = rex ] && [ -z "$err" ]'
+printf 'view = rex#not-a-comment\n' > "$pf"
+runf "$r" "$f" get view
+ok "a # with no space or tab before it stays part of the value and is malformed" '[ $rc -eq 0 ] && [ "$out" = herdr ] && echo "$err" | grep -qi malformed && echo "$err" | grep -q "$pf:1"'
+printf 'role.build = claude # fallback\n' > "$pf"
+runf "$r" "$f" role build
+ok "role resolution strips an inline comment" '[ $rc -eq 0 ] && [ "$out" = "claude " ] && [ -z "$err" ]'
+printf 'view = off # no tabs\n' > "$pf"
+runf "$r" "$f" set view rex
+ok "set keeps an inline comment after the value" '[ $rc -eq 0 ] && grep -qx "view = rex # no tabs" "$pf"'
+printf 'view = herdr\t# tab kept\n' > "$pf"
+runf "$r" "$f" set view off
+ok "set keeps an inline comment after a tab" '[ $rc -eq 0 ] && [ "$(cat "$pf")" = "$(printf "view = off\t# tab kept")" ]'
+
+# --- an existing but unreadable settings file (or a folder) is an error, never silently ignored
+r=$(newrepo); f="$r/bin/settings"; hu="$t/home-unread"; huf="$hu/.config/dev-kit/settings.conf"
+mkdir -p "$hu/.config/dev-kit"; printf 'role.build = claude\nview = rex\n' > "$huf"; chmod 000 "$huf"
+runf "$r" env HOME="$hu" "$f" show
+ok "unreadable computer file: show exits 2 and names the file" '[ $rc -eq 2 ] && echo "$err" | grep -qF "$huf" && [ -z "$out" ]'
+runf "$r" env HOME="$hu" "$f" get view
+ok "unreadable computer file: get exits 2 and names the file" '[ $rc -eq 2 ] && echo "$err" | grep -qF "$huf" && [ -z "$out" ]'
+runf "$r" env HOME="$hu" "$f" role build
+ok "unreadable computer file: role exits 2 and names the file" '[ $rc -eq 2 ] && echo "$err" | grep -qF "$huf" && [ -z "$out" ]'
+runf "$r" env HOME="$hu" "$f" is speed-gate
+ok "unreadable computer file: is exits 2 and names the file" '[ $rc -eq 2 ] && echo "$err" | grep -qF "$huf"'
+runf "$r" env HOME="$hu" "$f" check
+ok "unreadable computer file: check exits 1 and names the file" '[ $rc -eq 1 ] && echo "$err" | grep -qF "$huf"'
+runf "$r" env HOME="$hu" "$f" test
+ok "unreadable computer file: test exits 2 and names the file" '[ $rc -eq 2 ] && echo "$err" | grep -qF "$huf" && [ -z "$out" ]'
+runf "$r" env HOME="$hu" "$f" set --computer view rex
+ok "unreadable computer file: set exits 2 and names the file" '[ $rc -eq 2 ] && echo "$err" | grep -qF "$huf"'
+chmod 600 "$huf"
+ok "unreadable computer file: set left it unchanged" '[ "$(cat "$huf")" = "$(printf "role.build = claude\nview = rex")" ]'
+
+hd="$t/home-dir"; hdf="$hd/.config/dev-kit/settings.conf"; mkdir -p "$hdf"
+runf "$r" env HOME="$hd" "$f" check
+ok "computer settings path that is a folder: check exits 1 and names it" '[ $rc -eq 1 ] && echo "$err" | grep -qF "$hdf"'
+runf "$r" env HOME="$hd" "$f" role build
+ok "computer settings path that is a folder: role exits 2 and names it" '[ $rc -eq 2 ] && echo "$err" | grep -qF "$hdf"'
+runf "$r" env HOME="$hd" "$f" set --computer view rex
+ok "computer settings path that is a folder: set exits 2 and names it" '[ $rc -eq 2 ] && echo "$err" | grep -qF "$hdf"'
+
+r2=$(newrepo); f2="$r2/bin/settings"; mkdir -p "$r2/.devkit"; pf2="$r2/.devkit/settings.conf"
+printf 'view = off\n' > "$pf2"; chmod 000 "$pf2"
+runf "$r2" "$f2" get view
+ok "unreadable project file: get exits 2 and names the file" '[ $rc -eq 2 ] && echo "$err" | grep -qF "$pf2" && [ -z "$out" ]'
+runf "$r2" "$f2" check
+ok "unreadable project file: check exits 1 and names the file" '[ $rc -eq 1 ] && echo "$err" | grep -qF "$pf2"'
+chmod 600 "$pf2"
+
+# --- HOME unset or empty: no computer file; never fall back to the current folder
+r=$(newrepo); f="$r/bin/settings"; cw="$t/cwd-home"; mkdir -p "$cw/.config/dev-kit"
+printf 'role.build = claude\nview = off\n' > "$cw/.config/dev-kit/settings.conf"
+out=$(cd "$cw" && env -u HOME -u DEVKIT_DIR -u DEVKIT_TASK "$f" get role.build 2>"$t/err"); rc=$?
+ok "HOME unset: get ignores .config in the current folder and uses the kit" '[ $rc -eq 0 ] && [ "$out" = opencode:scratch/build-model ] && [ ! -s "$t/err" ]'
+out=$(cd "$cw" && env -u DEVKIT_DIR -u DEVKIT_TASK HOME= "$f" get view 2>"$t/err"); rc=$?
+ok "HOME empty: get ignores .config in the current folder and uses the kit" '[ $rc -eq 0 ] && [ "$out" = herdr ] && [ ! -s "$t/err" ]'
+(cd "$cw" && env -u HOME -u DEVKIT_DIR -u DEVKIT_TASK "$f" set --computer view rex >"$t/out" 2>"$t/err"); rc=$?
+ok "HOME unset: set --computer exits 2" '[ $rc -eq 2 ] && [ -s "$t/err" ]'
+ok "HOME unset: set --computer leaves the folder file alone" '[ "$(cat "$cw/.config/dev-kit/settings.conf")" = "$(printf "role.build = claude\nview = off")" ]'
+(cd "$cw" && env -u DEVKIT_DIR -u DEVKIT_TASK HOME= "$f" set --computer view rex >"$t/out" 2>"$t/err"); rc=$?
+ok "HOME empty: set --computer exits 2 and leaves the folder file alone" '[ $rc -eq 2 ] && [ "$(cat "$cw/.config/dev-kit/settings.conf")" = "$(printf "role.build = claude\nview = off")" ]'
+runf "$r" env -u HOME "$f" set view rex
+ok "HOME unset: project set still works and writes under the project" '[ $rc -eq 0 ] && [ "$(cd "$r" && env -u HOME -u DEVKIT_DIR -u DEVKIT_TASK "$f" get view)" = rex ]'
+
+# --- detect and test strip control and escape characters from what a CLI wrote
+r=$(newrepo); f="$r/bin/settings"; dbin="$t/detect-esc-bin"; mkdir -p "$dbin"
+cat > "$dbin/opencode" <<'S'
+#!/usr/bin/env bash
+if [ "${1:-}" = models ]; then
+  printf 'opencode-go/x\033[2J\nopencode-go/y\033[31m\nopencode-go/z\033]0;title\007\001\n'
+else
+  echo 'opencode 1.0'
+fi
+S
+cat > "$dbin/codex" <<'S'
+#!/usr/bin/env bash
+printf '\033[31mversion exploded\033[0m\001\n' >&2
+exit 1
+S
+cat > "$dbin/claude" <<'S'
+#!/usr/bin/env bash
+echo 'claude 2.1.0'
+S
+chmod +x "$dbin/opencode" "$dbin/codex" "$dbin/claude"
+out=$(cd "$r" && env PATH="$dbin:/usr/bin:/bin" "$f" detect 2>&1); rc=$?
+ok "detect strips escape sequences and control characters from model lines" '[ $rc -eq 0 ] && printf "%s\n" "$out" | grep -qx "  opencode-go/x" && printf "%s\n" "$out" | grep -qx "  opencode-go/y" && printf "%s\n" "$out" | grep -qx "  opencode-go/z"'
+ok "detect strips escape sequences from a CLI error line" '[ $rc -eq 0 ] && printf "%s\n" "$out" | grep -qx "codex  installed  version failed: version exploded"'
+ok "detect output carries no control or escape characters" '[ "$(printf "%s" "$out" | LC_ALL=C tr -cd "\000-\010\013-\037\177" | wc -c | tr -d " ")" -eq 0 ]'
+ebin="$t/test-esc-bin"; mkdir -p "$ebin"
+printf '#!/usr/bin/env bash\nprintf "\\033[31mfirst error\\033[0m\\001\\n" >&2\nexit 1\n' > "$ebin/claude"; chmod +x "$ebin/claude"
+out=$(cd "$r" && env PATH="$ebin:/usr/bin:/bin" "$f" test claude 2>&1); rc=$?
+ok "test failure line strips escape sequences and control characters" '[ $rc -eq 1 ] && [ "$out" = "FAIL first error" ]'
+ok "test printed line carries no control or escape characters" '[ "$(printf "%s" "$out" | LC_ALL=C tr -cd "\000-\010\013-\037\177" | wc -c | tr -d " ")" -eq 0 ]'
+printf '#!/usr/bin/env bash\nprintf "\\033[32mstdout error\\033[0m\\n"\nexit 3\n' > "$ebin/claude"
+out=$(cd "$r" && env PATH="$ebin:/usr/bin:/bin" "$f" test claude 2>&1); rc=$?
+ok "test stdout error line strips escape sequences too" '[ $rc -eq 1 ] && [ "$out" = "FAIL stdout error" ]'
+
+# --- set locks the file being written; concurrent writes serialize, dead locks are taken over, signals clean up
+r=$(newrepo); f="$r/bin/settings"; hc6="$t/home-conc"; cf="$hc6/.config/dev-kit/settings.conf"
+mkdir -p "$hc6/.config/dev-kit"
+mvbin="$t/conc-mv-bin"; mkdir -p "$mvbin"; MV=$(sysbin mv)
+cat > "$mvbin/mv" <<S
+#!/usr/bin/env bash
+if [ -n "\${MV_WAIT:-}" ]; then
+  : > "\${MV_MARK:?}"
+  n=0
+  while [ ! -e "\$MV_WAIT" ] && [ "\$n" -lt 200 ]; do sleep 0.05; n=\$((n+1)); done # sleep-ok: bounded wait for the test to release this mv
+fi
+if [ -n "\${MV_SIG_GO:-}" ]; then
+  printf '%s\n' "\$\$" > "\${MV_SIG_PID:?}"
+  : > "\${MV_SIG_MARK:?}"
+  n=0
+  while [ ! -e "\$MV_SIG_GO" ] && [ "\$n" -lt 200 ]; do sleep 0.05; n=\$((n+1)); done # sleep-ok: bounded wait for the test to release this mv
+fi
+exec "$MV" "\$@"
+S
+chmod +x "$mvbin/mv"
+mark="$t/conc.mark"; go="$t/conc.go"; rm -f "$mark" "$go"
+printf '# pad\nview = herdr\n' > "$cf"
+env PATH="$mvbin:$PATH" HOME="$hc6" MV_WAIT="$go" MV_MARK="$mark" "$f" set --computer view rex >/dev/null 2>&1 & a=$!
+n=0; while [ ! -e "$mark" ] && [ "$n" -lt 200 ]; do sleep 0.05; n=$((n+1)); done # sleep-ok: bounded poll until the first writer reaches mv
+env PATH="$mvbin:$PATH" HOME="$hc6" "$f" set --computer asked yes >/dev/null 2>&1 & b=$!
+sleep 0.3 # sleep-ok: let the second writer reach the lock or finish before releasing the first
+: > "$go"
+wait "$a"; ra=$?; wait "$b"; rb=$?
+v=$(HOME="$hc6" "$f" get view); k=$(HOME="$hc6" "$f" get asked)
+ok "two concurrent set calls both land" '[ "$ra/$rb/$v/$k" = "0/0/rex/yes" ]'
+ok "concurrent set leaves no lock, guard or temp file" '[ ! -e "$cf.lock" ] && [ ! -d "$cf.lock.guard" ] && ! ls "$hc6/.config/dev-kit"/settings.conf.tmp.* >/dev/null 2>&1'
+
+printf 'view = herdr\n' > "$cf"
+ln -s "999999 dead" "$cf.lock"; mkdir -p "$cf.lock.guard"; printf '999999 dead\n' > "$cf.lock.guard/owner"
+out=$(HOME="$hc6" "$f" set --computer view rex 2>"$t/err"); rc=$?
+ok "a dead owner lock and guard are taken over" '[ $rc -eq 0 ] && [ "$(HOME="$hc6" "$f" get view)" = rex ] && [ "$(cat "$cf")" = "view = rex" ]'
+ok "taking over a dead lock removes the lock, guard and temp" '[ ! -e "$cf.lock" ] && [ ! -d "$cf.lock.guard" ] && ! ls "$hc6/.config/dev-kit"/settings.conf.tmp.* >/dev/null 2>&1'
+
+sleep 30 & hp=$!; own="$hp $(LC_ALL=C TZ=UTC ps -o lstart= -p "$hp")" # sleep-ok: fake live lock owner held until the test ends
+printf 'view = herdr\n' > "$cf"; ln -sfn "$own" "$cf.lock"
+start=$(date +%s)
+HOME="$hc6" "$f" set --computer view rex >"$t/out" 2>"$t/err"; rc=$?
+end=$(date +%s)
+ok "a live lock times out after about 10s with exit 2 naming the lock" '[ $rc -eq 2 ] && grep -qF "$cf.lock" "$t/err" && [ $((end - start)) -ge 9 ]'
+ok "a live lock timeout leaves the holder lock and the file unchanged" '[ "$(readlink "$cf.lock")" = "$own" ] && [ "$(cat "$cf")" = "view = herdr" ] && ! ls "$hc6/.config/dev-kit"/settings.conf.tmp.* >/dev/null 2>&1'
+
+HOME="$hc6" "$f" set --computer view rex >"$t/out" 2>"$t/err" & sp=$!
+sleep 0.3 # sleep-ok: let the waiter enter its lock wait
+kill -TERM "$sp" 2>/dev/null; wait "$sp"; rc=$?
+ok "TERM while waiting exits 143 and leaves no own lock, guard or temp" '[ $rc -eq 143 ] && [ "$(readlink "$cf.lock")" = "$own" ] && [ ! -d "$cf.lock.guard" ] && ! ls "$hc6/.config/dev-kit"/settings.conf.tmp.* >/dev/null 2>&1 && [ "$(cat "$cf")" = "view = herdr" ]'
+rm -f "$cf.lock"
+kill "$hp" 2>/dev/null; wait "$hp" 2>/dev/null
+
+sm="$t/sig.mark"; sg="$t/sig.go"; spf="$t/sig.pid"; rm -f "$sm" "$sg" "$spf"
+sigbin="$t/sig-cp-bin"; mkdir -p "$sigbin"; CP=$(sysbin cp)
+cat > "$sigbin/cp" <<S
+#!/usr/bin/env bash
+printf '%s\n' "\$\$" > "\${SIG_PID:?}"
+: > "\${SIG_MARK:?}"
+n=0
+while [ ! -e "\${SIG_GO:-/nonexistent}" ] && [ "\$n" -lt 200 ]; do sleep 0.05; n=\$((n+1)); done # sleep-ok: bounded wait for the test to release this cp
+exec "$CP" "\$@"
+S
+chmod +x "$sigbin/cp"
+printf 'view = herdr\n' > "$cf"
+HOME="$hc6" PATH="$sigbin:$PATH" SIG_GO="$sg" SIG_MARK="$sm" SIG_PID="$spf" "$f" set --computer asked yes >/dev/null 2>&1 & sp=$!
+n=0; while [ ! -e "$sm" ] && [ "$n" -lt 200 ]; do sleep 0.05; n=$((n+1)); done # sleep-ok: bounded poll until the writer is copying its temp
+kill -TERM "$sp" 2>/dev/null; : > "$sg"; wait "$sp"; rc=$?
+ok "TERM while writing exits 143 and leaves no lock or temp" '[ $rc -eq 143 ] && [ ! -e "$cf.lock" ] && [ ! -d "$cf.lock.guard" ] && ! ls "$hc6/.config/dev-kit"/settings.conf.tmp.* >/dev/null 2>&1 && [ "$(cat "$cf")" = "view = herdr" ]'
+mpid=$(cat "$spf" 2>/dev/null); n=0; while [ -n "$mpid" ] && kill -0 "$mpid" 2>/dev/null && [ "$n" -lt 200 ]; do sleep 0.05; n=$((n+1)); done # sleep-ok: bounded wait for the test cp child to exit
+
+# --- always-on is switched on only per project; computer or kit on counts as off with a warning
+r=$(newrepo); f="$r/bin/settings"; touch "$r/GOALS.md"; printf '#!/bin/sh\n' > "$r/bin/mutate"; chmod +x "$r/bin/mutate"
+runf "$r" "$f" set feature.always-on.limit 5
+ha7="$t/home-ao"; mkdir -p "$ha7/.config/dev-kit"; haf="$ha7/.config/dev-kit/settings.conf"
+runf "$r" env HOME="$ha7" "$f" set --computer feature.always-on on
+ok "set --computer refuses always-on on with exit 2 naming the project rule" '[ $rc -eq 2 ] && echo "$err" | grep -qi "per project" && echo "$err" | grep -q GOALS.md && [ ! -e "$haf" ]'
+runf "$r" "$f" set --kit feature.always-on on
+ok "set --kit refuses always-on on with exit 2 naming the project rule" '[ $rc -eq 2 ] && echo "$err" | grep -qi "per project" && echo "$err" | grep -q GOALS.md'
+ok "set --kit refusal leaves the kit feature off" 'grep -qx "feature.always-on = off" "$r/settings.conf"'
+printf 'feature.always-on = on\nfeature.always-on.limit = 5\n' > "$haf"
+runf "$r" env HOME="$ha7" "$f" get feature.always-on
+ok "computer always-on on counts as off with a warning naming the file" '[ $rc -eq 0 ] && [ "$out" = off ] && echo "$err" | grep -q WARN && echo "$err" | grep -qF "$haf"'
+runf "$r" env HOME="$ha7" "$f" is always-on
+ok "computer always-on on makes is always-on exit 1" '[ $rc -eq 1 ] && echo "$err" | grep -q WARN'
+runf "$r" env HOME="$ha7" "$f" check
+ok "computer always-on on warns but check still exits 0 when the rest is valid" '[ $rc -eq 0 ] && echo "$err" | grep -q WARN && echo "$err" | grep -qF "$haf"'
+runf "$r" env HOME="$ha7" "$f" set --computer feature.always-on off
+ok "set --computer always-on off is still allowed" '[ $rc -eq 0 ] && grep -qx "feature.always-on = off" "$haf"'
+k7="$t/kit-ao.conf"; write_kit "$k7"; sed 's/^feature.always-on = off$/feature.always-on = on/' "$k7" > "$k7.new" && mv "$k7.new" "$k7"
+runf "$r" env HOME="$ha7" DEVKIT_SETTINGS="$k7" "$f" get feature.always-on
+ok "kit always-on on counts as off with a warning naming the kit file" '[ $rc -eq 0 ] && [ "$out" = off ] && echo "$err" | grep -q WARN && echo "$err" | grep -qF "$k7"'
+runf "$r" env HOME="$ha7" DEVKIT_SETTINGS="$k7" "$f" is always-on
+ok "kit always-on on makes is always-on exit 1" '[ $rc -eq 1 ] && echo "$err" | grep -q WARN'
+
+# --- writing the project file keeps .devkit out of git, like ledger start
+r=$(newrepo); f="$r/bin/settings"; printf 'my-sentinel\n' >> "$r/.git/info/exclude"
+runf "$r" "$f" set view rex
+ok "project set adds .devkit/ to the repo's local git exclude" '[ $rc -eq 0 ] && grep -qx "\.devkit/" "$r/.git/info/exclude"'
+ok "project set keeps the existing exclude entries" 'grep -qx "my-sentinel" "$r/.git/info/exclude"'
+ok "project set leaves .devkit out of git status" '[ -z "$(git -C "$r" status --porcelain -- .devkit)" ]'
+runf "$r" "$f" set view herdr
+ok "a second project set does not duplicate the exclude entry" '[ "$(grep -cx "\.devkit/" "$r/.git/info/exclude")" -eq 1 ]'
+r2=$(newrepo); f2="$r2/bin/settings"
+runf "$r2" "$f2" mark-asked
+ok "mark-asked keeps .devkit out of git too" '[ $rc -eq 0 ] && grep -qx "\.devkit/" "$r2/.git/info/exclude"'
+r3=$(newrepo); f3="$r3/bin/settings"
+runf "$r3" "$f3" set --computer view rex
+ok "computer set does not add a project exclude" '! grep -qx "\.devkit/" "$r3/.git/info/exclude" 2>/dev/null'
 
 echo "$pass passed, $fail failed"; [ $fail -eq 0 ]

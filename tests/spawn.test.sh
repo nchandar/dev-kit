@@ -850,6 +850,12 @@ before=$(fcount); beforen=$(rowsn)
 out=$(DEVKIT_DRYRUN=1 DEVKIT_SETTINGS="$badkit" "$spawn" bad2 @build "$t/brief.md" 2>"$base/bad2.err"); rc=$?
 ok "bad cli in a role exits 2 and names the file to edit" '[ $rc -eq 2 ] && grep -q "bogus" "$base/bad2.err" && grep -q "$badkit" "$base/bad2.err"'
 ok "bad cli leaves no side effect or role line" '[ "$before" = "$(fcount)" ] && [ "$beforen" = "$(rowsn)" ] && ! printf "%s\n" "$out" | grep -q "^spawn: @"'
+badh="$base/unreadhome"; badhf="$badh/.config/dev-kit/settings.conf"; mkdir -p "$badh/.config/dev-kit"; printf 'role.build = claude\n' > "$badhf"; chmod 000 "$badhf"
+before=$(fcount); beforen=$(rowsn)
+out=$(HOME="$badh" DEVKIT_DRYRUN=1 "$spawn" bad3 @build "$t/brief.md" 2>"$base/bad3.err"); rc=$?
+ok "@job with unreadable computer file stops with exit 2 naming the file" '[ $rc -eq 2 ] && grep -qF "$badhf" "$base/bad3.err" && [ -z "$out" ]'
+ok "unreadable computer file leaves no side effect or role line" '[ "$before" = "$(fcount)" ] && [ "$beforen" = "$(rowsn)" ] && ! printf "%s\n" "$out" | grep -q "^spawn: @"'
+chmod 600 "$badhf"
 
 # no computer file: one stderr line for @job only; CLI not installed refuses before any side effect
 noh="$base/nohome"; mkdir -p "$noh"

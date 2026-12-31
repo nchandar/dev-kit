@@ -7,7 +7,7 @@ All switches and models live in `settings.conf`. Playbooks name a job, such as `
 | `~/.config/dev-kit/settings.conf` | this computer | no |
 | `settings.conf` in dev-kit | everyone, the default | yes |
 
-For each line, the first file in this table that has it wins. A flag (`--model`) or an environment variable (`DEVKIT_VIEW`) beats all three.
+For each line, the first file in this table that has it wins. A flag (`--model`) or an environment variable (`DEVKIT_VIEW`) beats all three. A `#` starts a comment only after a space or tab: `view = off # no tabs` means `off`, while `off#no` is malformed. `set` keeps an inline comment when it changes a line.
 
 | To | Run |
 |---|---|
@@ -22,10 +22,17 @@ For each line, the first file in this table that has it wins. A flag (`--model`)
 
 ## New computer
 Run `/dev-setup` on a new computer or on one already installed. It uses `bin/settings detect` and `bin/settings test`, proposes one choice per job, and saves only `~/.config/dev-kit/settings.conf`.
-- `bin/settings detect` is read-only and prints one line per CLI (`claude`, `codex`, `opencode`): installed or not, version, then the models each lists one per indented line when it can list them, else "cannot list models; name one and test it". Each CLI probe is limited to 20 s and a hung or failing CLI is reported without stopping the rest. It ends with the computer file's path and whether it exists.
-- `bin/settings test <cli>[:<model>]` makes one tiny headless call ("Reply with the single word ok") from an empty temp folder with stdin closed. It prints `ok` or `FAIL` plus the first error line; exit 0 pass, 1 fail, 2 usage or CLI not installed. A call is limited to 90 s and its process group is killed at the limit. With no argument it tests each distinct choice in force once.
+- `bin/settings detect` is read-only and prints one line per CLI (`claude`, `codex`, `opencode`): installed or not, version, then the models each lists one per indented line when it can list them, else "cannot list models; name one and test it". Each CLI probe is limited to 20 s and a hung or failing CLI is reported without stopping the rest. Control and escape characters from CLI output are stripped. It ends with the computer file's path and whether it exists; with `HOME` empty it says there is no computer file.
+- `bin/settings test <cli>[:<model>]` makes one tiny headless call ("Reply with the single word ok") from an empty temp folder with stdin closed. It passes only when a line of the answer, without surrounding punctuation and spaces, is exactly `ok` in any case; ANSI colours around it are fine. It prints `ok` or `FAIL` plus the first error line with control and escape characters stripped; exit 0 pass, 1 fail, 2 usage or CLI not installed. A call is limited to 90 s and its process group is killed at the limit. With no argument it tests each distinct choice in force once.
 - `bin/settings check` also warns, with exit still 0, when a job in force names a CLI not installed here, naming the job, the file that set it and `/dev-setup`.
-- `bin/setup --check` shows `settings`: ok when the computer file exists and passes `bin/settings check`, else missing with `run /dev-setup`. `bin/setup --apply` does not write settings; it prints the same hint.
+- `bin/setup --check` shows `settings`: ok when the computer file exists and passes `bin/settings check`, else missing with `run /dev-setup`. `bin/setup --apply` does not write settings; it prints the same hint. `--check` also reports the slash command links `install.sh` makes: `~/.claude/commands/dev-setup.md`, and `~/.config/opencode/commands/dev-mode.md` and `dev-setup.md` when opencode is installed. `--apply` offers `install.sh` when one is missing; a real file at one of those paths is left alone and not reported as missing.
+
+## Safety
+- A settings file that exists but cannot be read, or is a folder, is an error naming the file. `check` exits 1; `set`, `role`, `is` and other loading commands exit 2; `spawn @job` stops; `bin/setup --check` reports `settings` missing.
+- With `HOME` empty or unset there is no computer file. No command looks in the current folder, and `set --computer` exits 2.
+- `set` locks the file it writes. Concurrent writes wait and both land; a dead owner's lock is taken over; after 10 s a waiter exits 2 naming the lock. A signal while waiting or writing leaves no lock or temp file.
+- Writing the project file adds `.devkit/` to the repo's local git exclude (`.git/info/exclude`), the same way `ledger start` does. Writing the computer or kit file does not.
+- `set --computer` and `set --kit` refuse `feature.always-on on` with exit 2: it is switched on per project because it needs that project's `GOALS.md`. An `always-on = on` line in the computer or kit file counts as off with a warning.
 
 ## Jobs
 | Job | Does | Called by |

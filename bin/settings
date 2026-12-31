@@ -18,8 +18,7 @@ kit=${DEVKIT_SETTINGS:-$(dirname "$here")/settings.conf}
 base=$("$here/ledger" base 2>/dev/null) || base="$PWD/.devkit"
 proj=$base/settings.conf
 home_dir=${HOME:-}
-[ -n "$home_dir" ] || home_dir=$PWD
-comp=$home_dir/.config/dev-kit/settings.conf
+if [ -n "$home_dir" ]; then comp=$home_dir/.config/dev-kit/settings.conf; else comp=; fi
 # KEYS order: roles 0-9, feature.always-on 10, limit 11, speed-gate 12, lean 13, asked 14, view 15
 KEYS=(role.main role.build role.research role.research-deep role.review1 role.review2 role.hunt1 role.hunt2 role.hunt3 role.judge feature.always-on feature.always-on.limit feature.speed-gate feature.lean asked view)
 NKEYS=${#KEYS[@]}
@@ -123,7 +122,16 @@ init_state() {
 
 load_file() { # file label mode
   local file=$1 label=$2 mode=$3 line t key val ln=0 idx i comment_run=0
-  [ -f "$file" ] || return 0
+  [ -n "$file" ] || return 0
+  if [ ! -e "$file" ] && [ ! -L "$file" ]; then return 0; fi
+  if [ ! -f "$file" ] || [ ! -r "$file" ]; then
+    if [ "$mode" = check ]; then
+      echo "settings: $file: cannot read (not a readable file)" >&2
+      ERRS=$((10#$ERRS + 1))
+      return 0
+    fi
+    die "cannot read $file"
+  fi
   i=0
   while [ "$i" -lt "$NKEYS" ]; do SEEN[$i]=0; i=$((10#$i + 1)); done
   while IFS= read -r line || [ -n "$line" ]; do
@@ -137,6 +145,7 @@ load_file() { # file label mode
     case $t in *=*) ;; *) report "$mode" "$file" "$ln" "malformed line"; comment_run=0; continue;; esac
     key=$(trim "${t%%=*}")
     val=$(trim "${t#*=}")
+    val=$(trim "${val%%[[:blank:]]#*}")
     case $key in ''|*[!A-Za-z0-9._-]*) report "$mode" "$file" "$ln" "malformed line"; comment_run=0; continue;; esac
     if ! idx=$(key_idx "$key"); then
       report "$mode" "$file" "$ln" "unknown key '$key' (malformed line)"
@@ -159,6 +168,10 @@ load_file() { # file label mode
       report "$mode" "$file" "$ln" "bad value '$val' for $key (malformed line)"
       continue
     fi
+    if [ "$key" = feature.always-on ] && [ "$NORM_VAL" = on ] && [ "$label" != project ]; then
+      echo "settings: WARN $file:$ln: feature.always-on is switched on per project (it needs that project's GOALS.md); counting this $label value as off" >&2
+      NORM_VAL=off
+    fi
     VAL[$idx]=$NORM_VAL
     SRC[$idx]=$label
     EFILE[$idx]=$file
@@ -175,6 +188,15 @@ load_all() { # mode
   load_file "$proj" project "$1"
 }
 
+exclude_base() { # keep .devkit out of git without touching tracked files (common dir covers worktrees)
+  local cd root ex rel
+  cd=$(git rev-parse --git-common-dir 2>/dev/null) && cd=$(cd "$cd" && pwd) || return 0
+  [ "$(basename "$cd")" = .git ] || return 0
+  root=$(dirname "$cd"); case "$1" in "$root"/*) ;; *) return 0;; esac
+  ex=$cd/info/exclude; rel="${1#$root/}/"; mkdir -p "$cd/info"
+  grep -qxF "$rel" "$ex" 2>/dev/null || printf '%s\n' "$rel" >> "$ex"
+}
+
 enforce_always_on() { # warn mode: always-on on without a valid limit counts as off
   if [ "${VAL[10]}" = on ] && ! valid_on_limit "${VAL[11]}"; then
     echo "settings: WARN ${EFILE[10]}:${ELINE[10]}: feature.always-on is on but feature.always-on.limit is not 1 to 500; counting it as off" >&2
@@ -184,7 +206,9 @@ enforce_always_on() { # warn mode: always-on on without a valid limit counts as 
 
 scan_key() { # file key: sets globals R_FOUND R_VAL R_FILE R_LINE on the last syntactically valid line
   local file=$1 want=$2 line t key val ln=0
-  [ -f "$file" ] || return 0
+  [ -n "$file" ] || return 0
+  if [ ! -e "$file" ] && [ ! -L "$file" ]; then return 0; fi
+  if [ ! -f "$file" ] || [ ! -r "$file" ]; then die "cannot read $file"; fi
   while IFS= read -r line || [ -n "$line" ]; do
     line=${line%$'\r'}
     ln=$((10#$ln + 1))
@@ -193,6 +217,7 @@ scan_key() { # file key: sets globals R_FOUND R_VAL R_FILE R_LINE on the last sy
     case $t in *=*) ;; *) continue;; esac
     key=$(trim "${t%%=*}")
     val=$(trim "${t#*=}")
+    val=$(trim "${val%%[[:blank:]]#*}")
     case $key in ''|*[!A-Za-z0-9._-]*) continue;; esac
     if [ "$key" = "$want" ]; then R_FOUND=1; R_VAL=$val; R_FILE=$file; R_LINE=$ln; fi
   done < "$file"
@@ -305,7 +330,7 @@ cmd_explain() {
   [ $# -eq 1 ] || usage
   local key=$1
   key_idx "$key" >/dev/null || die "unknown key '$key'; edit $kit"
-  [ -f "$kit" ] || die "cannot read kit file $kit"
+  [ -f "$kit" ] && [ -r "$kit" ] || die "cannot read kit file $kit"
   scan_kit_block "$key"
   [ "$KB_FOUND" = 1 ] || die "key '$key' is not in the kit file $kit"
   if [ -z "$KB_BLOCK" ]; then
@@ -329,16 +354,114 @@ resolve_write_target() { # path -> follow symlinks portably, so a write goes thr
   printf '%s\n' "$p"
 }
 
-write_line() { # file key value: temp beside the real target, replace the last matching line or append, keep other lines
-  local file=$1 key=$2 val=$3 target dir tmp line t k ln=0 found=0 total=0 missing=0
+owner_start() { LC_ALL=C TZ=UTC ps -o lstart= -p "$1" 2>/dev/null; }
+owner_live() { # owner string "pid lstart"
+  local own=$1 pid ost
+  pid=${own%% *}
+  case $pid in ''|*[!0-9]*) return 1;; esac
+  kill -0 "$pid" 2>/dev/null || return 1
+  case $own in *" "*) ost=${own#* };; *) ost=;; esac
+  if [ -n "$ost" ] && [ "$(owner_start "$pid")" != "$ost" ]; then return 1; fi
+  return 0
+}
+
+write_tmp=; write_lock=; write_owner=; write_target=; write_lock_held=0
+guard_dir=; guard_owner=; guard_owned=0
+cleanup_write_artifacts() {
+  if [ -n "$write_tmp" ]; then rm -f "$write_tmp" 2>/dev/null || true; write_tmp=; fi
+  if [ "$write_lock_held" = 1 ] && [ -n "$write_lock" ] && [ -n "$write_owner" ]; then
+    [ "$(readlink "$write_lock" 2>/dev/null)" = "$write_owner" ] && rm -f "$write_lock" 2>/dev/null || true
+  fi
+  write_lock_held=0
+  if [ "$guard_owned" = 1 ] && [ -n "$guard_dir" ]; then rm -rf "$guard_dir" 2>/dev/null || true; guard_owned=0; fi
+}
+finish_write() { cleanup_write_artifacts; write_lock=; write_owner=; write_target=; return "$1"; }
+cleanup_exit() { local rc=$?; trap - EXIT INT TERM HUP; trap '' INT TERM HUP; cleanup_write_artifacts; exit "$rc"; }
+cleanup_signal() { trap - EXIT INT TERM HUP; trap '' INT TERM HUP; cleanup_write_artifacts; exit "$1"; }
+trap cleanup_exit EXIT
+trap 'cleanup_signal 130' INT
+trap 'cleanup_signal 143' TERM
+trap 'cleanup_signal 129' HUP
+
+take_guard() { # guard path owner "pid lstart"
+  local g=$1 me=$2 tries=0 own
+  while [ "$tries" -lt 40 ]; do
+    tries=$((10#$tries + 1))
+    if mkdir "$g" 2>/dev/null; then
+      guard_dir=$g; guard_owner=$me; guard_owned=1
+      printf '%s\n' "$me" > "$g/owner" 2>/dev/null || true
+      return 0
+    fi
+    own=$(cat "$g/owner" 2>/dev/null) || own=
+    if [ -n "$own" ]; then
+      if owner_live "$own"; then return 1; fi
+      rm -rf "$g" 2>/dev/null || true
+    elif [ "$tries" -ge 10 ]; then
+      rm -rf "$g" 2>/dev/null || true
+    else
+      sleep 0.05 # sleep-ok: short grace for a live guard to write its owner
+    fi
+  done
+  return 1
+}
+take_lock_once() { # path owner "pid lstart"
+  local path=$1 me=$2 own rc=1 guard="$1.guard"
+  ln -s "$me" "$path" 2>/dev/null && return 0
+  take_guard "$guard" "$me" || return 1
+  own=$(readlink "$path" 2>/dev/null) || own=
+  if [ -z "$own" ]; then
+    if [ -e "$path" ] || [ -L "$path" ]; then
+      if [ -d "$path" ] && [ ! -L "$path" ]; then rm -rf "$path" 2>/dev/null || true
+      else rm -f "$path" 2>/dev/null || true
+      fi
+    fi
+    ln -s "$me" "$path" 2>/dev/null && rc=0
+  elif owner_live "$own"; then
+    rc=1
+  else
+    if [ -d "$path" ] && [ ! -L "$path" ]; then rm -rf "$path" 2>/dev/null || true
+    else rm -f "$path" 2>/dev/null || true
+    fi
+    ln -s "$me" "$path" 2>/dev/null && rc=0
+  fi
+  rm -rf "$guard" 2>/dev/null || true
+  guard_owned=0
+  return "$rc"
+}
+acquire_write_lock() { # path
+  local path=$1 start now own me locked=0
+  me="$$ $(owner_start "$$")"
+  start=$(date +%s)
+  while [ "$locked" = 0 ]; do
+    if take_lock_once "$path" "$me"; then
+      write_lock=$path; write_owner=$me; write_lock_held=1; locked=1
+      break
+    fi
+    now=$(date +%s)
+    if [ "$((10#$now - 10#$start))" -ge 10 ]; then
+      own=$(readlink "$path" 2>/dev/null) || own=
+      die "cannot write $write_target; lock $path is held${own:+ by $own} (waited 10s)"
+    fi
+    sleep 0.1 # sleep-ok: bounded poll for the settings file lock
+  done
+}
+
+write_line() { # file key value: lock and rewrite via temp beside the real target, keep comments and other lines
+  local file=$1 key=$2 val=$3 target dir tmp line t k ln=0 found=0 total=0 missing=0 found_comment= found_cr=0 pre=
   target=$(resolve_write_target "$file")
   dir=$(dirname "$target")
   mkdir -p "$dir" || return 1
+  write_target=$target
+  acquire_write_lock "$target.lock"
+  if [ -e "$target" ] || [ -L "$target" ]; then
+    if [ ! -f "$target" ] || [ ! -r "$target" ]; then finish_write 1; return 1; fi
+  fi
   tmp="$target.tmp.$$"
+  write_tmp=$tmp
   if [ ! -f "$target" ]; then
-    printf '%s = %s\n' "$key" "$val" > "$tmp" || { rm -f "$tmp" 2>/dev/null; return 1; }
-    mv -f "$tmp" "$target" || { rm -f "$tmp" 2>/dev/null; return 1; }
-    return 0
+    printf '%s = %s\n' "$key" "$val" > "$tmp" || { finish_write 1; return 1; }
+    mv -f "$tmp" "$target" || { finish_write 1; return 1; }
+    write_tmp=; finish_write 0; return 0
   fi
   while IFS= read -r line || [ -n "$line" ]; do
     ln=$((10#$ln + 1))
@@ -346,47 +469,63 @@ write_line() { # file key value: temp beside the real target, replace the last m
     case $t in ''|\#*) continue;; esac
     case $t in *=*) ;; *) continue;; esac
     k=$(trim "${t%%=*}")
-    if [ "$k" = "$key" ]; then found=$ln; fi
+    if [ "$k" = "$key" ]; then
+      found=$ln
+      found_comment=
+      found_cr=0
+      case $line in *$'\r') found_cr=1;; esac
+      case $line in
+        *[[:blank:]]#*) pre=${line%%[[:blank:]]#*}; found_comment=${line#"$pre"};;
+      esac
+    fi
   done < "$target"
   total=$ln
   if [ "$total" -gt 0 ] && [ -n "$(tail -c 1 "$target" 2>/dev/null)" ]; then missing=1; fi
   ln=0
-  cp -p "$target" "$tmp" || { rm -f "$tmp" 2>/dev/null; return 1; } # seed the temp with the target's mode
-  : > "$tmp" || { rm -f "$tmp" 2>/dev/null; return 1; }
+  cp -p "$target" "$tmp" || { finish_write 1; return 1; } # seed the temp with the target's mode
+  : > "$tmp" || { finish_write 1; return 1; }
   while IFS= read -r line || [ -n "$line" ]; do
     ln=$((10#$ln + 1))
     if [ "$ln" -eq "$found" ]; then
-      printf '%s = %s\n' "$key" "$val" >> "$tmp" || { rm -f "$tmp" 2>/dev/null; return 1; }
+      if [ -z "$found_comment" ] && [ "$found_cr" = 1 ]; then found_comment=$'\r'; fi
+      printf '%s = %s%s\n' "$key" "$val" "$found_comment" >> "$tmp" || { finish_write 1; return 1; }
     elif [ "$ln" -eq "$total" ] && [ "$missing" = 1 ]; then
-      printf '%s' "$line" >> "$tmp" || { rm -f "$tmp" 2>/dev/null; return 1; }
+      printf '%s' "$line" >> "$tmp" || { finish_write 1; return 1; }
     else
-      printf '%s\n' "$line" >> "$tmp" || { rm -f "$tmp" 2>/dev/null; return 1; }
+      printf '%s\n' "$line" >> "$tmp" || { finish_write 1; return 1; }
     fi
   done < "$target"
   if [ "$found" -eq 0 ]; then
     if [ "$total" -gt 0 ] && [ "$missing" = 1 ]; then
-      printf '\n' >> "$tmp" || { rm -f "$tmp" 2>/dev/null; return 1; }
+      printf '\n' >> "$tmp" || { finish_write 1; return 1; }
     fi
-    printf '%s = %s\n' "$key" "$val" >> "$tmp" || { rm -f "$tmp" 2>/dev/null; return 1; }
+    printf '%s = %s\n' "$key" "$val" >> "$tmp" || { finish_write 1; return 1; }
   fi
-  mv -f "$tmp" "$target" || { rm -f "$tmp" 2>/dev/null; return 1; }
+  mv -f "$tmp" "$target" || { finish_write 1; return 1; }
+  write_tmp=
+  finish_write 0
   return 0
 }
 
 cmd_set() { # key value use_kit use_comp
   local key=$1 val=$2 use_kit=$3 use_comp=$4 target label idx name lim root goals mut limok res
   idx=$(key_idx "$key") || die "unknown key '$key'; edit $kit"
+  load_all warn
   if [ "$use_kit" = 1 ]; then target=$kit; label=kit
-  elif [ "$use_comp" = 1 ]; then target=$comp; label=computer
+  elif [ "$use_comp" = 1 ]; then
+    [ -n "$comp" ] || die "HOME is empty or unset; there is no computer settings file to write"
+    target=$comp; label=computer
   else target=$proj; label=project; fi
   if ! check_value "$key" "$val"; then
     die "bad value '$val' for $key; edit $target"
   fi
   val=$NORM_VAL
+  if [ "$key" = feature.always-on ] && [ "$val" = on ] && [ "$label" != project ]; then
+    die "feature.always-on is switched on per project, not in the $label file $target (it needs that project's GOALS.md); edit $target"
+  fi
   case $key in
     feature.always-on)
       if [ "$val" = on ]; then
-        load_all warn
         lim=${VAL[11]}
         root=$(git rev-parse --show-toplevel 2>/dev/null) || root=$PWD
         [ -n "$root" ] || root=$PWD
@@ -409,6 +548,7 @@ cmd_set() { # key value use_kit use_comp
       fi;;
   esac
   write_line "$target" "$key" "$val" || die "cannot write $target"
+  [ "$label" != project ] || exclude_base "$base"
   case $key in
     feature.always-on|feature.speed-gate|feature.lean)
       name=${key#feature.}
@@ -462,11 +602,19 @@ cmd_check() {
   return 0
 }
 
-first_line() { # file... -> first non-empty line, control chars stripped, at most 200 chars
+clean_cli() { # stdin -> stdout: strip ANSI/OSC escape sequences and control chars; tab and newline stay
+  LC_ALL=C perl -pe 's/\e\][^\a\e]*(?:\a|\e\\)//g; s/\e\[[0-?]*[ -\/]*[@-~]//g; s/\e[()][0-9A-Za-z]//g; s/\e[@-_]//g; s/[\x00-\x08\x0b-\x1f\x7f]//g; s/\xc2[\x80-\x9f]//g'
+}
+
+answer_ok() { # file -> 0 when a line, without surrounding punctuation and spaces, is exactly ok in any case
+  clean_cli < "$1" | LC_ALL=C perl -ne 's/^\s+//; s/\s+$//; s/^[^A-Za-z0-9]+//; s/[^A-Za-z0-9]+$//; $ok=1 if lc($_) eq "ok"; END { exit($ok ? 0 : 1) }'
+}
+
+first_line() { # file... -> first non-empty line, escapes and control chars stripped, at most 200 chars
   local f l
   for f in "$@"; do
     [ -f "$f" ] || continue
-    l=$(LC_ALL=C tr -d '\000-\010\013-\037\177' < "$f" | awk 'NF { print; exit }')
+    l=$(clean_cli < "$f" 2>/dev/null | awk 'NF { print; exit }')
     if [ -n "$l" ]; then printf '%s' "$l" | cut -c1-200; return 0; fi
   done
   return 1
@@ -541,11 +689,12 @@ cmd_detect() {
         printf '  cannot list models; name one and test it\n'
       elif [ -n "$(first_line "$out" 2>/dev/null)" ]; then
         printf '%s  installed  %s\n' "$cli" "$ver"
+        clean_cli < "$out" > "$td/m.clean" 2>/dev/null || :
         while IFS= read -r line || [ -n "$line" ]; do
           line=${line%$'\r'}
           [ -n "$line" ] || continue
           printf '  %s\n' "$line"
-        done < "$out"
+        done < "$td/m.clean"
       else
         printf '%s  installed  %s\n' "$cli" "$ver"
         printf '  cannot list models; name one and test it\n'
@@ -556,7 +705,8 @@ cmd_detect() {
     fi
   done
   rm -rf "$td"
-  if [ -f "$comp" ]; then printf 'computer file: %s (exists)\n' "$comp"
+  if [ -z "$comp" ]; then printf 'computer file: (none: HOME is empty)\n'
+  elif [ -f "$comp" ]; then printf 'computer file: %s (exists)\n' "$comp"
   else printf 'computer file: %s (missing)\n' "$comp"; fi
   return 0
 }
@@ -581,7 +731,7 @@ probe_choice() { # cli model -> PR_MSG PR_RC; one tiny headless call from an emp
   run_bounded "$ttimeout" "$out" "$err" "$wd" "${args[@]}"; rc=$?
   if [ "$rc" -eq 124 ]; then
     PR_MSG="FAIL timed out after ${ttimeout}s"
-  elif [ "$rc" -eq 0 ] && grep -qiw 'ok' "$out" 2>/dev/null; then
+  elif [ "$rc" -eq 0 ] && answer_ok "$out"; then
     PR_MSG=ok; PR_RC=0
   elif [ "$rc" -eq 0 ]; then
     first=$(first_line "$out" "$err") || first=
@@ -675,6 +825,7 @@ case $cmd in
     [ "$use_kit" = 0 ] && [ "$use_comp" = 0 ] || die "--kit and --computer are only for set"
     [ $# -eq 0 ] || usage
     load_all warn
-    write_line "$proj" asked yes || die "cannot write $proj";;
+    write_line "$proj" asked yes || die "cannot write $proj"
+    exclude_base "$base";;
   *) usage;;
 esac

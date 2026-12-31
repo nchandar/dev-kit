@@ -127,13 +127,16 @@ make_ready_home() { # dest: links + tools present, settings behind a symlink, to
   h=$1
   mkdir -p "$h/.claude/skills" "$h/.agents/skills" "$h/.agents/dev-kit-tools/node_modules/pele" \
     "$h/.local/share/tla" "$h/.bun/install/global/node_modules/tlachart/src" "$h/.bun/bin" \
-    "$h/.config/opencode" "$h/.config/dev-kit" "$h/dotfiles"
+    "$h/.config/opencode" "$h/.config/dev-kit" "$h/.claude/commands" "$h/.config/opencode/commands" "$h/dotfiles"
   printf 'view = off\n' > "$h/.config/dev-kit/settings.conf"
   ln -s "$kit" "$h/.agents/dev-kit"
   for d in "$kit"/skills/dev-*; do
     ln -s "$d" "$h/.claude/skills/${d##*/}"
     ln -s "$d" "$h/.agents/skills/${d##*/}"
   done
+  ln -s "$kit/opencode/commands/dev-setup.md" "$h/.claude/commands/dev-setup.md"
+  ln -s "$kit/opencode/commands/dev-mode.md" "$h/.config/opencode/commands/dev-mode.md"
+  ln -s "$kit/opencode/commands/dev-setup.md" "$h/.config/opencode/commands/dev-setup.md"
   : > "$h/.local/share/tla/tla2tools.jar"
   printf '{"plugin":[]}\n' > "$h/.config/opencode/opencode.jsonc"
   printf '{"name":"tlachart","version":"0.1.0"}\n' > "$h/.bun/install/global/node_modules/tlachart/package.json"
@@ -184,6 +187,7 @@ sec_fresh() {
   ok "fresh: exits 0" '[ $rc -eq 0 ]'
   ok "fresh: final verdict ready" '[ "$(tail -n 1 "$t/fresh.out")" = "verdict: ready" ]'
   ok "fresh: install.sh linked the home and a skill" '[ -L "$H/.agents/dev-kit" ] && [ -f "$H/.claude/skills/dev-mode/SKILL.md" ]'
+  ok "fresh: install.sh linked the slash commands" '[ "$(readlink "$H/.claude/commands/dev-setup.md")" = "$kit/opencode/commands/dev-setup.md" ] && [ "$(readlink "$H/.config/opencode/commands/dev-mode.md")" = "$kit/opencode/commands/dev-mode.md" ] && [ "$(readlink "$H/.config/opencode/commands/dev-setup.md")" = "$kit/opencode/commands/dev-setup.md" ]'
   ok "fresh: brew installed bun" 'grep -qx "brew install bun" "$log" && [ -x "$t/inst1/bun" ]'
   ok "fresh: bun installed tlachart at the pin" 'grep -q "bun add -g tlachart@0.1.0" "$log" && [ -x "$H/.bun/bin/tlachart" ]'
   ok "fresh: pele installed in the dev-kit tools dir" 'grep -q "bun add pele@1.13.0 cwd=.*dev-kit-tools" "$log" && [ -d "$H/.agents/dev-kit-tools/node_modules/pele" ]'
