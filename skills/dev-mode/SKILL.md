@@ -16,7 +16,7 @@ One ledger task per route (`bin/ledger start <slug>`). Playbooks own their steps
 - Your instructions outrank this skill; it outranks defaults.
 
 ## Checklist
-- [ ] 1. Triage, size first: trivial (chat, a one-line edit, running a command; delegation is never trivial) means type none; else standard, or large (unknowns: dev-research first). Type: bug or failing test -> dev-debug; new behavior -> dev-feature; structure-only -> dev-refactor; question or spike -> dev-research; skill or prompt change -> dev-eval; review -> dev-review; delegate -> dev-spawn; queued learnings -> dev-learn. Status ask: ketchup, no route. Vague: library/grill first (sharpen).
+- [ ] 1. Triage, size first: trivial (chat, a one-line edit, running a command; delegation is never trivial) means type none; else standard, or large (unknowns: dev-research first). Type: bug or failing test -> dev-debug; new behavior -> dev-feature; structure-only -> dev-refactor; question or spike -> dev-research; skill or prompt change -> dev-eval; review -> dev-review; delegate -> dev-spawn; queued learnings -> dev-learn. No route: status ask (ketchup), computer setup (library/recipes/setup-computer). Vague: library/grill (sharpen).
 - [ ] 2. Announce `route: <skill>, <size>`, then `bin/ledger mode <skill> "<size>"`. Trivial or none: `route: none`, do it, no ledger.
 - [ ] 3. Mixed request: one task per route, order research, debug, feature; review last.
 - [ ] 4. Read ~/.agents/dev-kit/skills/dev-<route>/SKILL.md, then open the todo list (AGENTS.md; ToolSearch if deferred); pass route, size, request. Do not copy steps.
@@ -26,10 +26,10 @@ One ledger task per route (`bin/ledger start <slug>`). Playbooks own their steps
 ## Rationalizations
 | Excuse | Rebuttal |
 |---|---|
-| "The footer is noise" | No footer means off route. |
+| "The footer is noise" | No footer, off route. |
 
 ## Red Flags
-- No footer mid-route; a new route with no stated reason.
+- No footer mid-route; a new route without a reason.
 
 ## Verification
 - A `mode` row per route, a `done` row per task; the answer has result, evidence, open risks.
