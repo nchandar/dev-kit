@@ -5,13 +5,31 @@
 set -u
 unset DEVKIT_DEPTH DEVKIT_WORKER CLAUDE_CODE_SESSION_ID DEVKIT_TASK
 unset DEVKIT_MODEL DEVKIT_SAFE DEVKIT_DRYRUN DEVKIT_MAX_WORKERS DEVKIT_MAX_LEADS DEVKIT_MAX_DEPTH DEVKIT_CHILD_WAIT DEVKIT_TIMEOUT
-unset DEVKIT_VIEW DEVKIT_VIEW_KEEP DEVKIT_VIEW_NOTIFY DEVKIT_BRIEF_STRICT DEVKIT_IDLE_WAIT DEVKIT_NUDGE_WAIT GIT_CONFIG_COUNT
+unset DEVKIT_VIEW DEVKIT_VIEW_KEEP DEVKIT_VIEW_NOTIFY DEVKIT_BRIEF_STRICT DEVKIT_IDLE_WAIT DEVKIT_NUDGE_WAIT DEVKIT_SETTINGS GIT_CONFIG_COUNT
 for i in 0 1 2 3 4 5 6 7 8 9; do unset "GIT_CONFIG_KEY_$i" "GIT_CONFIG_VALUE_$i"; done
 export DEVKIT_MODE=headless DEVKIT_TIMEOUT=0 DEVKIT_VIEW=off DEVKIT_VIEW_CLOSE_DELAY=0
 here=$(cd "$(dirname "$0")/.." && pwd); spawn="$here/bin/spawn"; ledger="$here/bin/ledger"
 pass=0; fail=0
 ok() { if eval "$2"; then pass=$((pass+1)); echo "ok   $1"; else fail=$((fail+1)); echo "FAIL $1   [$2]"; fi; }
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+cat > "$t/kit.conf" <<'K'
+role.main = codex
+role.build = opencode:scratch/build-model
+role.research = claude
+role.research-deep = claude:scratch/deep-model
+role.review1 = opencode:scratch/review-model
+role.review2 = codex:scratch/review2-model
+role.hunt1 = claude:scratch/hunt-model
+role.hunt2 = claude
+role.hunt3 = opencode:scratch/hunt3-model
+role.judge = codex
+feature.always-on = off
+feature.always-on.limit = 0
+feature.speed-gate = off
+feature.lean = off
+view = off
+K
+export DEVKIT_SETTINGS="$t/kit.conf"
 export HOME="$t/home"; mkdir -p "$HOME" "$t/b" "$t/out"
 export DEVKIT_LEARN_DIR="$t/learn"
 mkdir "$t/repo"; cd "$t/repo" || exit 1
@@ -176,6 +194,30 @@ ok "dry run unknown worker id exits 2 and writes nothing" '[ $rc -eq 2 ] && unch
 before=$(rows)
 FAKE_ID=pl "$spawn" --model m-one --prompt "do it" pl fake >"$t/out/pl.out" 2>"$t/out/pl.err"; rc=$?
 ok "spawn without --reviews stays allowed on the same cli and model" '[ $rc -eq 0 ] && [ "$(starts pl)" -eq 1 ] && [ "$(cat "$TD/run/pl.model" 2>/dev/null)" = "$(printf "fake\tm-one")" ]'
+
+
+# --- role cli: --reviews, recorded model and dry run see the resolved cli and model
+before=$(rows)
+DEVKIT_MODEL=env-model DEVKIT_DRYRUN=1 "$spawn" --reviews opencode:scratch/build-model --prompt "do it" rr1 @build >"$t/out/rr1.out" 2>"$t/out/rr1.err"; rc=$?
+ok "role author resolves before --reviews and the role model beats DEVKIT_MODEL" '[ $rc -eq 2 ] && grep -q "scratch/build-model" "$t/out/rr1.err" && grep -q "opencode" "$t/out/rr1.err" && grep -q "rr1" "$t/out/rr1.err" && unchanged rr1 "$before"'
+before=$(rows)
+DEVKIT_DRYRUN=1 "$spawn" --model other-model --reviews opencode:scratch/build-model --prompt "do it" rr2 @build >"$t/out/rr2.out" 2>"$t/out/rr2.err"; rc=$?
+ok "role author with --model override allows a different model reviewer" '[ $rc -eq 0 ] && grep -q "cli=opencode model=other-model" "$t/out/rr2.out" && unchanged rr2 "$before"'
+
+oc="$t/oc-role"; mkdir -p "$oc"
+cat > "$oc/opencode" <<'S'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$CL_LOG"
+p=${!#}
+hf=$(printf '%s\n' "$p" | sed -n 's/.*to this absolute path: \(.*\)$/\1/p' | head -1)
+printf 'ok %s\n\n## Checklist\n- [x] 1. done\n' "${FAKE_ID:-x}" > "$hf"
+S
+chmod +x "$oc/opencode"
+PATH="$oc:$PATH" CL_LOG="$t/out/oc-role.log" "$spawn" --prompt "do it" rolew @build >"$t/out/rolew.out" 2>"$t/out/rolew.err"; rc=$?
+ok "role run records the resolved cli and model in run/<id>.model" '[ $rc -eq 0 ] && [ "$(cat "$TD/run/rolew.model" 2>/dev/null)" = "$(printf "opencode\tscratch/build-model")" ]'
+before=$(rows)
+DEVKIT_DRYRUN=1 "$spawn" --reviews rolew --prompt "do it" rr3 @build >"$t/out/rr3.out" 2>"$t/out/rr3.err"; rc=$?
+ok "the recorded role model drives --reviews refusal" '[ $rc -eq 2 ] && grep -q "rolew" "$t/out/rr3.err" && grep -q "scratch/build-model" "$t/out/rr3.err" && unchanged rr3 "$before"'
 
 ok "no call escaped to the tripwire herdr" '[ ! -s "$HERDR_TRIPWIRE_LOG" ]'
 ok "no claim or slot is left behind" '[ -z "$(ls -d "$C"/*.claim "$DEVKIT_DIR"/run/slot.* 2>/dev/null)" ]'

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run one sub-agent to completion on any CLI. Brief in, handoff out. Blocks; caller may background with &.
-# Usage: bin/spawn [--shape ship|scout] [--worktree] [--lead] [--model M] [--reviews WHO]... [--same-model-ok REASON] <id> <claude|codex|opencode> <brief-file>
+# Usage: bin/spawn [--shape ship|scout] [--worktree] [--lead] [--model M] [--reviews WHO]... [--same-model-ok REASON] <id> <claude|codex|opencode|@ROLE> <brief-file>
 #        <id>: lowercase letter first, then lowercase letters, digits, - or _; 1-32 chars (herdr agent-name rule)
 #        --reviews WHO: refuse a reviewer on the author's cli and model; WHO is a worker id of this task or cli[:model]
 #        --same-model-ok REASON: allow a same-model review, logging one ledger row with the reason
@@ -27,7 +27,15 @@ else
   frozen=$(mktemp "${TMPDIR:-/tmp}/dk-spawn.XXXXXX") && cp "$0" "$frozen" || { echo "spawn: cannot freeze a copy of itself" >&2; exit 2; }
   DEVKIT_SPAWN_FROZEN=$frozen DEVKIT_SPAWN_HOME=$src exec "${BASH:-bash}" "$frozen" "$@"
 fi
+case ${DEVKIT_VIEW+x} in
+  '') view_from_env=0;;
+  *) view_from_env=1;;
+esac
 . "$here/defaults" || { echo "spawn: cannot load $here/defaults" >&2; exit 2; }
+if [ "$view_from_env" = 0 ]; then
+  sview=$("$here/settings" get view) || sview=
+  case $sview in herdr|rex|auto|off) DEVKIT_VIEW=$sview;; esac
+fi
 . "$here/view" || { echo "spawn: cannot load $here/view" >&2; exit 2; }
 
 # flags each adapter relies on, checked against the CLI's own --help (catches version drift on a new machine)
@@ -148,10 +156,10 @@ if [ "${1:-}" = --prune ]; then # remove accepted workers' worktrees; dry run un
   exit 0
 fi
 
-shape=ship; wt=0; lead=0; model=${DEVKIT_MODEL:-}; inline=; inline_set=0; reviews=; reviews_set=0; same_ok=; sok_set=0; NL=$'\n'
+shape=ship; wt=0; lead=0; model=${DEVKIT_MODEL:-}; model_flag=0; inline=; inline_set=0; reviews=; reviews_set=0; same_ok=; sok_set=0; NL=$'\n'
 while [ $# -gt 0 ]; do case $1 in
   --shape|--model|--prompt|--reviews|--same-model-ok) [ $# -ge 2 ] || { echo "spawn: $1 needs a value (usage: spawn [--shape ship|scout] [--worktree] [--lead] [--model M] [--reviews WHO]... [--same-model-ok REASON] <id> <cli> <brief-file|--prompt text>)" >&2; exit 2; }
-    case $1 in --shape) shape=$2;; --model) model=$2;; --prompt) inline=$2; inline_set=1;; --reviews) if [ "$reviews_set" = 1 ]; then reviews="$reviews$NL$2"; else reviews=$2; fi; reviews_set=1;; --same-model-ok) same_ok=$2; sok_set=1;; esac; shift 2;;
+    case $1 in --shape) shape=$2;; --model) model=$2; model_flag=1;; --prompt) inline=$2; inline_set=1;; --reviews) if [ "$reviews_set" = 1 ]; then reviews="$reviews$NL$2"; else reviews=$2; fi; reviews_set=1;; --same-model-ok) same_ok=$2; sok_set=1;; esac; shift 2;;
   --worktree) wt=1; shift;; --lead) lead=1; shift;; *) break;; esac; done
 case $shape in ship|scout) ;; *) echo "spawn: --shape must be ship or scout" >&2; exit 2;; esac
 [ "$lead" -eq 0 ] || wt=1 # a lead can never share the main checkout
@@ -169,6 +177,22 @@ depth=${DEVKIT_DEPTH:-0}; MAXD=$DEVKIT_MAX_DEPTH
 case $depth$MAXD in *[!0-9]*|"") echo "spawn: DEVKIT_DEPTH and DEVKIT_MAX_DEPTH must be numbers" >&2; exit 2;; esac
 depth=$((10#$depth)); MAXD=$((10#$MAXD)) # force decimal: 08/09 are not octal
 [ "$depth" -lt "$MAXD" ] || { echo "spawn: depth $depth is at the limit $MAXD (DEVKIT_MAX_DEPTH); a worker at the limit must not spawn" >&2; exit 3; }
+# @ROLE resolves through bin/settings before any side effect; --model beats the role model, which beats DEVKIT_MODEL
+case $cli in
+  @*)
+    role_name=${cli#@}
+    r_out=$("$here/settings" role "$role_name") || exit 2
+    r_cli=; r_model=
+    IFS=' ' read -r r_cli r_model <<< "$r_out" || :
+    [ -n "$r_cli" ] || { echo "spawn: cannot resolve role @$role_name: settings role returned nothing" >&2; exit 2; }
+    cli=$r_cli
+    if [ "$model_flag" = 1 ]; then :
+    elif [ -n "$r_model" ]; then model=$r_model
+    else model=${DEVKIT_MODEL:-}
+    fi
+    printf 'spawn: @%s: cli=%s model=%s\n' "$role_name" "$cli" "${model:-default}"
+    ;;
+esac
 case $cli in claude|codex|opencode|fake) ;; *) echo "spawn: unknown cli '$cli'" >&2; exit 2;; esac
 case $DEVKIT_MODE in auto|interactive|headless) ;; *) echo "spawn: DEVKIT_MODE must be auto, interactive or headless" >&2; exit 2;; esac
 case $DEVKIT_NUDGE_WAIT in ''|*[!0-9]*) echo "spawn: DEVKIT_NUDGE_WAIT must be a whole number of seconds" >&2; exit 2;; esac

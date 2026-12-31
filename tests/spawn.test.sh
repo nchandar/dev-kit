@@ -6,7 +6,7 @@ set -u
 unset DEVKIT_DEPTH  # these suites must pass when run from inside a worker too
 unset CLAUDE_CODE_SESSION_ID  # a developer's real session pointer must not leak into scratch repos
 # a worker also inherits its model, tunables and the push guard; none may change what this suite measures
-unset DEVKIT_MODEL DEVKIT_SAFE DEVKIT_DRYRUN DEVKIT_MAX_WORKERS DEVKIT_MAX_DEPTH DEVKIT_CHILD_WAIT DEVKIT_TIMEOUT DEVKIT_VIEW DEVKIT_VIEW_KEEP DEVKIT_VIEW_NOTIFY GIT_CONFIG_COUNT
+unset DEVKIT_MODEL DEVKIT_SAFE DEVKIT_DRYRUN DEVKIT_MAX_WORKERS DEVKIT_MAX_DEPTH DEVKIT_CHILD_WAIT DEVKIT_TIMEOUT DEVKIT_VIEW DEVKIT_VIEW_KEEP DEVKIT_VIEW_NOTIFY DEVKIT_SETTINGS GIT_CONFIG_COUNT
 export DEVKIT_MODE=headless  # this suite pins the headless path; tests/spawn-interactive.test.sh covers the tab path
 for i in 0 1 2 3 4 5 6 7 8 9; do unset "GIT_CONFIG_KEY_$i" "GIT_CONFIG_VALUE_$i"; done
 here=$(cd "$(dirname "$0")/.." && pwd); spawn="$here/bin/spawn"; ledger="$here/bin/ledger"; verify="$here/bin/verify"
@@ -18,6 +18,25 @@ gate_pass() { local d f; d=$("$ledger" -t "$1" path) && f=$(mktemp) && printf 't
   && mkdir -p "$d/runs" && echo gate > "$d/runs/gate.log" \
   && DEVKIT_GATE_TOKEN_FILE="$f" DEVKIT_GATE_TOKEN=test-token "$ledger" -t "$1" gate-row full "tree $("$verify" tree) 1s" "$d/runs/gate.log" pass; }
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+export HOME="$t/home"; mkdir -p "$HOME"
+cat > "$t/kit.conf" <<'K'
+role.main = codex
+role.build = opencode:scratch/build-model
+role.research = claude
+role.research-deep = claude:scratch/deep-model
+role.review1 = opencode:scratch/review-model
+role.review2 = codex:scratch/review2-model
+role.hunt1 = claude:scratch/hunt-model
+role.hunt2 = claude
+role.hunt3 = opencode:scratch/hunt3-model
+role.judge = codex
+feature.always-on = off
+feature.always-on.limit = 0
+feature.speed-gate = off
+feature.lean = off
+view = off
+K
+export DEVKIT_SETTINGS="$t/kit.conf"
 export DEVKIT_LEARN_DIR="$t/learn" # a done queues learnings: keep them out of the real inbox
 export DEVKIT_VIEW=off DEVKIT_VIEW_CLOSE_DELAY=0
 # one prebuilt scratch repo: each section copies it, so no section builds or mutates a repo the others use.
@@ -800,16 +819,68 @@ FAIL_ROW="spawn fr2 done" REAL_LEDGER="$here/bin/ledger" FAKE_ID=fr2 "$BIN/spawn
 ok "a failed exit row is not reported done" '[ $rc -ne 0 ] && [ "$(cut -d" " -f1 $TD/run/fr2.status)" = failed ] && [ -s $TD/handoffs/fr2.md ]'
 }
 
+
+sec_role() {
+# --- @ROLE resolves through bin/settings role before any side effect
+out=$(DEVKIT_DRYRUN=1 "$spawn" r1 @build "$t/brief.md" 2>"$base/r1.err"); rc=$?; line=$(printf '%s\n' "$out" | tr '\n' ' ')
+ok "@build resolves through settings role and prints the chosen cli and model" '[ $rc -eq 0 ] && printf "%s\n" "$out" | grep -q "^spawn: @build: cli=opencode model=scratch/build-model$" && echo "$line" | grep -q "run .* -m scratch/build-model"'
+ok "the role line is one line" '[ "$(printf "%s\n" "$out" | grep -c "^spawn: @build:")" -eq 1 ]'
+out=$(DEVKIT_DRYRUN=1 "$spawn" --model override r2 @build "$t/brief.md" 2>"$base/r2.err"); rc=$?; line=$(printf '%s\n' "$out" | tr '\n' ' ')
+ok "--model beats the role model" '[ $rc -eq 0 ] && printf "%s\n" "$out" | grep -q "^spawn: @build: cli=opencode model=override$" && echo "$line" | grep -q -- "-m override" && ! echo "$line" | grep -q "scratch/build-model"'
+out=$(DEVKIT_MODEL=env-model DEVKIT_DRYRUN=1 "$spawn" r3 @build "$t/brief.md" 2>"$base/r3.err"); rc=$?
+ok "the role model beats DEVKIT_MODEL" '[ $rc -eq 0 ] && printf "%s\n" "$out" | grep -q "model=scratch/build-model" && ! printf "%s\n" "$out" | grep -q "env-model"'
+out=$(DEVKIT_DRYRUN=1 "$spawn" rd @research-deep "$t/brief.md" 2>"$base/rd.err"); rc=$?
+ok "@research-deep resolves through settings role" '[ $rc -eq 0 ] && printf "%s\n" "$out" | grep -q "^spawn: @research-deep: cli=claude model=scratch/deep-model$"'
+out=$(DEVKIT_MODEL=env-model DEVKIT_DRYRUN=1 "$spawn" r4 @hunt2 "$t/brief.md" 2>"$base/r4.err"); rc=$?; line=$(printf '%s\n' "$out" | tr '\n' ' ')
+ok "a role with no model falls back to DEVKIT_MODEL" '[ $rc -eq 0 ] && printf "%s\n" "$out" | grep -q "^spawn: @hunt2: cli=claude model=env-model$" && echo "$line" | grep -q -- "--model env-model"'
+out=$(DEVKIT_MODEL=env-model DEVKIT_DRYRUN=1 "$spawn" r5 opencode "$t/brief.md" 2>"$base/r5.err"); rc=$?; line=$(printf '%s\n' "$out" | tr '\n' ' ')
+ok "plain cli works as before and prints no role line" '[ $rc -eq 0 ] && ! printf "%s\n" "$out" | grep -q "^spawn: @" && echo "$line" | grep -q -- "-m env-model"'
+
+fcount() { find "$DEVKIT_DIR" -type f 2>/dev/null | wc -l | tr -d ' '; }
+rowsn() { awk 'END{print NR}' "$TD/ledger.tsv"; }
+before=$(fcount); beforen=$(rowsn)
+out=$(DEVKIT_DRYRUN=1 "$spawn" bad1 @bogus "$t/brief.md" 2>"$base/bad.err"); rc=$?
+ok "unknown role exits 2 and names the file to edit" '[ $rc -eq 2 ] && grep -q "bogus" "$base/bad.err" && grep -q "$DEVKIT_SETTINGS" "$base/bad.err"'
+ok "unknown role leaves no side effect or role line" '[ "$before" = "$(fcount)" ] && [ "$beforen" = "$(rowsn)" ] && ! printf "%s\n" "$out" | grep -q "^spawn: @"'
+badkit="$base/badkit.conf"; printf 'role.build = bogus:x\nview = off\n' > "$badkit"
+before=$(fcount); beforen=$(rowsn)
+out=$(DEVKIT_DRYRUN=1 DEVKIT_SETTINGS="$badkit" "$spawn" bad2 @build "$t/brief.md" 2>"$base/bad2.err"); rc=$?
+ok "bad cli in a role exits 2 and names the file to edit" '[ $rc -eq 2 ] && grep -q "bogus" "$base/bad2.err" && grep -q "$badkit" "$base/bad2.err"'
+ok "bad cli leaves no side effect or role line" '[ "$before" = "$(fcount)" ] && [ "$beforen" = "$(rowsn)" ] && ! printf "%s\n" "$out" | grep -q "^spawn: @"'
+
+clbin="$base/clbin"; mkdir -p "$clbin"
+cat > "$clbin/claude" <<'S'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$CL_LOG"
+for a in "$@"; do
+  case $a in *"to this absolute path: "*)
+    hf=${a##*to this absolute path: }
+    hf=${hf%%$'\n'*}
+    printf 'stub ok\n\n## Checklist\n- [x] 1. done\n' > "$hf";;
+  esac
+done
+S
+chmod +x "$clbin/claude"
+CL="$base/cl.log"; : > "$CL"
+PATH="$clbin:$PATH" CL_LOG="$CL" "$spawn" rreal @hunt1 "$t/brief.md" >"$base/rreal.out" 2>"$base/rreal.err"; rc=$?
+ok "real role run prints the chosen cli and model" '[ $rc -eq 0 ] && grep -q "^spawn: @hunt1: cli=claude model=scratch/hunt-model$" "$base/rreal.out"'
+ok "real role run records the resolved cli and model" '[ "$(cat $TD/run/rreal.model 2>/dev/null)" = "$(printf "claude\tscratch/hunt-model")" ]'
+ok "real role run passes the role model to the CLI" 'grep -q -- "--model scratch/hunt-model" "$CL"'
+: > "$CL"
+PATH="$clbin:$PATH" CL_LOG="$CL" "$spawn" rnomodel @hunt2 "$t/brief.md" >"$base/rnomodel.out" 2>"$base/rnomodel.err"; rc=$?
+ok "a role without a model records default and passes no model flag" '[ $rc -eq 0 ] && [ "$(cat $TD/run/rnomodel.model 2>/dev/null)" = "$(printf "claude\tdefault")" ] && ! grep -q -- "--model" "$CL" && grep -q "^spawn: @hunt2: cli=claude model=default$" "$base/rnomodel.out"'
+}
+
 # five balanced groups of independent sections: the slot/lock hardening, the view paths and the pool waits lead
 group hard fence runs &
 group view push doctor audit &
-group pool scout &
+group pool scout role &
 group prompt flags watchdog ship scout2 rows &
 group session pointer2 routing ids &
 wait
 
 # fixed merge order: the log order and the count do not depend on which group finished first
-for s in runs scout pool prompt flags watchdog doctor push view hard fence ship audit scout2 session pointer2; do
+for s in runs scout pool role prompt flags watchdog doctor push view hard fence ship audit scout2 session pointer2; do
   cat "$t/$s.log"
   if read -r sec_pass sec_fail < "$t/$s.cnt" 2>/dev/null; then pass=$((pass+sec_pass)); fail=$((fail+sec_fail)); else fail=$((fail+1)); echo "FAIL section $s crashed"; fi
 done

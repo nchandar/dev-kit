@@ -89,11 +89,12 @@ release_lock() {
   lock_held=0
 }
 feature_limit() {
-  local fl line
-  fl=$("$here/feature" list 2>/dev/null) || return 1
-  line=$(printf '%s\n' "$fl" | awk '$1=="always-on" && $2=="on" { for (i=3;i<=NF;i++) if ($i=="(limit" && i<NF) { v=$(i+1); sub(/\)$/,"",v); print v; exit } }')
-  case $line in ''|*[!0-9]*|0) return 1;; esac
-  printf '%s\n' "$line"
+  local v
+  v=$("$here/settings" get feature.always-on.limit 2>/dev/null) || return 1
+  case $v in ''|*[!0-9]*) return 1;; esac
+  v=$((10#$v))
+  [ "$v" -ge 1 ] && [ "$v" -le 500 ] || return 1
+  printf '%s\n' "$v"
 }
 count_of() { # count file
   local c=0 line=
@@ -229,10 +230,10 @@ cmd_run() {
   miss() { echo "always-on: cannot run: $*" >&2; bad=1; }
 
   limit=
-  if ! "$here/feature" is always-on >/dev/null 2>&1; then
-    miss "always-on is off: bin/feature is always-on is not 0"
+  if ! "$here/settings" is always-on >/dev/null 2>&1; then
+    miss "always-on is off: bin/settings is always-on is not 0"
   else
-    limit=$(feature_limit) || { limit=; miss "bin/feature list has no valid always-on limit"; }
+    limit=$(feature_limit) || { limit=; miss "bin/settings get feature.always-on.limit has no valid always-on limit"; }
     case $limit in ''|*[!0-9]*|0) limit=;; *) limit=$((10#$limit));; esac
   fi
 
@@ -358,7 +359,7 @@ cmd_run() {
     id=$pick
     briefp=$briefdir/$id.md
     echo "always-on: run $id ($used of $limit)" >&2
-    run_child "$spawn_cmd" --shape ship --worktree "$id" opencode "$briefp" > "$work/spawn.log" 2>&1
+    run_child "$spawn_cmd" --shape ship --worktree "$id" @build "$briefp" > "$work/spawn.log" 2>&1
     src=$?
     if [ "$src" -ne 0 ]; then
       if [ -s "$work/spawn.log" ]; then
@@ -415,7 +416,7 @@ cmd_run() {
 
   case $stop_reason in
     "all slices are done") next_step="review landed slices and close or extend the plan";;
-    limit\ reached*) next_step="raise the limit (bin/feature on always-on --limit N), then bin/always-on run";;
+    limit\ reached*) next_step="raise the limit (bin/settings set feature.always-on.limit N), then bin/always-on run";;
     stop\ requested*) next_step="clear $stopf (rm $stopf), then bin/always-on run";;
     same\ slice\ failed*|two\ slices*) next_step="fix the failed slice (see ledger rows), then bin/always-on run";;
     nothing\ is\ ready) next_step="add missing briefs or fix plan dependencies, then bin/always-on run";;
@@ -451,7 +452,7 @@ cmd_status() {
   cd "$root" || die "cannot enter $root"
   base=$(ledger_base)
   lim=
-  if "$here/feature" is always-on >/dev/null 2>&1; then
+  if "$here/settings" is always-on >/dev/null 2>&1; then
     if lim=$(feature_limit); then printf 'always-on: on (limit %s)\n' "$lim"
     else lim=; printf 'always-on: on (limit unknown)\n'; fi
   else
