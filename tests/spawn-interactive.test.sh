@@ -53,7 +53,9 @@ case "$1 $2" in
       # STUB_LATE counts from stub start (not from the drop), so keep it above STUB_DROP
       # the default handoff is final (ends with its checklist); STUB_DRAFT or STUB_LATE makes it the early partial one
       hbody='stub handoff\n## Checklist\n- [x] 1. done\n'; [ -z "${STUB_DRAFT:-}${STUB_LATE:-}" ] || hbody='stub handoff\n'
-      if [ "$STUB_DROP" = 0 ]; then printf "$hbody" > "$hf"
+      if [ -n "${STUB_DROP_SEEN:-}" ]; then # drop STUB_DROP seconds after this text shows up in a file, however slow the machine is
+        ( i=0; while [ $i -lt 600 ] && ! grep -qF "$STUB_DROP_SEEN" "$STUB_DROP_IN" 2>/dev/null; do sleep 0.05; i=$((i+1)); done; sleep "$STUB_DROP"; printf "$hbody" > "$hf" ) >/dev/null 2>&1 & # sleep-ok: bounded poll for the event under test
+      elif [ "$STUB_DROP" = 0 ]; then printf "$hbody" > "$hf"
       else ( sleep "$STUB_DROP"; printf "$hbody" > "$hf" ) >/dev/null 2>&1 & fi
       [ -z "${STUB_LATE:-}" ] || ( sleep "$STUB_LATE"; printf '\n## Checklist\n- [x] 1. done\n' >> "$hf" ) >/dev/null 2>&1 &
     fi;;
@@ -452,11 +454,12 @@ STUB_DROP=0 irun "$spawn" p1 claude "$t/brief.md"
 pl=$(grep '^agent prompt p1' "$HERDR_LOG")
 ok "prompt line: names the file, 'before any other tool call' and every todo tool" 'echo "$pl" | grep -q "Read $TD/briefs/p1.prompt and follow it" && echo "$pl" | grep -q "before any other tool call" && for w in TaskCreate TodoWrite update_plan todowrite; do echo "$pl" | grep -q "$w" || exit 1; done'
 ok "prompt line: still one line" '[ $(echo "$pl" | wc -l) -eq 1 ]'
-STUB_DROP=3 DEVKIT_NUDGE_WAIT=1 irun "$spawn" nu1 claude "$t/brief.md"
+# one more second after the nudge: a second one would show
+STUB_DROP_SEEN="nu1 nudge" STUB_DROP_IN="$TD/ledger.tsv" STUB_DROP=1 DEVKIT_NUDGE_WAIT=1 irun "$spawn" nu1 claude "$t/brief.md"
 ok "nudge: no task list on screen -> the instruction is re-sent exactly once" '[ $(grep -c "^agent prompt nu1 " "$HERDR_LOG") -eq 2 ] && grep "^agent prompt nu1 " "$HERDR_LOG" | tail -1 | grep -q "TodoWrite"'
 ok "nudge: ledgered" 'grep -q "nu1 nudge" $TD/ledger.tsv'
 ok "nudge: the pane was read before nudging" 'grep -q "^pane read" "$HERDR_LOG"'
-STUB_DROP=2 DEVKIT_NUDGE_WAIT=1 STUB_PANE="☐ 1. Skim library" irun "$spawn" nu2 claude "$t/brief.md"
+STUB_DROP_SEEN="pane read" STUB_DROP_IN="$HERDR_LOG" STUB_DROP=1 DEVKIT_NUDGE_WAIT=1 STUB_PANE="☐ 1. Skim library" irun "$spawn" nu2 claude "$t/brief.md"
 ok "nudge: a task list on screen -> no nudge" '[ $(grep -c "^agent prompt nu2 " "$HERDR_LOG") -eq 1 ] && ! grep -q "nu2 nudge" $TD/ledger.tsv'
 STUB_DROP=0 DEVKIT_NUDGE_WAIT=0 irun "$spawn" nu3 claude "$t/brief.md"
 ok "nudge: DEVKIT_NUDGE_WAIT=0 turns it off" '[ $(grep -c "^agent prompt nu3 " "$HERDR_LOG") -eq 1 ]'
