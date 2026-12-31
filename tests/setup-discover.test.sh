@@ -23,6 +23,7 @@ mkdir -p "$kit/bin" "$kit/skills/dev-sync"
 cp "$here/bin/setup" "$kit/bin/setup"
 cp "$here/bin/settings" "$here/bin/ledger" "$kit/bin/"; chmod +x "$kit/bin/settings" "$kit/bin/ledger"
 cp "$here/settings.conf" "$kit/settings.conf"
+cp -R "$here/opencode" "$kit/opencode"
 printf '# dev-sync\n' > "$kit/skills/dev-sync/SKILL.md"
 git -C "$kit" init -q -b main
 git -C "$kit" add -A
@@ -37,9 +38,9 @@ fake git 'case "${1:-}" in --version) echo "git version 2.43.0";; *) exec /usr/b
 fake perl 'echo "This is perl 5, version 34, subversion 1 (v5.34.1)"'
 for n in claude codex opencode bun java; do fake "$n" ':'; done
 
-base_home() { # dest: every skills root linked, so --apply offers no installer of its own
+base_home() { # dest: every skills and command link present, so --apply offers no installer of its own
   h=$1
-  mkdir -p "$h/.claude/skills" "$h/.codex/skills" "$h/.agents/skills" "$t/foreign/skills/dev-foreign" "$h/.config/dev-kit"
+  mkdir -p "$h/.claude/skills" "$h/.codex/skills" "$h/.agents/skills" "$t/foreign/skills/dev-foreign" "$h/.config/dev-kit" "$h/.claude/commands" "$h/.config/opencode/commands"
   printf 'view = off\n' > "$h/.config/dev-kit/settings.conf"
   printf '# dev-foreign\n' > "$t/foreign/skills/dev-foreign/SKILL.md"
   [ -d "$t/foreign/.git" ] || { git -C "$t/foreign" init -q -b main; git -C "$t/foreign" add -A; git -C "$t/foreign" commit -qm base; }
@@ -50,6 +51,9 @@ base_home() { # dest: every skills root linked, so --apply offers no installer o
     ln -s "$d" "$h/.agents/skills/${d##*/}"
   done
   ln -s "$t/foreign/skills/dev-foreign" "$h/.agents/skills/dev-foreign"
+  ln -s "$kit/opencode/commands/dev-setup.md" "$h/.claude/commands/dev-setup.md"
+  ln -s "$kit/opencode/commands/dev-mode.md" "$h/.config/opencode/commands/dev-mode.md"
+  ln -s "$kit/opencode/commands/dev-setup.md" "$h/.config/opencode/commands/dev-setup.md"
 }
 count() { if [ -f "$1" ]; then wc -l < "$1" | tr -d ' '; else printf 0; fi; }
 check() { HOME="$1" PATH="$fb:$base_path" DEVKIT_SETUP_DISCOVER_LOG="$2" /bin/bash "$setup" --check > "$3" 2>&1; }

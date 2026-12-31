@@ -16,6 +16,8 @@ cp "$src/bin/settings" "$src/bin/ledger" "$kit/bin/"; chmod +x "$kit/bin/setting
 cp "$src/settings.conf" "$kit/settings.conf"
 cp "$src/library/setup.pins" "$kit/library/setup.pins"
 cp -R "$src/skills" "$kit/skills"
+cp -R "$src/opencode" "$kit/opencode"
+cp "$src/install.sh" "$kit/install.sh"; chmod +x "$kit/install.sh"
 git -C "$kit" init -q -b main
 git -C "$kit" add -A
 git -C "$kit" -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -qm base
@@ -35,10 +37,13 @@ fake opencode 'case "${1:-} ${2:-}" in "service status") echo "http://127.0.0.1:
 # --- a fully set HOME: links, target, Stop-gate, jar, pele and tlachart at ~/.bun/bin
 H="$t/home"
 mkdir -p "$H/.claude/skills" "$H/.agents/skills" "$H/.local/share/tla" "$H/.agents/dev-kit-tools/node_modules/pele"
-mkdir -p "$H/.bun/bin" "$H/.bun/install/global/node_modules/tlachart/src/cli" "$H/.config/opencode" "$H/.config/dev-kit"
+mkdir -p "$H/.bun/bin" "$H/.bun/install/global/node_modules/tlachart/src/cli" "$H/.config/opencode" "$H/.config/dev-kit" "$H/.claude/commands" "$H/.config/opencode/commands"
 printf 'view = off\n' > "$H/.config/dev-kit/settings.conf"
 ln -s "$kit" "$H/.agents/dev-kit"
 for d in "$kit"/skills/dev-*; do ln -s "$d" "$H/.claude/skills/${d##*/}"; ln -s "$d" "$H/.agents/skills/${d##*/}"; done
+ln -s "$kit/opencode/commands/dev-setup.md" "$H/.claude/commands/dev-setup.md"
+ln -s "$kit/opencode/commands/dev-mode.md" "$H/.config/opencode/commands/dev-mode.md"
+ln -s "$kit/opencode/commands/dev-setup.md" "$H/.config/opencode/commands/dev-setup.md"
 printf '%s\n' '{"experimental":{"todo":true}}' > "$H/.config/opencode/opencode.jsonc"
 cat > "$H/.claude/settings.json" <<'EOS'
 {
@@ -230,12 +235,14 @@ ok  pele  found
 [claude]
 ok  skills  $skills_n linked
 ok  home  linked
+ok  commands  dev-setup.md linked
 ok  stop-gate  configured
 ok  allow-rows  4 configured (bin/run is not auto-allowed)
 [codex]
 ok  skills  $skills_n linked
 [opencode]
 ok  skills  $skills_n linked
+ok  commands  dev-mode.md dev-setup.md linked
 ok  todo  enabled
 ok  service  up
 [sync]
@@ -243,6 +250,33 @@ skipped  sync:dev-kit  no upstream
 verdict: ready
 EOF
 golden "golden: all present" 0 "$t/want-all" "$H" "$fb:$base_path"
+
+# --- slash-command links: missing ones are reported and offered install.sh; real files stay and are not missing
+Hc="$t/home-nocmd-claude"; copy_home "$H" "$Hc"; rm "$Hc/.claude/commands/dev-setup.md"
+run "$Hc" "$fb:$base_path" "$t/nocmd-claude.out"; rc=$?
+ok "missing claude dev-setup command link: exits 1" '[ $rc -eq 1 ]'
+ok "missing claude dev-setup command link: reported missing" 'grep -qx "missing  commands  dev-setup.md not linked" "$t/nocmd-claude.out"'
+ok "missing claude dev-setup command link: verdict 1 missing" 'grep -qx "verdict: 1 missing" "$t/nocmd-claude.out"'
+
+Ho="$t/home-nocmd-opencode"; copy_home "$H" "$Ho"; rm "$Ho/.config/opencode/commands/dev-mode.md"
+run "$Ho" "$fb:$base_path" "$t/nocmd-opencode1.out"; rc=$?
+ok "missing opencode dev-mode command link: exits 1 and names it" '[ $rc -eq 1 ] && grep -qx "missing  commands  dev-mode.md not linked" "$t/nocmd-opencode1.out" && grep -qx "verdict: 1 missing" "$t/nocmd-opencode1.out"'
+rm "$Ho/.config/opencode/commands/dev-setup.md"
+run "$Ho" "$fb:$base_path" "$t/nocmd-opencode2.out"; rc=$?
+ok "missing both opencode command links: one missing line names both" '[ $rc -eq 1 ] && grep -qx "missing  commands  dev-mode.md dev-setup.md not linked" "$t/nocmd-opencode2.out" && grep -qx "verdict: 1 missing" "$t/nocmd-opencode2.out"'
+
+Ha="$t/home-apply-cmd"; copy_home "$H" "$Ha"; rm "$Ha/.claude/commands/dev-setup.md"
+printf 'n\n' | HOME="$Ha" PATH="$fb:$base_path" /bin/bash "$setup" --apply > "$t/cmd-apply.out" 2>&1; rc=$?
+ok "missing command link: --apply offers install.sh" 'grep -qF "run: $kit/install.sh" "$t/cmd-apply.out"'
+ok "missing command link: declining leaves it missing and exits 1" '[ $rc -eq 1 ] && [ ! -e "$Ha/.claude/commands/dev-setup.md" ] && grep -q "^missing  commands  dev-setup.md not linked$" "$t/cmd-apply.out"'
+
+Hr="$t/home-real-cmd"; copy_home "$H" "$Hr"
+rm "$Hr/.claude/commands/dev-setup.md"; printf 'mine\n' > "$Hr/.claude/commands/dev-setup.md"
+rm "$Hr/.config/opencode/commands/dev-mode.md"; printf 'mine2\n' > "$Hr/.config/opencode/commands/dev-mode.md"
+run "$Hr" "$fb:$base_path" "$t/realcmd.out"; rc=$?
+ok "real command files are left alone and not reported missing" '[ $rc -eq 0 ] && grep -qx "verdict: ready" "$t/realcmd.out" && ! grep -q "^missing  commands" "$t/realcmd.out" && grep -qx mine "$Hr/.claude/commands/dev-setup.md" && grep -qx mine2 "$Hr/.config/opencode/commands/dev-mode.md"'
+HOME="$Hr" PATH="$fb:$base_path" /bin/bash "$setup" --apply </dev/null > "$t/realcmd-apply.out" 2>&1; rc=$?
+ok "real command files: --apply does not offer install.sh and stays ready" '[ $rc -eq 0 ] && ! grep -qF "$kit/install.sh" "$t/realcmd-apply.out" && grep -qx "verdict: ready" "$t/realcmd-apply.out" && grep -qx mine "$Hr/.claude/commands/dev-setup.md" && grep -qx mine2 "$Hr/.config/opencode/commands/dev-mode.md"'
 
 # --- settings line: exists and passes settings check is ok; invalid or absent is missing with /dev-setup
 Hg="$t/home-badset"; copy_home "$H" "$Hg"; printf 'feature.speed-gate = maybe\n' > "$Hg/.config/dev-kit/settings.conf"
@@ -252,6 +286,13 @@ ok "bad computer settings: reported missing with /dev-setup" 'grep -qx "missing 
 Hm="$t/home-noset"; copy_home "$H" "$Hm"; rm -f "$Hm/.config/dev-kit/settings.conf"
 run "$Hm" "$fb:$base_path" "$t/noset.out"; rc=$?
 ok "missing computer file: reported missing with /dev-setup" '[ $rc -eq 1 ] && grep -qx "missing  settings  run /dev-setup" "$t/noset.out"'
+Hu="$t/home-unreadset"; copy_home "$H" "$Hu"; chmod 000 "$Hu/.config/dev-kit/settings.conf"
+run "$Hu" "$fb:$base_path" "$t/unreadset.out"; rc=$?
+ok "unreadable computer settings: exits 1 and reported missing with /dev-setup" '[ $rc -eq 1 ] && grep -qx "missing  settings  run /dev-setup" "$t/unreadset.out"'
+chmod 600 "$Hu/.config/dev-kit/settings.conf"
+Hd="$t/home-dirset"; copy_home "$H" "$Hd"; rm -f "$Hd/.config/dev-kit/settings.conf"; mkdir -p "$Hd/.config/dev-kit/settings.conf"
+run "$Hd" "$fb:$base_path" "$t/dirset.out"; rc=$?
+ok "folder where computer settings belong: exits 1 and reported missing with /dev-setup" '[ $rc -eq 1 ] && grep -qx "missing  settings  run /dev-setup" "$t/dirset.out"'
 
 pnoh="$t/bin-noherdr"; mkdir -p "$pnoh"
 for f in "$fb"/*; do case ${f##*/} in herdr) ;; *) ln -s "$f" "$pnoh/${f##*/}";; esac; done
@@ -275,7 +316,7 @@ golden "golden: no codex" 0 "$t/want-nocodex" "$H" "$pnoc:$base_path"
 
 pnoo="$t/bin-noopencode"; mkdir -p "$pnoo"
 for f in "$fb"/*; do case ${f##*/} in opencode) ;; *) ln -s "$f" "$pnoo/${f##*/}";; esac; done
-awk '/^\[opencode\]$/{print; print "skipped  opencode  not installed"; getline; getline; getline; next} {print}' "$t/want-all" | sed 's/^ok  cli  claude codex opencode$/ok  cli  claude codex/' > "$t/want-noopencode"
+awk '/^\[opencode\]$/{print; print "skipped  opencode  not installed"; getline; getline; getline; getline; next} {print}' "$t/want-all" | sed 's/^ok  cli  claude codex opencode$/ok  cli  claude codex/' > "$t/want-noopencode"
 golden "golden: no opencode" 0 "$t/want-noopencode" "$H" "$pnoo:$base_path"
 
 # --- opencode is optional: a missing todo flag or a down service never fails

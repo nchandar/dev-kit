@@ -89,6 +89,16 @@ same_repo_dir() { # a symlink to a dir in this repo, worktrees included
   b=$(repo_id "$here") || return 1
   [ -n "$a" ] && [ "$a" = "$b" ]
 }
+command_link_state() { # dest src -> linked | real | missing; real files are never touched
+  local a b
+  if [ -e "$1" ] && [ ! -L "$1" ]; then printf 'real\n'; return 0; fi
+  if [ -L "$1" ] && [ -f "$1" ]; then
+    a=$(resolve_path "$1"); b=$(resolve_path "$2")
+    if [ -n "$a" ] && [ "$a" = "$b" ]; then printf 'linked\n'; return 0; fi
+  fi
+  printf 'missing\n'
+  return 1
+}
 
 # --- repo sync: dev-kit itself, skills repos behind the skills links, config repos report-only ---
 path_dir() { if [ -d "$1" ]; then printf '%s\n' "$1"; else dirname "$1"; fi; }
@@ -284,6 +294,12 @@ else
   if [ "$total" -gt 0 ] && [ "$linked" -eq "$total" ]; then ok_line skills "$linked linked"
   else missing_line skills "$linked of $total linked"; f_links=1; fi
   if same_repo_dir "$HOME/.agents/dev-kit"; then ok_line home linked; else missing_line home "not linked"; f_links=1; fi
+  st=$(command_link_state "$HOME/.claude/commands/dev-setup.md" "$here/opencode/commands/dev-setup.md")
+  case $st in
+    missing) missing_line commands "dev-setup.md not linked"; f_links=1;;
+    real) ok_line commands "dev-setup.md present (left alone)";;
+    *) ok_line commands "dev-setup.md linked";;
+  esac
   if stop_gate_configured "$HOME/.claude/settings.json"; then ok_line stop-gate configured
   else missing_line stop-gate "not configured"; fi
   rows=0
@@ -331,6 +347,14 @@ else
   done
   if [ "$total" -gt 0 ] && [ "$linked" -eq "$total" ]; then ok_line skills "$linked linked"
   else missing_line skills "$linked of $total linked"; f_links=1; fi
+  miss=; cmdreal=0
+  st=$(command_link_state "$HOME/.config/opencode/commands/dev-mode.md" "$here/opencode/commands/dev-mode.md")
+  case $st in missing) miss="dev-mode.md";; real) cmdreal=1;; esac
+  st=$(command_link_state "$HOME/.config/opencode/commands/dev-setup.md" "$here/opencode/commands/dev-setup.md")
+  case $st in missing) miss="${miss:+$miss }dev-setup.md";; real) cmdreal=1;; esac
+  if [ -n "$miss" ]; then missing_line commands "$miss not linked"; f_links=1
+  elif [ "$cmdreal" = 1 ]; then ok_line commands "dev-mode.md dev-setup.md present or linked"
+  else ok_line commands "dev-mode.md dev-setup.md linked"; fi
   oc="$HOME/.config/opencode/opencode.jsonc"; [ -e "$oc" ] || oc="$HOME/.config/opencode/opencode.json"
   if grep -Eq '"todo"[[:space:]]*:[[:space:]]*true' "$oc" 2>/dev/null; then ok_line todo enabled
   else say optional todo "off (set experimental.todo true, then opencode service restart)"; fi
