@@ -24,7 +24,7 @@ One line: skills, small bash tools and a shared library that make any agent CLI 
 | Entry rules | `AGENTS.md` (routes and always-rules, max 6144 B), `CLAUDE.md` | Main agent, every session |
 | Skills | `skills/dev-*/SKILL.md`: twelve skills: an entry point (dev-mode), eight routes, each a checklist, and three formal-verification support skills (dev-formal-verification-skill, dev-create-formal-verification-skill, dev-maintain-formal-verification-skill; explicit-only, not routes) | Main agent, one per task |
 | Library | `library/`: principles, core, deep, recipes | Main agent or workers, on demand |
-| Tools | `bin/`: ledger, state, reconcile, spawn, run, learn, setup, chart-svg, diagram, lint-budget, mutate, prove, pick, land, check-doc, feature, abba, always-on | Agents run them; people can too |
+| Tools | `bin/`: ledger, state, reconcile, spawn, run, learn, setup, chart-svg, diagram, lint-budget, mutate, prove, pick, land, check-doc, settings, abba, always-on | Agents run them; people can too |
 | Per-task files | `.devkit/tasks/<id>/` in the project repo, git-ignored | Agents resuming or reviewing a task |
 | Learning inbox | `~/.agents/learnings/` (local, outside any repo) | `learn`, then the dev-learn skill |
 | Install links | `install.sh` symlinks into each CLI's skills folder | The CLIs |
@@ -68,11 +68,12 @@ All tools are bash. `<task>` means `.devkit/tasks/<id>`. The task comes from `-t
 
 ### 3.4 spawn (`bin/spawn`)
 - Purpose: run one sub-agent on any CLI (an interactive TUI in a Rex window or herdr tab when a backend is up, else headless), brief in, handoff out. Blocks; the caller backgrounds it.
-- Usage: `spawn [--shape ship|scout] [--worktree] [--lead] [--model M] <id> <claude|codex|opencode> <brief-file>`; `--prompt "text"` replaces the brief file (saved to `briefs/<id>.md`).
+- Usage: `spawn [--shape ship|scout] [--worktree] [--lead] [--model M] <id> <claude|codex|opencode|@ROLE> <brief-file>`; `--prompt "text"` replaces the brief file (saved to `briefs/<id>.md`). `@ROLE` resolves through `bin/settings role` before any side effect and prints the chosen cli and model; `--model` beats the role model, which beats `DEVKIT_MODEL`.
+- View setting: `DEVKIT_VIEW` set wins; unset takes `view` from `settings.conf` (see `bin/settings` and `bin/defaults`).
 - Workers get `DEVKIT_DEPTH`, `DEVKIT_TASK`, `DEVKIT_DIR` and `DEVKIT_WORKER` (their own id) in the environment, and in the view's launch: herdr `tab create --env`, or the Rex launcher file `run/<id>.launch` (0700, removed at cleanup) because `rex window new` has no `--env`.
 - Updates file: every worker prompt tells the worker to read `<task>/updates/<id>.md` before each slice and before its handoff, so the main agent changes a running worker's scope by appending a line, with no interrupt and no approval prompt. A cross-session message is for urgent interrupts only; a worker in another permission mode holds it until the user approves it.
 - Also: `--doctor` (CLIs installed, adapter flags still valid), `--close-views` (close kept views).
-- View driver (`bin/view`): `spawn` calls the `view_*` functions and holds no backend call itself. `view_pick` reads `DEVKIT_VIEW`: `herdr` (default), `rex`, `auto` or `off`; any other value keeps the old herdr rule (a herdr tab when it answers, else headless). `auto` picks Rex when a session is known and `rex session inspect` answers for it, else herdr when `herdr tab list` answers, else headless. A session comes from `REX_SESSION`, else from the session that holds `REX_BLOCK`, so a resumed agent that kept the block and lost the session still lands in the session it works in. A forced backend that is down exits 2, never a silent fallback. `view_open`, `view_start`, `view_prompt`, `view_state`, `view_alive`, `view_read`, `view_close` and `view_notify` dispatch to `bin/view-herdr`, `bin/view-rex` or `bin/view-headless`.
+- View driver (`bin/view`): `spawn` calls the `view_*` functions and holds no backend call itself. `view_pick` reads `DEVKIT_VIEW`: `herdr` (default), `rex`, `auto` or `off`, or the `view` setting when the variable is unset; any other value keeps the old herdr rule (a herdr tab when it answers, else headless). `auto` picks Rex when a session is known and `rex session inspect` answers for it, else herdr when `herdr tab list` answers, else headless. A session comes from `REX_SESSION`, else from the session that holds `REX_BLOCK`, so a resumed agent that kept the block and lost the session still lands in the session it works in. A forced backend that is down exits 2, never a silent fallback. `view_open`, `view_start`, `view_prompt`, `view_state`, `view_alive`, `view_read`, `view_close` and `view_notify` dispatch to `bin/view-herdr`, `bin/view-rex` or `bin/view-headless`.
 - Kept views: `run/<id>.tab` holds the view id, `run/<id>.be` the backend that opened it and `run/<id>.sess` the Rex session, so `--close-views` dispatches from a terminal with no `REX_SESSION`; a Rex record whose session is unknown is kept with a message. Headless keeps nothing.
 - View signals (`<task>/view.log`), one tab-separated line per decision point (epoch, worker, event, fields), never brief text or env values. They never go to the ledger: its last row is the task state. Fields are cleaned like the ledger's and cut at 400 chars.
 
@@ -235,7 +236,7 @@ Defaults live in `bin/defaults` (an env var of the same name overrides it); `tes
 - A dev-kit pull runs `install.sh` once, so a new `skills/dev-*` is linked in the same run. The run uses a frozen copy of `bin/setup`, so a pull that rewrites it cannot break the run; the new code runs next time.
 - `chart-svg SRC.mmd OUT.svg` renders with pele when bun and `~/.agents/dev-kit-tools/node_modules/pele` exist; a missing tool names `bin/setup --apply`, a render error prints plain text, and a failure writes no file.
 
-### 3.14 Swarm checks (`mutate`, `prove`, `pick`, `land`, `check-doc`, `feature`, `abba`)
+### 3.14 Swarm checks (`mutate`, `prove`, `pick`, `land`, `check-doc`, `settings`, `abba`)
 Cheap workers write most code, so scripts catch their mistakes and the main agent reads short results. All of them work in throwaway clones or worktrees with a temp HOME; none pushes.
 
 | Rule | Check |
@@ -247,11 +248,12 @@ Cheap workers write most code, so scripts catch their mistakes and the main agen
 | Two blind builds are judged by evidence | `bin/pick`: own tests, each other's tests, planted bugs, size |
 | Merged branches are tested as merged, never on main | `bin/land` |
 | Plans, specs, reports, goals files and commit messages have the right shape; no AI credit lines | `bin/check-doc` |
-| Optional features stay off until this project turns them on | `bin/feature` (state in `.devkit/features`) |
+| Optional features stay off until this project turns them on; roles name a cli and model per job | `bin/settings` (project `.devkit/settings.conf`, computer `~/.config/dev-kit/settings.conf`, kit `settings.conf`) |
 | A speed claim beats the noise | `bin/abba`: alternating runs, at least three pairs |
 
 - `prove` runs commands written by another model. A clone stops accidents, not malice: the command still runs as you, and a command can fake its proof, so read each proven finding before you fix it.
 - `land --check` runs with your own HOME, as when you run the tests by hand.
+- `bin/settings show|get|role|is|set|asked|mark-asked|explain|check`: roles, feature switches and `view` come from project, computer, then kit `settings.conf`; the first file with a key wins. Files are data, never sourced; malformed lines warn with file:line and are ignored; `explain` prints the kit comment block above a key; `check` exits 1 naming file:line for unknown key, bad value, duplicate key, a kit feature with no comment block, or both review1 and review2 on the same cli and model as build.
 - `bin/always-on run` works through a task's `plan.json` alone. It refuses unless the project turned `always-on` on with a run limit, `GOALS.md` is valid and the branch is not main. It only commits locally; `always-on stop` ends it after the current slice.
 
 ## 4. Data model

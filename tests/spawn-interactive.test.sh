@@ -4,12 +4,21 @@
 # their logs merge in a fixed order below, so the output and the passed/failed count stay deterministic.
 # Usage: tests/spawn-interactive.test.sh
 set -u
-unset DEVKIT_DEPTH DEVKIT_MODEL DEVKIT_SAFE DEVKIT_DRYRUN DEVKIT_MAX_WORKERS DEVKIT_MAX_DEPTH DEVKIT_CHILD_WAIT DEVKIT_TIMEOUT DEVKIT_VIEW DEVKIT_VIEW_KEEP DEVKIT_VIEW_NOTIFY DEVKIT_MODE DEVKIT_POLL DEVKIT_GRACE DEVKIT_IDLE_WAIT GIT_CONFIG_COUNT
+unset DEVKIT_DEPTH DEVKIT_MODEL DEVKIT_SAFE DEVKIT_DRYRUN DEVKIT_MAX_WORKERS DEVKIT_MAX_DEPTH DEVKIT_CHILD_WAIT DEVKIT_TIMEOUT DEVKIT_VIEW DEVKIT_VIEW_KEEP DEVKIT_VIEW_NOTIFY DEVKIT_MODE DEVKIT_POLL DEVKIT_GRACE DEVKIT_IDLE_WAIT DEVKIT_SETTINGS GIT_CONFIG_COUNT
 unset CLAUDE_CODE_SESSION_ID  # a developer's real session pointer must not leak into scratch repos
 for i in 0 1 2 3 4 5 6 7 8 9; do unset "GIT_CONFIG_KEY_$i" "GIT_CONFIG_VALUE_$i"; done
 here=$(cd "$(dirname "$0")/.." && pwd); spawn="$here/bin/spawn"
 pass=0; fail=0
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+cat > "$t/kit.conf" <<'K'
+feature.always-on = off
+feature.always-on.limit = 0
+feature.speed-gate = off
+feature.lean = off
+view = herdr
+K
+export DEVKIT_SETTINGS="$t/kit.conf"
+export HOME="$t/home"; mkdir -p "$HOME"
 export DEVKIT_VIEW_CLOSE_DELAY=0 DEVKIT_POLL=1 DEVKIT_GRACE=0
 echo "do the thing" > "$t/brief.md"
 # one prebuilt scratch repo: each section copies it, so no section builds or mutates a repo the others use
@@ -425,6 +434,14 @@ STUB_DROP=0 irun "$spawn" ha1 claude "$t/brief.md"
 ok "select: the default (auto) with herdr up is interactive" 'grep -q "^agent start ha1 " "$HERDR_LOG"'
 rm -f "$HERDR_LOG.cli"; STUB_START_RC=1 irun "$spawn" hs1 claude "$t/brief.md" 2>/dev/null; rc=$?
 ok "select: a launch failure with herdr up never falls back to headless" '[ $rc -ne 0 ] && [ ! -e "$HERDR_LOG.cli" ] && grep -q "^failed" $TD/run/hs1.status'
+
+# --- settings view: DEVKIT_VIEW unset takes view from settings; set, the variable wins
+printf 'view = off\n' > "$DEVKIT_DIR/settings.conf"
+rm -f "$HERDR_LOG.cli"; ( unset DEVKIT_VIEW; STUB_DROP=0 irun "$spawn" sv1 claude "$t/brief.md" ) 2>/dev/null; rc=$?
+ok "select: unset DEVKIT_VIEW takes view=off from the project settings" '[ $rc -eq 0 ] && ! grep -q "^agent \|^tab create" "$HERDR_LOG" && grep -q "^claude " "$HERDR_LOG.cli"'
+rm -f "$HERDR_LOG.cli"; DEVKIT_VIEW=herdr STUB_DROP=0 irun "$spawn" sv2 claude "$t/brief.md" 2>/dev/null; rc=$?
+ok "select: DEVKIT_VIEW set wins over the settings view" '[ $rc -eq 0 ] && grep -q "^agent start sv2 " "$HERDR_LOG"'
+rm -f "$DEVKIT_DIR/settings.conf"
 }
 
 # --- E: the checklist instruction rides in the short prompt line, and a missing task list gets one nudge

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests for bin/always-on in scratch repos with fake tools and a temp HOME. Usage: tests/always-on.test.sh
 set -u
-unset DEVKIT_DEPTH DEVKIT_TASK DEVKIT_DIR DEVKIT_VIEW CLAUDE_CODE_SESSION_ID DEVKIT_LEDGER_MIRROR DEVKIT_ALWAYS_ON_SPAWN
+unset DEVKIT_DEPTH DEVKIT_TASK DEVKIT_DIR DEVKIT_VIEW CLAUDE_CODE_SESSION_ID DEVKIT_LEDGER_MIRROR DEVKIT_ALWAYS_ON_SPAWN DEVKIT_SETTINGS
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CONFIG_GLOBAL GIT_CONFIG_COUNT
 unset LAND_LOG MUTATE_LOG FAKE_ARGS FAKE_COUNTER FAKE_PID FAKE_MARKER FAKE_RELEASE LAND_FAIL LAND_FAIL_ONCE LAND_FAIL_ONCE_MARK LAND_EXIT MUTATE_OUT_FILE MUTATE_EXIT FAKE_OK STOP_FILE
 for i in 0 1 2 3 4 5 6 7 8 9; do unset "GIT_CONFIG_KEY_$i" "GIT_CONFIG_VALUE_$i"; done
@@ -22,6 +22,14 @@ fi
 root=$(mktemp -d) || exit 2
 export HOME="$root/home"
 mkdir -p "$HOME" "$root/fakes"
+cat > "$root/kit.conf" <<'K'
+feature.always-on = off
+feature.always-on.limit = 0
+feature.speed-gate = off
+feature.lean = off
+view = off
+K
+export DEVKIT_SETTINGS="$root/kit.conf"
 bgp=; bgp2=; guard=
 cleanup() {
   [ -z "${bgp:-}" ] || kill -KILL "$bgp" 2>/dev/null
@@ -141,8 +149,8 @@ newrepo() { # [branch]
   repo=$(mktemp -d "$root/repo.XXXXXX") || exit 2
   tools=$(mktemp -d "$root/tools.XXXXXX") || exit 2
   cp "$here/bin/always-on" "$tools/always-on"
-  cp "$here/bin/ledger" "$here/bin/feature" "$here/bin/check-doc" "$tools/"
-  chmod +x "$tools/always-on" "$tools/ledger" "$tools/feature" "$tools/check-doc"
+  cp "$here/bin/ledger" "$here/bin/settings" "$here/bin/check-doc" "$tools/"
+  chmod +x "$tools/always-on" "$tools/ledger" "$tools/settings" "$tools/check-doc"
   unset DEVKIT_TASK DEVKIT_ALWAYS_ON_SPAWN LAND_LOG MUTATE_LOG FAKE_ARGS FAKE_COUNTER FAKE_PID FAKE_MARKER FAKE_RELEASE LAND_FAIL LAND_FAIL_ONCE LAND_FAIL_ONCE_MARK LAND_EXIT MUTATE_OUT_FILE MUTATE_EXIT FAKE_OK STOP_FILE
   write_stubs
   git -C "$repo" init -q -b "${1:-topic}"
@@ -167,7 +175,7 @@ brief() {
   mkdir -p "$taskdir/briefs"
   printf 'Goal: slice %s\nDone check: true\n' "$1" > "$taskdir/briefs/$1.md"
 }
-enable() { ( cd "$repo" && "$tools/feature" on always-on --limit "${1:-5}" ) >/dev/null 2>&1 || exit 2; }
+enable() { ( cd "$repo" && "$tools/settings" set feature.always-on.limit "${1:-5}" && "$tools/settings" set feature.always-on on ) >/dev/null 2>&1 || exit 2; }
 setup_valid() { # [branch] [limit]
   newrepo "${1:-topic}"
   newtask
@@ -188,7 +196,7 @@ rows_text() { awk -F'\t' -v p="$1" 'NR>1 && $2==p{print $0}' "$taskdir/ledger.ts
 
 # --- refusals: every missing part is named, exit 2
 setup_valid
-( cd "$repo" && "$tools/feature" off always-on ) >/dev/null 2>&1
+( cd "$repo" && "$tools/settings" set feature.always-on off ) >/dev/null 2>&1
 run_ao run
 ok "refuse: feature off exits 2 and names always-on" '[ "$rc" -eq 2 ] && err_has "always-on is off"'
 
@@ -306,7 +314,7 @@ run_ao run
 ok "good run: exit 0 and summary all done" '[ "$rc" -eq 0 ] && out_has "landed 1" && out_has "failed 0" && out_has "runs 1 of 3" && out_has "all slices are done"'
 ok "good run: real land merged branch and touched no main or remote" '[ "$(git -C "$repo" rev-parse topic)" != "$base" ] && [ -f "$repo/bin/thing" ] && [ "$(git -C "$repo" rev-parse main)" = "$base" ] && [ "$(git -C "$root/remote.git" rev-parse refs/heads/topic)" = "$oldremote" ]'
 ok "good run: done, count, ledger and next rows recorded" '[ "$(cat "$taskdir/always-on.done")" = s1 ] && [ "$(cat "$taskdir/always-on.count")" = 1 ] && [ "$(ledger_count always-on)" = 1 ] && [ "$(ledger_count next)" = 1 ] && rows_text always-on | grep -q "s1 landed"'
-ok "good run: spawn used ship, worktree, opencode and the slice brief" 'grep -q -- "--shape ship --worktree s1 opencode .*briefs/s1.md" "$FAKE_ARGS"'
+ok "good run: spawn used ship, worktree, @build and the slice brief" 'grep -q -- "--shape ship --worktree s1 @build .*briefs/s1.md" "$FAKE_ARGS"'
 ok "good run: lock released and worktree clean" '[ ! -L "$repo/.git/always-on.lock" ] && [ ! -e "$repo/.git/always-on.lock" ] && [ -z "$(git -C "$repo" status --porcelain)" ]'
 
 # --- default check and --check CMD reach land

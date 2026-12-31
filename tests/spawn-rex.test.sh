@@ -5,7 +5,7 @@
 # merge in a fixed order so the output and the passed/failed count stay deterministic.
 # Usage: tests/spawn-rex.test.sh
 set -u
-unset DEVKIT_DEPTH DEVKIT_MODEL DEVKIT_SAFE DEVKIT_DRYRUN DEVKIT_MAX_WORKERS DEVKIT_MAX_DEPTH DEVKIT_CHILD_WAIT DEVKIT_TIMEOUT DEVKIT_VIEW DEVKIT_VIEW_KEEP DEVKIT_VIEW_NOTIFY DEVKIT_MODE DEVKIT_POLL DEVKIT_GRACE DEVKIT_IDLE_WAIT DEVKIT_NUDGE_WAIT DEVKIT_VIEW_READY REX_SESSION VIEW_RUN_DIR
+unset DEVKIT_DEPTH DEVKIT_MODEL DEVKIT_SAFE DEVKIT_DRYRUN DEVKIT_MAX_WORKERS DEVKIT_MAX_DEPTH DEVKIT_CHILD_WAIT DEVKIT_TIMEOUT DEVKIT_VIEW DEVKIT_VIEW_KEEP DEVKIT_VIEW_NOTIFY DEVKIT_MODE DEVKIT_POLL DEVKIT_GRACE DEVKIT_IDLE_WAIT DEVKIT_NUDGE_WAIT DEVKIT_VIEW_READY REX_SESSION VIEW_RUN_DIR DEVKIT_SETTINGS
 unset CLAUDE_CODE_SESSION_ID # a developer's real session pointer must not leak into scratch repos
 unset REX_BLOCK # a developer's own Rex pane would make the selection probe list sessions
 unset GIT_CONFIG_COUNT # a worker env carries the push guard: a scratch git repo must not inherit it
@@ -15,6 +15,15 @@ export WID=window:01a2247b-1c90-7ca6-8258-713f6cf52bdf # the stub's Rex window i
 here=$(cd "$(dirname "$0")/.." && pwd); spawn="$here/bin/spawn"
 pass=0; fail=0
 t=$(mktemp -d); trap 'pkill -f "$t/stub/claude" 2>/dev/null; rm -rf "$t"' EXIT
+cat > "$t/kit.conf" <<'K'
+feature.always-on = off
+feature.always-on.limit = 0
+feature.speed-gate = off
+feature.lean = off
+view = herdr
+K
+export DEVKIT_SETTINGS="$t/kit.conf"
+export HOME="$t/home"; mkdir -p "$HOME"
 export DEVKIT_VIEW_CLOSE_DELAY=0 DEVKIT_POLL=1 DEVKIT_GRACE=0 DEVKIT_VIEW_READY=2 # a stuck readiness case waits 2 s, not the 60 s default
 echo "do the thing" > "$t/brief.md"
 # one prebuilt scratch repo: each section copies it, so no section builds or mutates a repo the others use
@@ -304,6 +313,13 @@ STUB_REX_DOWN=1 DEVKIT_VIEW=rex irun "$spawn" s4 claude "$t/brief.md" 2>/dev/nul
 ok "select: a forced rex with no server exits 2, never falls back" '[ $rc -eq 2 ] && [ ! -e $TD/run/s4.status ]'
 DEVKIT_VIEW=off DEVKIT_MODE=interactive irun "$spawn" s5 claude "$t/brief.md" 2>/dev/null; rc=$?
 ok "select: DEVKIT_MODE=interactive with no backend exits 2" '[ $rc -eq 2 ]'
+printf 'view = rex\n' > "$base/kit-rex.conf"
+( unset DEVKIT_VIEW; DEVKIT_SETTINGS="$base/kit-rex.conf" STUB_DROP=0 irun "$spawn" s6 claude "$t/brief.md" ) 2>/dev/null; rc=$?
+ok "select: unset DEVKIT_VIEW takes view=rex from the kit settings" '[ $rc -eq 0 ] && grep -q "^window new" "$REX_LOG" && grep -q "^done" $TD/run/s6.status'
+printf 'view = off\n' > "$DEVKIT_DIR/settings.conf"
+( DEVKIT_VIEW=rex STUB_DROP=0 irun "$spawn" s7 claude "$t/brief.md" ) 2>/dev/null; rc=$?
+ok "select: DEVKIT_VIEW set wins over the settings view" '[ $rc -eq 0 ] && grep -q "^window new" "$REX_LOG" && grep -q "^done" $TD/run/s7.status'
+rm -f "$DEVKIT_DIR/settings.conf"
 }
 
 # --- interactive prompts carry paths: a control character would type into the TUI, so refuse it first
