@@ -3,7 +3,10 @@
 #   pick --base REF --check CMD [--max N] BRANCH_A BRANCH_B
 # Exits 0 with a winner, 1 when both fail own, 3 when a judge is needed, 2 when it could not run.
 # DEVKIT_PICK_TIMEOUT is the per-run time limit in seconds (default 600).
+# DEVKIT_PICK_MUTATE replaces the planted-bug tool (default: mutate beside this script).
 set -u
+here=$(cd "$(dirname "$0")" && pwd)
+mutate=${DEVKIT_PICK_MUTATE:-$here/mutate} # never the candidate's copy: it could grade itself
 die() { echo "pick: $*" >&2; exit 2; }
 usage() { die "usage: bin/pick --base REF --check CMD [--max N] BRANCH_A BRANCH_B"; }
 
@@ -141,14 +144,10 @@ for tag in A B; do
 
   cl="$work/clone/mut.$tag"
   make_clone "$cl" "$sha" || die "cannot clone $branch"
-  if [ -f "$cl/bin/mutate" ]; then
+  if [ -f "$mutate" ]; then
     mbase=$base
     [ "$(git -C "$cl" rev-parse -q --verify "$base^{commit}" 2>/dev/null)" = "$base_sha" ] || mbase=$base_sha
-    if [ -x "$cl/bin/mutate" ]; then
-      run_proc "$cl" "mut.$tag" ./bin/mutate --base "$mbase" --max "$max"
-    else
-      run_proc "$cl" "mut.$tag" bash bin/mutate --base "$mbase" --max "$max"
-    fi
+    run_proc "$cl" "mut.$tag" bash "$mutate" --base "$mbase" --max "$max"
     mrc=$?
     mp= ms=
     if [ "$mrc" -eq 0 ]; then

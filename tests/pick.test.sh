@@ -50,7 +50,9 @@ EOF
 }
 run_pick() { # dir args...
   local d=$1; shift
-  ( cd "$d" && "$pick" "$@" ) > "$OUT" 2>&1; rc=$?
+  # the stub is the fixture's own copy, passed by path: pick itself never looks for one in the project
+  if [ -f "$d/bin/mutate" ]; then ( cd "$d" && DEVKIT_PICK_MUTATE="$d/bin/mutate" "$pick" "$@" ) > "$OUT" 2>&1; rc=$?
+  else ( cd "$d" && "$pick" "$@" ) > "$OUT" 2>&1; rc=$?; fi
   out=$(cat "$OUT")
 }
 oktable() {
@@ -242,5 +244,17 @@ ok "bad usage exits 2" '[ $rc -eq 2 ]'
 mkdir -p "$t/nogit"
 run_pick "$t/nogit" --base base --check true a b
 ok "not a git repo exits 2" '[ $rc -eq 2 ]'
+
+# --- a project without its own bin/mutate still gets planted bugs, from the tool beside pick
+d="$t/foreign"; mkbase "$d"
+for b in a b; do
+  newbranch "$d" $b
+  printf '#!/usr/bin/env bash\nif [ "$1" -lt 5 ]; then echo small; else echo big; fi\n' > "$d/bin/tool"
+  if [ $b = a ]; then printf '#!/usr/bin/env bash\n# bin/tool\n[ "$(./bin/tool 1)" = small ] && [ "$(./bin/tool 5)" = big ]\n' > "$d/tests/$b.test.sh"
+  else printf '#!/usr/bin/env bash\n# bin/tool\n./bin/tool 1 >/dev/null\n' > "$d/tests/$b.test.sh"; fi
+  chmod +x "$d/bin/tool"; commit "$d" $b
+done
+run_pick "$d" --base base --check 'bash check.sh' a b
+ok "real planted bugs pick the branch whose tests notice" '[ $rc -eq 0 ] && printf "%s\n" "$out" | grep -q "^winner: a because lower survived share$"'
 
 echo "$pass passed, $fail failed"; [ $fail -eq 0 ]
