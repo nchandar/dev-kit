@@ -20,7 +20,7 @@ cat > "$t/fake" <<'F'
 echo $$ > "$DEVKIT_DIR/fakepid.${FAKE_ID:-x}"
 [ -z "${FAKE_HOLD:-}" ] || while [ -e "$FAKE_HOLD" ]; do sleep 0.05; done # sleep-ok: bounded poll until the test releases the stub
 sleep "${FAKE_SLEEP:-0}"
-[ -n "${FAKE_NOHANDOFF:-}" ] || printf 'stub handoff\n## Checklist\n- [x] 1. done\n' > "$2"
+[ -n "${FAKE_NOHANDOFF:-}" ] || printf 'stub handoff, exit 0\n## Checklist\n- [x] 1. done\n' > "$2"
 F
 chmod +x "$t/fake"; export DEVKIT_FAKE="$t/fake"
 
@@ -70,7 +70,7 @@ kill -9 "$sp" 2>/dev/null; wait "$sp" 2>/dev/null; sp=
 rm -rf "$DEVKIT_DIR"/run/slot.*
 gate
 ok "F2: a killed respawn reads killed, not its old accept" '[ "$grc" -eq 1 ] && echo "$out" | grep -q "w2 killed, unaccepted"'
-accept w2 # keep the fixture clean for the next scenario
+"$here/bin/ledger" -t "$T" accept "w2 rejected" "killed, left no report" # keep the fixture clean for the next scenario
 
 # --- F1: respawn after an accept; the old accept must not clear the exit window
 start_plain w3; wait "$sp" 2>/dev/null; sp=; accept w3
@@ -109,6 +109,6 @@ ok "killed: the killed status is not published before its row" '[ "$(status w5)"
 unblock km; wait "$sp" 2>/dev/null; sp=
 ok "killed: the interrupt still lands as killed" '[ "$(status w5)" = killed ]'
 gate; ok "killed: an interrupted worker still needs an accept" '[ "$grc" -eq 1 ] && echo "$out" | grep -q "w5 killed, unaccepted"'
-accept w5; gate; ok "killed: the accept clears it" '[ "$grc" -eq 0 ]'
+"$here/bin/ledger" -t "$T" accept "w5 rejected" "killed, left no report"; gate; ok "killed: the accept clears it" '[ "$grc" -eq 0 ]'
 
 echo "$pass passed, $fail failed"; [ $fail -eq 0 ]
