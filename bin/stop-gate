@@ -39,6 +39,10 @@ waiter_running() {
       if (at(pos, 1) != "\"") { bad = 1; return }
       pos++
       while (pos <= n) {
+        if (!keep) { # text nobody reads: jump over whole runs, simple escapes included
+          w = at(pos, 1024)
+          if (match(w, /^([^"\\]|\\["\\\/bfnrt])+/)) { pos += RLENGTH; continue }
+        }
         # take plain text in runs: one character at a time is quadratic on a long message
         w = at(pos, 256)
         if (match(w, /["\\]/) != 1) {
