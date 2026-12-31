@@ -1,0 +1,171 @@
+#!/usr/bin/env bash
+# Per-project switches for optional dev-kit features.
+#   feature list                         show each feature as on or off
+#   feature is NAME                      exit 0 when on, 1 when off
+#   feature on NAME [--limit N]          turn a feature on; always-on needs GOALS.md, bin/mutate and --limit N (1 to 500)
+#   feature off NAME                     turn a feature off
+#   feature asked | mark-asked           whether this project was asked about features; record that it was
+# Known features: always-on, speed-gate, lean. State: <ledger base>/features; missing means all off.
+set -u
+here=$(cd "$(dirname "$0")" && pwd)
+base=$("$here/ledger" base 2>/dev/null) || base="$PWD/.devkit"
+F=$base/features
+NAMES="always-on speed-gate lean"
+die() { echo "feature: $*" >&2; exit 2; }
+unknown() { echo "feature: unknown feature; known features: $NAMES" >&2; exit 2; }
+known() { case $1 in always-on|speed-gate|lean) return 0;; esac; return 1; }
+desc() { case $1 in
+  always-on) echo "run slices without asking; needs GOALS.md, bin/mutate and a worker run limit";;
+  speed-gate) echo "alternate the speed gate across runs";;
+  lean) echo "Lean 4 proofs (needs the lean tool on PATH)";;
+esac; }
+
+valid_limit() { # N: print the canonical value 1..500, else return 1
+  local n
+  case $1 in ''|*[!0-9]*) return 1;; esac
+  n=${1#"${1%%[!0]*}"}
+  case $n in [1-9]|[1-9][0-9]|[1-4][0-9][0-9]|500) printf '%s' "$n"; return 0;; esac
+  return 1
+}
+
+f_always=off; f_limit=; f_speed=off; f_lean=off; f_asked=no
+bad() { echo "feature: ignoring malformed line $1 in $F" >&2; }
+load() {
+  [ -f "$F" ] || return 0
+  local ln=0 line a b c d e n
+  while IFS= read -r line || [ -n "$line" ]; do
+    ln=$((ln+1)) # pitfall-ok: decimal-arith internal counter
+    a=; b=; c=; d=; e=
+    IFS=$' \t' read -r a b c d e <<< "$line" || true
+    case $a in
+      '') [ -z "$b" ] || bad "$ln";;
+      asked)
+        if [ "$b" = yes ] && [ -z "$c" ]; then f_asked=yes
+        elif [ "$b" = no ] && [ -z "$c" ]; then f_asked=no
+        else bad "$ln"; fi;;
+      always-on)
+        if [ "$b" = off ] && [ -z "$c" ]; then f_always=off; f_limit=
+        elif [ "$b" = on ] && [ "$c" = limit ] && [ -n "$d" ] && [ -z "$e" ] && n=$(valid_limit "$d"); then
+          f_always=on; f_limit=$n
+        else bad "$ln"; fi;;
+      speed-gate)
+        if [ "$b" = on ] && [ -z "$c" ]; then f_speed=on
+        elif [ "$b" = off ] && [ -z "$c" ]; then f_speed=off
+        else bad "$ln"; fi;;
+      lean)
+        if [ "$b" = on ] && [ -z "$c" ]; then f_lean=on
+        elif [ "$b" = off ] && [ -z "$c" ]; then f_lean=off
+        else bad "$ln"; fi;;
+      *) bad "$ln";;
+    esac
+  done < "$F"
+  return 0
+}
+
+write_state() {
+  local d tmp
+  d=$(dirname "$F")
+  mkdir -p "$d" || die "cannot create $d"
+  tmp="$F.tmp.$$"
+  {
+    echo "asked $f_asked"
+    if [ "$f_always" = on ]; then echo "always-on on limit $f_limit"; else echo "always-on off"; fi
+    echo "speed-gate $f_speed"
+    echo "lean $f_lean"
+  } > "$tmp" || { rm -f "$tmp" 2>/dev/null; die "cannot write $F"; }
+  mv -f "$tmp" "$F" || { rm -f "$tmp" 2>/dev/null; die "cannot write $F"; }
+}
+logrow() { # decision reason result
+  "$here/ledger" feature "$1" "$2" "$F" "$3" >/dev/null 2>&1 || true
+}
+
+cmd=${1:-}; [ $# -gt 0 ] && shift
+case $cmd in
+  list)
+    [ $# -eq 0 ] || die "usage: feature list"
+    load
+    if [ "$f_always" = on ]; then a="on (limit $f_limit)"; else a=off; fi
+    printf '%-10s %-14s %s\n' always-on "$a" "$(desc always-on)"
+    printf '%-10s %-14s %s\n' speed-gate "$f_speed" "$(desc speed-gate)"
+    printf '%-10s %-14s %s\n' lean "$f_lean" "$(desc lean)";;
+  is)
+    [ $# -eq 1 ] || die "usage: feature is NAME; known features: $NAMES"
+    known "$1" || unknown
+    load
+    case $1 in
+      always-on) [ "$f_always" = on ] && exit 0 || exit 1;;
+      speed-gate) [ "$f_speed" = on ] && exit 0 || exit 1;;
+      lean) [ "$f_lean" = on ] && exit 0 || exit 1;;
+    esac;;
+  on)
+    [ $# -ge 1 ] || die "usage: feature on NAME [--limit N]; known features: $NAMES"
+    name=$1; shift
+    known "$name" || unknown
+    load
+    case $name in
+      always-on)
+        limit_raw=; limit_given=0; bad_extra=0
+        if [ $# -gt 0 ]; then
+          case $1 in
+            --limit)
+              limit_given=1
+              if [ $# -ge 2 ]; then limit_raw=$2; shift 2; else shift; fi;;
+            *) shift; bad_extra=1;;
+          esac
+          [ $# -eq 0 ] || bad_extra=1
+        fi
+        nlim=
+        if [ "$limit_given" -eq 1 ] && [ "$bad_extra" -eq 0 ]; then
+          nlim=$(valid_limit "$limit_raw") || nlim=
+        fi
+        root=$(git rev-parse --show-toplevel 2>/dev/null) || root=$PWD
+        [ -n "$root" ] || root=$PWD
+        goals_ok=0; [ -f "$root/GOALS.md" ] && goals_ok=1
+        mutate_ok=0; [ -f "$here/mutate" ] && mutate_ok=1
+        if [ "$goals_ok" -eq 0 ] || [ "$mutate_ok" -eq 0 ] || [ -z "$nlim" ]; then
+          echo "feature: cannot turn on always-on; missing:" >&2
+          [ "$goals_ok" -eq 1 ] || echo "feature:   GOALS.md at the repo root ($root/GOALS.md)" >&2
+          [ "$mutate_ok" -eq 1 ] || echo "feature:   bin/mutate beside this script ($here/mutate)" >&2
+          [ -n "$nlim" ] || echo "feature:   --limit N where N is a whole number from 1 to 500" >&2
+          exit 1
+        fi
+        f_always=on; f_limit=$nlim
+        write_state
+        logrow "on always-on" "feature switch set" "on limit $nlim";;
+      speed-gate)
+        [ $# -eq 0 ] || die "usage: feature on speed-gate"
+        f_speed=on
+        write_state
+        logrow "on speed-gate" "feature switch set" "on";;
+      lean)
+        [ $# -eq 0 ] || die "usage: feature on lean"
+        if ! command -v lean >/dev/null 2>&1; then
+          echo "feature: cannot turn on lean: 'lean' is not on PATH; installing it needs the user's approval" >&2
+          exit 1
+        fi
+        f_lean=on
+        write_state
+        logrow "on lean" "feature switch set; lean found on PATH" "on";;
+    esac;;
+  off)
+    [ $# -eq 1 ] || die "usage: feature off NAME; known features: $NAMES"
+    known "$1" || unknown
+    load
+    case $1 in
+      always-on) f_always=off; f_limit=;;
+      speed-gate) f_speed=off;;
+      lean) f_lean=off;;
+    esac
+    write_state
+    logrow "off $1" "feature switch cleared" "off";;
+  asked)
+    [ $# -eq 0 ] || die "usage: feature asked"
+    load
+    [ "$f_asked" = yes ];;
+  mark-asked)
+    [ $# -eq 0 ] || die "usage: feature mark-asked"
+    load
+    f_asked=yes
+    write_state;;
+  *) die "usage: feature list | is NAME | on NAME [--limit N] | off NAME | asked | mark-asked";;
+esac
