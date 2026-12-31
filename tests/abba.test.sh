@@ -160,4 +160,34 @@ signal_case() { # name SIG
 signal_case INT INT
 signal_case TERM TERM
 
+# --- --base resolves in the real repo, from another branch; clones have no remote
+brepo="$t/base-repo"; mkdir -p "$brepo"; cd "$brepo" || exit 1
+git init -q -b main
+printf 'old\n' > ver
+git add ver
+git -c user.name=t -c user.email=t@example.com commit -q -m one
+first=$(git rev-parse HEAD)
+printf 'new\n' > ver
+git add ver
+git -c user.name=t -c user.email=t@example.com commit -q -m two
+git tag v1 "$first"
+git checkout -q -b target
+printf 'target\n' > ver
+git add ver
+git -c user.name=t -c user.email=t@example.com commit -q -m three
+
+base_case() { # name base want_a want_b
+  local name=$1 ref=$2 want_a=$3 want_b=$4 marker="$t/base-$1.marker"
+  "$abba" --pairs 1 --max-slowdown 100000 --base "$ref" -- sh -c 'echo "${PWD##*/} $(cat ver)" >> "$1"' _ "$marker" >/dev/null 2>&1; local rc=$?
+  ok "--base $name from another branch: exit 0, A=$want_a B=$want_b" '[ $rc -eq 0 ] && [ "$(sort -u "$marker" | tr "\n" " ")" = "A '"$want_a"' B '"$want_b"' " ]'
+}
+base_case "branch~1" "main~1" old target
+base_case "tag" "v1" old target
+base_case "commit id" "$first" old target
+base_case "branch" "main" new target
+
+remotes="$t/remotes.marker"
+"$abba" --pairs 1 --max-slowdown 100000 --base "$first" -- sh -c 'r=$(git config --local --get-regexp "^remote[.]" || true); echo "${PWD##*/} ${r:-none}" >> "$1"' _ "$remotes" >/dev/null 2>&1; rc=$?
+ok "clones have no remote: A and B local config report none" '[ $rc -eq 0 ] && [ "$(sort -u "$remotes" | tr "\n" " ")" = "A none B none " ]'
+
 echo "$pass passed, $fail failed"; [ $fail -eq 0 ]

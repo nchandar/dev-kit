@@ -94,7 +94,7 @@ fi
 [ -n "$base" ] || die "--base REF is required"
 [ $# -ge 1 ] || die "no command after --"
 root=$(git rev-parse --show-toplevel 2>/dev/null) || die "not inside a git checkout"
-git -C "$root" rev-parse --verify -q "$base^{commit}" >/dev/null || die "bad --base ref: $base"
+base_commit=$(git -C "$root" rev-parse --verify -q "$base^{commit}") || die "bad --base ref: $base"
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/abba.XXXXXX") || die "cannot create temp dir"
 keep=0; child=
@@ -121,8 +121,10 @@ trap 'on_signal 143' TERM
 mkdir -p "$work/logs" "$work/home-A" "$work/home-B"
 head=$(git -C "$root" rev-parse HEAD) || die "cannot resolve HEAD"
 git clone -q --no-checkout "$root" "$work/A" || die "cannot clone side A"
-git -C "$work/A" -c advice.detachedHead=false checkout -q "$base" || die "cannot check out $base in side A"
+git -C "$work/A" remote remove origin || die "cannot remove side A remote"
+git -C "$work/A" -c advice.detachedHead=false checkout -q "$base_commit" || die "cannot check out $base_commit in side A"
 git clone -q --no-checkout "$root" "$work/B" || die "cannot clone side B"
+git -C "$work/B" remote remove origin || die "cannot remove side B remote"
 git -C "$work/B" -c advice.detachedHead=false checkout -q "$head" || die "cannot check out HEAD in side B"
 git -C "$root" diff HEAD --binary > "$work/b.patch" || die "cannot read working-tree changes"
 if [ -s "$work/b.patch" ]; then
