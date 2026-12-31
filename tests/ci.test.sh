@@ -8,9 +8,13 @@ ok() { if eval "$2"; then pass=$((pass+1)); echo "ok   $1"; else fail=$((fail+1)
 ok "workflow file exists"                            '[ -f "$wf" ]'
 ok "runs on pull_request"                            '[ -f "$wf" ] && grep -q "pull_request" "$wf"'
 ok "runs on push to main"                            '[ -f "$wf" ] && grep -q "push" "$wf" && grep -q "main" "$wf"'
-# the arm64 macOS pool left jobs unassigned for 15 min and cancelled them, so the matrix names the Intel pool
-os=$(grep -E '^[[:space:]]*os:' "$wf" 2>/dev/null)
-ok "matrix job tests over ubuntu and macos"          '[ "$(printf %s "$os" | tr -d " ")" = "os:[ubuntu-latest,macos-15-intel]" ]'
+# the arm64 macOS pool left jobs unassigned for 15 min and cancelled them, so the workflow names the Intel pool
+job() { awk -v j="  $1:" '$0==j{f=1;next} /^  [a-z]/{f=0} f' "$wf" 2>/dev/null; } # one job's block
+ok "matrix job tests over ubuntu and macos"          'job ubuntu | grep -q "runs-on: ubuntu-latest" && job macos-part | grep -q "runs-on: macos-15-intel"'
+ok "ubuntu runs the whole suite"                     'job ubuntu | grep -qE "run: tests/run-all.sh$"'
+ok "macOS runs four parts and a red one does not stop the others" 'job macos-part | grep -q "part: \[1, 2, 3, 4\]" && job macos-part | grep -qF "tests/run-all.sh --shard \${{ matrix.part }}/4" && job macos-part | grep -q "fail-fast: false"'
+ok "the names the main rule requires are kept"       'job ubuntu | grep -qF "name: tests (ubuntu-latest)" && job macos | grep -qF "name: tests (macos-15-intel)"'
+ok "the macOS summary always runs and needs every part to succeed" 'job macos | grep -q "needs: macos-part" && job macos | grep -q "if: always()" && job macos | grep -qF "needs.macos-part.result" && job macos | grep -qF "test \"\$RESULT\" = success"'
 ok "no job asks for an arm64 macOS runner"           '[ -f "$wf" ] && ! grep -v "^[[:space:]]*#" "$wf" | grep -E "macos-(latest|[0-9]+)([^-0-9]|$)"'
 ok "calls tests/run-all.sh"                          '[ -f "$wf" ] && grep -q "tests/run-all.sh" "$wf"'
 ok "checkout pinned to a full commit SHA"            '[ -f "$wf" ] && grep -qE "actions/checkout@[0-9a-f]{40}( |$)" "$wf"'

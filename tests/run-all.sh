@@ -1,6 +1,29 @@
 #!/usr/bin/env bash
 # Run every script suite and the budget lint. No agents, no tokens. Exit 1 if anything fails.
+# Usage: tests/run-all.sh [--shard N/M | --list N/M]
+#   --shard runs part N of M: every suite is in exactly one part, shared out by tests/run-all.weights. CI uses it on macOS.
+#   --list prints the suites of that part and runs nothing. No option runs everything, which is what bin/verify asks for.
 cd "$(dirname "$0")/.." || exit 2
+part= list_only=0
+if [ $# -gt 0 ]; then
+  case $1 in --shard) ;; --list) list_only=1;; *) echo "run-all: unknown option $1 (use --shard N/M or --list N/M)" >&2; exit 2;; esac
+  part=${2:-}
+  { [ $# -eq 2 ] && printf '%s\n' "$part" | grep -qE '^[1-9][0-9]?/[1-9][0-9]?$' && [ "${part%/*}" -le "${part#*/}" ]; } ||
+    { echo "run-all: $1 needs N/M with N from 1 to M, got '$part'" >&2; exit 2; }
+fi
+suites() { # the suites to run: all of them, or the ones that fall to this part (heaviest first, each to the lightest part so far)
+  if [ -z "$part" ]; then printf '%s\n' tests/*.test.sh; return; fi
+  { [ ! -f tests/run-all.weights ] || cat tests/run-all.weights; echo ---; printf '%s\n' tests/*.test.sh; } | awk '
+    /^---$/ { files = 1; next }
+    !files { if (NF >= 2 && $1 !~ /^#/) w[$1] = $2; next }
+    { n = $0; sub(/.*\//, "", n); sub(/\.test\.sh$/, "", n); print ((n in w) ? w[n] : 10), $0 }' |
+    LC_ALL=C sort -k1,1nr -k2,2 | awk -v me="${part%/*}" -v m="${part#*/}" '
+    { b = 1; for (i = 2; i <= m; i++) if (load[i] + 0 < load[b] + 0) b = i
+      load[b] += $1; if (b == me) print $2 }' | LC_ALL=C sort
+}
+chosen=$(suites)
+[ -z "$part" ] || [ -n "$chosen" ] || { echo "run-all: part $part has no suites" >&2; exit 2; }
+if [ "$list_only" = 1 ]; then printf '%s\n' "$chosen" | sed 's|.*/||'; exit; fi
 unset DEVKIT_DEPTH DEVKIT_LEDGER_MIRROR  # these suites must pass when run from inside a worker too
 
 cap_jobs() { # the default cap: detected cores, at most 4 and at least 1
@@ -119,8 +142,9 @@ start_order() { # $1 weights file (optional); stdin "nn path"; longest first, un
   fi
 }
 
+[ -z "$part" ] || printf 'shard=%s suites=%s\n' "$part" "$(printf '%s\n' "$chosen" | wc -l | tr -d ' ')"
 list=""; count=0
-for t in tests/*.test.sh; do
+for t in $chosen; do
   count=$((count+1)); nn=$(printf '%02d' "$count")
   list="$list$nn $t
 "
@@ -128,7 +152,7 @@ done
 [ "$njobs" -le "$count" ] || njobs=$count # never start more drivers than there are suites
 if [ "$njobs" -le 1 ]; then # serial: stream each line as its suite finishes, exactly as before
   i=0
-  for t in tests/*.test.sh; do
+  for t in $chosen; do
     i=$((i+1)); nn=$(printf '%02d' "$i")
     set -m # its own process group, killed by cleanup; plain wait returns as soon as a trapped signal arrives
     { run_suite "$nn" "$t" & } 2>/dev/null # bash 3.2 prints a setpgid error here when the child exits first; the suite keeps its own redirects

@@ -264,4 +264,25 @@ offout=$(DEVKIT_TEST_JOBS=1 "$t/diag/tests/run-all.sh" 2>&1)
 ok "diag off by default: no header and no dump"                    '! echo "$offout" | grep -q "diagnostics"'
 zout=$(DEVKIT_RUNALL_DIAG=0 CI=true DEVKIT_TEST_JOBS=1 "$t/diag/tests/run-all.sh" 2>&1)
 ok "DEVKIT_RUNALL_DIAG=0 turns it off even under CI"               '! echo "$zout" | grep -q "diagnostics"'
+
+# shards: every suite runs in exactly one part, a plain run is still the whole suite
+sh="$t/shard"; mkcase "$sh"; for n in a b c d e f g; do mkpass "$sh/tests/fake-$n.test.sh"; done
+printf 'fake-c 50\nfake-f 30\nfake-a 30\n' > "$sh/tests/run-all.weights"
+ran() { grep -o '^fake-[a-z]*\.test\.sh'; }
+all=$("$sh/tests/run-all.sh" 2>&1 | ran | sort); parts=; srcs=
+for i in 1 2 3; do o=$("$sh/tests/run-all.sh" --shard $i/3 2>&1); srcs="$srcs$?"; parts="$parts$(printf '%s\n' "$o" | ran)
+"; done
+ok "shard: three parts together run every suite once" '[ "$srcs" = 000 ] && [ "$(printf %s "$all" | grep -c .)" -eq 7 ] && [ "$(printf %s "$parts" | sort)" = "$all" ]'
+ok "shard: the slowest suite is not put with the next slowest" '[ -z "$("$sh/tests/run-all.sh" --list 1/3 | grep -E "fake-[af]")" ] && "$sh/tests/run-all.sh" --list 1/3 | grep -q fake-c'
+ok "shard: the run says which part it is" '"$sh/tests/run-all.sh" --shard 2/3 2>&1 | grep -q "^shard=2/3 suites="'
+ok "shard: --list names the suites of a part and runs none" '[ "$(for i in 1 2 3; do "$sh/tests/run-all.sh" --list $i/3; done | sort)" = "$all" ]'
+mkfail "$sh/tests/fake-g.test.sh"; reds=0; for i in 1 2 3; do "$sh/tests/run-all.sh" --shard $i/3 >/dev/null 2>&1 || reds=$((reds+1)); done
+ok "shard: a failing suite fails exactly its own part" '[ "$reds" -eq 1 ]'
+for bad in 0/3 4/3 3 a/b 1/0 1/ /2 01/3 1/2/3; do "$sh/tests/run-all.sh" --shard "$bad" >/dev/null 2>"$t/sh.err"; src=$?
+  ok "shard: $bad is refused with exit 2" '[ "$src" -eq 2 ] && grep -q "N/M" "$t/sh.err"'; done
+"$sh/tests/run-all.sh" --shard 8/8 >/dev/null 2>"$t/sh.err"; src=$?
+ok "shard: a part with no suites is an error, not a pass" '[ "$src" -eq 2 ] && grep -q "no suites" "$t/sh.err"'
+"$sh/tests/run-all.sh" --nope >/dev/null 2>&1; src=$?
+ok "an unknown option is refused with exit 2" '[ "$src" -eq 2 ]'
+ok "shard: the real suites are all in one of the four CI parts" 'grep -q -e "--list) list_only" "$here/tests/run-all.sh" && [ "$(for i in 1 2 3 4; do "$here/tests/run-all.sh" --list $i/4; done | sort)" = "$(cd "$here/tests" && ls *.test.sh | sort)" ]'
 echo "$pass passed, $fail failed"; [ $fail -eq 0 ]
