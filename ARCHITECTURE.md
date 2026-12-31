@@ -241,7 +241,8 @@ Cheap workers write most code, so scripts catch their mistakes and the main agen
 
 | Rule | Check |
 |---|---|
-| Tests must notice a bug in the changed lines | `bin/mutate` (bash only; warns, `--strict` fails) |
+| Tests must notice a bug in the changed lines | `bin/mutate` (bash only; warns, `--strict` fails); `bin/verify` runs it for at most 90s after a pass and only warns (`VERIFY_MUTATE_LIMIT`, 0 skips) |
+| A worker's work is accepted on evidence, not on its word | `bin/ledger accept` refuses (exit 5) a missing report or one with no command, file:line, exit code, test count or link; a rejection is always allowed |
 | A review finding counts only when its command shows the failure | `bin/prove` |
 | A reviewer runs on another model than the author | `bin/spawn --reviews WHO` (override: `--same-model-ok REASON`, logged) |
 | A brief has at most 40 lines, a goal and a done check | `bin/spawn` (length refuses; missing parts warn, `DEVKIT_BRIEF_STRICT=1` refuses) |

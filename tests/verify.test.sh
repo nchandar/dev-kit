@@ -9,6 +9,7 @@ ok() { if eval "$2"; then pass=$((pass+1)); echo "ok   $1"; else fail=$((fail+1)
 root=$(mktemp -d); trap 'rm -rf "$root"' EXIT
 unset DEVKIT_DIR
 export VERIFY_BUDGET="$root/budget"; printf 'suite_file_s=100\nsuite_total_s=200\n' > "$VERIFY_BUDGET"
+export VERIFY_MUTATE_LIMIT=0 # the planted-bug check has its flows in verify-gate.test.sh
 export VERIFY_TICK=0.02 # watchdog poll resolution: bounds unchanged, the idle wait after an instant run shrinks
 
 # fresh scratch repo on branch main with fake gate tools; prints nothing, cds into it
