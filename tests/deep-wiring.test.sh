@@ -72,6 +72,7 @@ ok "no skill, library file or tool hangs outside the playbooks: ${loose:-none}" 
 prose="skills library AGENTS.md GOALS.md"
 models=$(grep -rniE 'deepseek|kimi|qwen|minimax|sonnet|haiku|\bopus\b|\bfable\b|\bglm-|\bgpt-|cheap (opencode )?default|--model [a-z]' $prose)
 ok "no playbook or library file names a model" '[ -z "$models" ]'
+ok "the shared settings.conf names CLIs only, never a model" '! grep -qE "^role\\.[a-z0-9-]+ *= *[a-z]+:" settings.conf'
 named=$(grep -rhoE '@(main|build|research|review|judge|hunt)[a-z0-9-]*' $prose | tr -d '@' | sort -u)
 roles=$(sed -n 's/^role\.\([a-z0-9-]*\) *=.*/\1/p' settings.conf | sort -u)
 miss=$(for r in $named; do printf '%s\n' "$roles" | grep -qx "$r" || echo "$r"; done)

@@ -6,9 +6,10 @@
 - One small change ("use X for reviews")? Skip this: `bin/settings set --computer role.<job> <cli>[:<model>]`.
 
 ## Steps
-1. `bin/setup --check`: tools and links. Missing ones: offer `bin/setup --apply`, the user decides.
-2. `bin/settings detect`: the CLIs installed here, the models each one lists, and the choices in force now. Never offer a CLI or model it did not find, unless the user names one.
-3. Show one table: job, what it does (`bin/settings explain role.<job>`), the choice now, your proposal, why. Propose by these rules: cheapest good model for build; reviewers and hunters of different families; one of review1 and review2 not on build's model; the strongest model for research-deep only.
+`bin/` means `~/.agents/dev-kit/bin/`; run it from the user's project or home folder.
+1. `bin/setup --check`: tools and links. Missing ones: the user runs `bin/setup --apply` in their own terminal (it asks before each write).
+2. `bin/settings detect`: the CLIs installed here, the models each one lists. `bin/settings`: the choices in force now and where each was set. Never offer a CLI or model it did not find, unless the user names one.
+3. Show one table: job, what it does (`bin/settings explain role.<job>`), the choice now, your proposal, why. Propose by these rules: cheapest good model for build; reviewers and hunters of different families; one of review1 and review2 not on build's model; judge on another CLI or model than build; the strongest model for research-deep only.
 4. Ask once: take the proposal, keep what is there, or change named lines. Rerun on a set-up computer: keep is the default, never reset a choice silently.
 5. Ask where worker tabs open (`view`). Features stay off here; each project turns on its own.
 6. Test before saving: `bin/settings test <cli>[:<model>]` for each distinct choice (one tiny call each). A failure: show it, propose another, ask again.
