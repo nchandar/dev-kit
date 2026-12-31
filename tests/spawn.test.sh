@@ -210,10 +210,11 @@ firstend=$(awk '$2=="end"{print $1}' $DEVKIT_DIR/events | sort -n | head -1)
 before=$(awk -v f="$firstend" '$2=="start" && $1<f' $DEVKIT_DIR/events | wc -l | tr -d ' ')
 ok "DEVKIT_MAX_WORKERS=10 caps: ten start together, the eleventh waits" '[ "$n" -lt 40 ] && [ "$before" -eq 10 ]'
 
-FAKE_ID=hold FAKE_SLEEP=2 DEVKIT_MAX_WORKERS=1 "$spawn" hold fake "$t/brief.md" & n=0; while [ ! -s "$DEVKIT_DIR/fakepid.hold" ] && [ $n -lt 50 ]; do sleep 0.1; n=$((n+1)); done # sleep-ok: bounded poll until the holder claimed its slot
+hold="$base/nest.hold"; : > "$hold" # the slot stays held until the nested spawn has given up, however slow the machine is
+FAKE_ID=hold FAKE_HOLD=$hold DEVKIT_MAX_WORKERS=1 "$spawn" hold fake "$t/brief.md" & n=0; while [ ! -s "$DEVKIT_DIR/fakepid.hold" ] && [ $n -lt 50 ]; do sleep 0.1; n=$((n+1)); done # sleep-ok: bounded poll until the holder claimed its slot
 DEVKIT_DEPTH=1 DEVKIT_CHILD_WAIT=1 DEVKIT_MAX_WORKERS=1 "$spawn" nest fake "$t/brief.md" 2>"$base/nest.err"; rc=$?
 ok "a nested spawn that finds no free slot fails fast (exit 4)" '[ $rc -eq 4 ] && grep -q "no free" "$base/nest.err"'
-wait
+rm -f "$hold"; wait
 }
 
 sec_prompt() {
@@ -542,10 +543,11 @@ sleep 30 & live=$! # sleep-ok: live-pid fixture, killed right after
 mkdir -p "$DEVKIT_DIR/run/slot.2"; echo "$live" > "$DEVKIT_DIR/run/slot.2/pid"; LC_ALL=C TZ=UTC ps -o lstart= -p "$live" > "$DEVKIT_DIR/run/slot.2/start"
 slowps="$base/slowps"; mkdir -p "$slowps"; real_ps=$(command -v ps)
 printf '#!/bin/sh\ncase "$*" in *"-p %s"*) sleep 1;; esac\nexec %s "$@"\n' "$live" "$real_ps" > "$slowps/ps"; chmod +x "$slowps/ps" # sleep-ok: the stall under test
-( export PATH="$slowps:$PATH"; FAKE_ID=st1 FAKE_SLEEP=3 DEVKIT_MAX_WORKERS=2 "$spawn" st1 fake "$t/brief.md" 2>/dev/null ) & sa=$!
-n=0; while [ ! -d "$DEVKIT_DIR/run/slot.1" ] && [ $n -lt 50 ]; do sleep 0.1; n=$((n+1)); done # sleep-ok: bounded poll until A is mid-claim
+: > "$base/st1.hold" # A keeps its slot until B has given up
+( export PATH="$slowps:$PATH"; FAKE_ID=st1 FAKE_HOLD="$base/st1.hold" DEVKIT_MAX_WORKERS=2 "$spawn" st1 fake "$t/brief.md" 2>/dev/null ) & sa=$!
+n=0; while [ ! -d "$DEVKIT_DIR/run/slot.1" ] && [ $n -lt 200 ]; do sleep 0.1; n=$((n+1)); done # sleep-ok: bounded poll until A is mid-claim
 ( export PATH="$slowps:$PATH"; DEVKIT_DEPTH=1 DEVKIT_CHILD_WAIT=1 FAKE_ID=st2 DEVKIT_MAX_WORKERS=2 "$spawn" st2 fake "$t/brief.md" 2>"$base/st2.err" ); rc=$?
-wait $sa; kill "$live" 2>/dev/null; wait "$live" 2>/dev/null || true
+rm -f "$base/st1.hold"; wait $sa; kill "$live" 2>/dev/null; wait "$live" 2>/dev/null || true
 ok "a stalled claimer keeps its slot (a second spawn finds none free)" '[ $rc -eq 4 ]'
 rm -rf "$DEVKIT_DIR/run/slot.2" "$DEVKIT_DIR/run/slot.2.lock"
 

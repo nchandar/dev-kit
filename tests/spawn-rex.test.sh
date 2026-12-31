@@ -105,7 +105,9 @@ case "${1:-}" in
     if [ -n "${STUB_DROP:-}" ] && [ -f "$pf" ]; then
       hf=$(sed -n 's/.*to this absolute path: \(.*\)$/\1/p' "$pf" | head -1)
       hbody='stub handoff\n## Checklist\n- [x] 1. done\n'; [ -z "${STUB_DRAFT:-}${STUB_LATE:-}" ] || hbody='stub handoff\n'
-      if [ "$STUB_DROP" = 0 ]; then printf "$hbody" > "$hf"
+      if [ -n "${STUB_DROP_SEEN:-}" ]; then # drop once the run has logged this state, however slow the machine is
+        ( i=0; while [ $i -lt 600 ] && ! grep -qF "$STUB_DROP_SEEN" "$STUB_VIEW_LOG" 2>/dev/null; do sleep 0.05; i=$((i+1)); done; printf "$hbody" > "$hf" ) >/dev/null 2>&1 & # sleep-ok: bounded poll for the run's own view.log line
+      elif [ "$STUB_DROP" = 0 ]; then printf "$hbody" > "$hf"
       else ( sleep "$STUB_DROP"; printf "$hbody" > "$hf" ) >/dev/null 2>&1 & fi
       [ -z "${STUB_LATE:-}" ] || ( sleep "$STUB_LATE"; printf '\n## Checklist\n- [x] 1. done\n' >> "$hf" ) >/dev/null 2>&1 &
     fi;;
@@ -333,14 +335,15 @@ ok "interactive: a newline in DEVKIT_DIR is refused before a window or a send" '
 
 # --- signals: one view.log line per decision point, read from the run's own task dir
 sec_signals() {
-STUB_AGENT_STATUS=idle STUB_DROP=1 irun "$spawn" v1 claude "$t/brief.md"; rc=$?
+local tab=$'\t'
+STUB_VIEW_LOG="$TD/view.log" STUB_DROP_SEEN="v1$tab"view-state STUB_AGENT_STATUS=idle STUB_DROP=1 irun "$spawn" v1 claude "$t/brief.md"; rc=$?
 ok "signals: a done run opens with backend, window, block and label" 'vhas v1 view-open "view=rex window=$WID block=blk1 label=v1 · claude · ship"'
 ok "signals: the first observed state is a change from unknown" 'vhas v1 view-state "from=unknown to=idle via=rex"'
 ok "signals: a done run closes with how=done" 'vhas v1 view-close "window=$WID how=done"'
 ok "signals: no row carries brief text" '! grep -q "do the thing" $TD/ledger.tsv && ! grep -q "do the thing" $TD/view.log'
 echo working > "$base/v2.status"
 ( waitlog "from=unknown to=working via=rex" "$TD/view.log"; echo idle > "$base/v2.status.new"; mv "$base/v2.status.new" "$base/v2.status" ) >/dev/null 2>&1 & # sleep-ok: bounded wait on the run's own view.log line
-STUB_STATUS_FILE="$base/v2.status" STUB_DROP=3 DEVKIT_TIMEOUT=20 irun "$spawn" v2 claude "$t/brief.md"; rc=$?
+STUB_VIEW_LOG="$TD/view.log" STUB_DROP_SEEN="from=working to=idle" STUB_STATUS_FILE="$base/v2.status" STUB_DROP=1 DEVKIT_TIMEOUT=20 irun "$spawn" v2 claude "$t/brief.md"; rc=$?
 ok "signals: a state change logs from=working to=idle via=rex" 'vhas v2 view-state "from=unknown to=working via=rex" && vhas v2 view-state "from=working to=idle via=rex"'
 ok "signals: the state-change run still ends done on the handoff" '[ $rc -eq 0 ] && grep -q "^done" $TD/run/v2.status'
 STUB_STATUS_FAIL=1 DEVKIT_VIEW_READY=1 irun "$spawn" v3 claude "$t/brief.md" 2>/dev/null; rc=$?
