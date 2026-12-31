@@ -30,7 +30,7 @@ Run `bin/ledger` after every step (phase=refactor).
 - [ ] 4. Subtract first: delete dead code, one-caller wrappers, redundant validators and orphan references before adding the new shape (library/simplify).
 - [ ] 5. Move in small behavior-preserving steps, pin green after each, one commit per step. Internal-only API: migrate every caller and delete the old path in one wave, no shims (library/deep/decision-records).
 - [ ] 6. Spot-check every rename against the real files, including strings, docs and back-references.
-- [ ] 7. Prove it: output equals the baseline (diff old vs new, or an equivalence script for larger reshapes); follow library/verify.
+- [ ] 7. Prove it: output equals the baseline (diff old vs new, or an equivalence script for larger reshapes); bash changed: `bin/mutate` shows whether the pin notices a break; follow library/verify.
 - [ ] 7a. Runtime path touched? the signals must be identical before and after (library/observability, library/deep/observe-and-test).
 - [ ] 8. Keep only what lowers reader load (library/deep/reader-load); revert a change that does not.
 - [ ] 9. Review with dev-review; ship via library/git-ship with small ordered commits (subtraction, reshape, follow-on). Closeout: follow library/state. Then run bin/verify, then close the ledger: bin/ledger done "<summary>".

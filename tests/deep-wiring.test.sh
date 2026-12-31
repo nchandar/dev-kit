@@ -34,5 +34,39 @@ ok "encode-lessons has the rule table"            'grep -qi "rule table" library
 ok "test-strategy has the twin-case rule"         'grep -qi "twin" library/deep/test-strategy.md'
 ok "decision-records has the internal-only rule"  'grep -qi "internal-only" library/deep/decision-records.md'
 ok "docs say nine skills, not seven"             '! grep -qi "seven skills" ARCHITECTURE.md AGENTS.md README.md CONTRIBUTING.md && ! grep -qi "eight skills" ARCHITECTURE.md AGENTS.md README.md CONTRIBUTING.md'
+# --- nothing hangs loose: walk every reference starting at dev-mode; each skill, library file and tool must be met on the way
+walk() { # start file: prints every skill file, library file and bin/tool reached
+  local todo=$1 seen=" " f r
+  while [ -n "$todo" ]; do
+    f=${todo%% *}; case $todo in *" "*) todo=${todo#* };; *) todo=;; esac
+    case $seen in *" $f "*) continue;; esac
+    seen="$seen$f "; echo "$f"
+    [ -f "$f" ] || continue
+    case $f in bin/*) continue;; esac # a tool is an end point: what it calls is plumbing
+    for r in $(grep -oE '(library/)?(deep|recipes)/[a-z0-9-]+|library/[a-z0-9-]+|dev-[a-z-]+|bin/[a-z][a-z-]*' "$f" | sort -u); do
+      case $r in
+        bin/*) :;;
+        dev-*) r=skills/$r/SKILL.md;;
+        library/*) r=$r.md;;
+        *) r=library/$r.md;;
+      esac
+      [ -f "$r" ] && todo="$todo${todo:+ }$r"
+    done
+    [ "$f" != library/recipes/index.md ] || for r in $(grep -oE '^[a-z0-9-]+:' "$f" | tr -d ':'); do todo="$todo${todo:+ }library/recipes/$r.md"; done
+  done
+}
+# tools other tools or the installer run by themselves; a playbook never calls them
+plumbing=" defaults setup stop-gate view view-headless view-herdr view-rex "
+reached=" $(walk skills/dev-mode/SKILL.md | tr '\n' ' ') "
+hanging() { # prints whatever the walk did not meet
+  local f
+  for f in skills/*/SKILL.md $(find library -name '*.md') bin/*; do
+    case $f in bin/*.*) continue;; esac
+    case $plumbing in *" ${f#bin/} "*) continue;; esac
+    case $reached in *" $f "*) :;; *) echo "$f";; esac
+  done
+}
+loose=$(hanging | tr '\n' ' ')
+ok "no skill, library file or tool hangs outside the playbooks: ${loose:-none}" '[ -z "$loose" ]'
 ok "lint-budget passes"                           'bin/lint-budget >/dev/null 2>&1'
 echo "$pass passed, $fail failed"; [ $fail -eq 0 ]
