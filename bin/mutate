@@ -54,7 +54,11 @@ pids_file="$work/pids"; : > "$pids_file"
 cleanup() {
   local f p
   if [ -f "$pids_file" ]; then
-    while IFS= read -r p; do [ -n "$p" ] && kill -KILL "$p" 2>/dev/null; done < "$pids_file"
+    while IFS= read -r p; do
+      [ -n "$p" ] || continue
+      kill -KILL -- "-$p" 2>/dev/null
+      kill -KILL "$p" 2>/dev/null
+    done < "$pids_file"
   fi
   for f in "$work"/pg/*; do [ -f "$f" ] || continue; p=$(cat "$f" 2>/dev/null); [ -n "$p" ] && kill -KILL -- "-$p" 2>/dev/null; done
   for f in "$work"/wd/*; do [ -f "$f" ] || continue; p=$(cat "$f" 2>/dev/null); [ -n "$p" ] && kill -KILL "$p" 2>/dev/null; done
@@ -295,17 +299,19 @@ run_mutant() { # idx
 }
 
 i=0
+set -m # each job gets its own process group so INT/TERM stop its children too
 while [ "$i" -lt "$count" ]; do
   : > "$pids_file"
   j=0
   while [ "$j" -lt "$jobs" ] && [ "$i" -lt "$count" ]; do
-    ( trap - EXIT INT TERM; run_mutant "$i" ) &
+    { ( set +m; trap - EXIT INT TERM; run_mutant "$i" ) & } 2>/dev/null
     printf '%s\n' "$!" >> "$pids_file"
     i=$((10#$i + 1)); j=$((10#$j + 1))
   done
   wait
   : > "$pids_file"
 done
+set +m
 
 planted=0; survived=0; i=0
 while [ "$i" -lt "$count" ]; do

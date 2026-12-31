@@ -28,6 +28,14 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ "${#reports[@]}" -gt 0 ] || usage
+i=0
+while [ "$i" -lt "${#reports[@]}" ]; do
+  case "${reports[$i]}" in
+    /*|./*) ;;
+    *) reports[$i]="./${reports[$i]}" ;;
+  esac
+  i=$((i+1)) # pitfall-ok: decimal-arith internal counter, always decimal
+done
 case $timeout in ''|*[!0-9]*) echo "prove: --timeout must be a positive integer" >&2; exit 2;; esac
 [ "$timeout" -gt 0 ] || { echo "prove: --timeout must be a positive integer" >&2; exit 2; }
 for r in "${reports[@]}"; do

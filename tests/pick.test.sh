@@ -123,6 +123,46 @@ printf '#!/usr/bin/env bash\necho base\n' > "$d/bin/tool"; commit "$d" b
 run_pick "$d" --base base --check 'bash check.sh' a b
 ok "cross keeps this branch own test edits" '[ $rc -eq 0 ] && printf "%s\n" "$out" | grep -q "^winner: a because cross passes$"'
 
+# --- cross restores a base test the candidate deleted
+d="$t/delbase"; mkbase "$d"
+printf '#!/usr/bin/env bash\n[ "$(./bin/tool)" = base ]\n' > "$d/tests/tool.test.sh"
+chmod +x "$d/tests/tool.test.sh"; commit "$d" base-test
+newbranch "$d" a
+printf '#!/usr/bin/env bash\necho broken\n' > "$d/bin/tool"
+git -C "$d" rm -q tests/tool.test.sh
+commit "$d" a
+newbranch "$d" b
+printf '#!/usr/bin/env bash\n# B one\n# B two\n# B three\necho base\n' > "$d/bin/tool"
+commit "$d" b
+run_pick "$d" --base base --check 'bash check.sh' a b
+ok "cross restores a base test deleted by the candidate" '[ $rc -eq 0 ] && printf "%s\n" "$out" | grep "^a[[:space:]]" | grep -q "^a[[:space:]]*pass[[:space:]]*fail[[:space:]]" && printf "%s\n" "$out" | grep -q "^winner: b because cross passes$"'
+
+# --- cross restores a base test even when the other branch also deleted it
+d="$t/delboth"; mkbase "$d"
+printf '#!/usr/bin/env bash\n[ "$(./bin/tool)" = base ]\n' > "$d/tests/tool.test.sh"
+chmod +x "$d/tests/tool.test.sh"; commit "$d" base-test
+newbranch "$d" a
+printf '#!/usr/bin/env bash\necho broken\n' > "$d/bin/tool"
+git -C "$d" rm -q tests/tool.test.sh
+commit "$d" a
+newbranch "$d" b
+git -C "$d" rm -q tests/tool.test.sh
+printf '#!/usr/bin/env bash\n# B one\n# B two\necho base\n' > "$d/bin/tool"
+commit "$d" b
+run_pick "$d" --base base --check 'bash check.sh' a b
+ok "cross restores a base test both branches deleted" '[ $rc -eq 0 ] && printf "%s\n" "$out" | grep "^a[[:space:]]" | grep -q "^a[[:space:]]*pass[[:space:]]*fail[[:space:]]" && printf "%s\n" "$out" | grep -q "^winner: b because cross passes$"'
+
+# --- cross restores a test the other branch added and the candidate lacks
+d="$t/delother"; mkbase "$d"
+newbranch "$d" b
+printf '#!/usr/bin/env bash\n[ "$(./bin/tool)" = extra ]\n' > "$d/tests/extra.test.sh"
+printf '#!/usr/bin/env bash\necho extra\n' > "$d/bin/tool"
+chmod +x "$d/tests/extra.test.sh" "$d/bin/tool"; commit "$d" b
+newbranch "$d" a
+printf '#!/usr/bin/env bash\necho broken\n' > "$d/bin/tool"; commit "$d" a
+run_pick "$d" --base base --check 'bash check.sh' a b
+ok "cross restores a test only the other branch has" '[ $rc -eq 0 ] && printf "%s\n" "$out" | grep "^a[[:space:]]" | grep -q "^a[[:space:]]*pass[[:space:]]*fail[[:space:]]" && printf "%s\n" "$out" | grep -q "^winner: b because cross passes$"'
+
 # --- planted share decides; mutate gets --base REF and default --max 10
 d="$t/planted"; mkbase "$d"; add_mutate "$d"
 newbranch "$d" a

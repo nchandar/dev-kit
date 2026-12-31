@@ -19,6 +19,10 @@ case $cmd in
   plan|spec|report|goals|commit)
     [ $# -eq 2 ] || usage
     file=$2
+    case $file in
+      /*|./*) ;;
+      *) file=./$file ;;
+    esac
     if [ ! -f "$file" ] || [ ! -r "$file" ]; then
       echo "check-doc: cannot read file '$file'" >&2
       exit 2
@@ -215,8 +219,8 @@ check_report() {
 
 check_commit() {
   local f=$1 found=0 line low subject= lineno=0
-  local scissor_re='^[[:space:]]*#?[[:space:]]*-+[[:space:]]*>8[[:space:]]*-+[[:space:]]*$'
-  local co_re='^[[:space:]]*co-authored-by[[:space:]]*:'
+  local scissor_re='^#[[:space:]]*-+[[:space:]]*>8[[:space:]]*-+[[:space:]]*$'
+  local co_re='^[[:space:]]*#*[[:space:]]*co-authored-by[[:space:]]*:'
   local gen_re='generated[[:space:]]+with'
   local ai_re='(^|[^a-z])(claude|anthropic|openai|codex|opencode|chatgpt|copilot|gemini|deepseek)([^a-z]|$)'
   local subj_re='^(feat|fix|docs|refactor|test|chore|perf|build|ci|style|merge|revert)(\([^()[:space:]]+\))?!?: .*[^[:space:]]'
@@ -224,7 +228,7 @@ check_commit() {
     lineno=$((10#$lineno + 1))
     line=${line%$'\r'}
     [[ $line =~ $scissor_re ]] && break
-    [[ $line =~ ^[[:space:]]*# ]] && continue
+    [[ $line =~ ^# ]] && continue
     if [ -z "$subject" ] && [[ $line =~ [^[:space:]] ]]; then subject=$line; fi
     low=$(printf '%s' "$line" | tr '[:upper:]' '[:lower:]')
     if [[ $low =~ $co_re ]] && [[ $low =~ $ai_re ]]; then

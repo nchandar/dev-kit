@@ -97,6 +97,25 @@ ok "a valid line still applies beside a malformed one" '[ $rc -eq 0 ] && echo "$
 runf "$r" "$f" is lean
 ok "the malformed lean line does not turn lean on" '[ $rc -eq 1 ]'
 
+# --- CRLF state lines parse and survive the next write
+r=$(newrepo); f="$r/bin/feature"; mkdir -p "$r/.devkit"
+printf 'speed-gate on\r\n' > "$r/.devkit/features"
+runf "$r" "$f" is speed-gate
+ok "CRLF speed-gate line reads as on with no warning" '[ $rc -eq 0 ] && ! echo "$err" | grep -qi malformed'
+runf "$r" "$f" off lean
+runf "$r" "$f" is speed-gate
+ok "next write keeps CRLF speed-gate state" '[ $rc -eq 0 ] && grep -qx "speed-gate on" "$r/.devkit/features"'
+runf "$r" "$f" is lean
+ok "a default line still reads correctly after CRLF state" '[ $rc -eq 1 ]'
+printf 'asked yes\r\nalways-on on limit 25\r\nlean on\r\n' > "$r/.devkit/features"
+runf "$r" "$f" list
+ok "CRLF asked, always-on limit and lean lines all apply" '[ $rc -eq 0 ] && [ -z "$err" ] && echo "$out" | grep -Eq "^always-on[[:space:]]+on.*25" && echo "$out" | grep -Eq "^lean[[:space:]]+on[[:space:]]"'
+runf "$r" "$f" asked
+ok "CRLF asked yes applies" '[ $rc -eq 0 ]'
+printf 'speed-gate on\r\r\n' > "$r/.devkit/features"
+runf "$r" "$f" is speed-gate
+ok "only one trailing CR is stripped; a second CR stays malformed" '[ $rc -eq 1 ] && echo "$err" | grep -qi malformed'
+
 # --- always-on needs GOALS.md at the repo root, bin/mutate beside the script, and a valid limit
 r=$(newrepo); f="$r/bin/feature"
 runf "$r" "$f" on always-on --limit 10
