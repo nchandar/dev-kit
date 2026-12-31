@@ -28,6 +28,7 @@ case $max in ''|*[!0-9]*) die "--max needs a non-negative integer";; esac
 case $seed in ''|*[!0-9]*) die "--seed needs a non-negative integer";; esac
 case $jobs in ''|*[!0-9]*|0) die "--jobs needs a positive integer";; esac
 max=$((10#$max)); seed=$((10#$seed)); jobs=$((10#$jobs))
+[ "$jobs" -gt 0 ] || die "--jobs needs a positive integer" # 00 is zero too, and zero jobs would loop forever
 timeout=${DEVKIT_MUTATE_TIMEOUT:-240}
 case $timeout in ''|*[!0-9]*|0) die "DEVKIT_MUTATE_TIMEOUT must be a positive integer";; esac
 timeout=$((10#$timeout))

@@ -216,6 +216,11 @@ kill -INT "$sp" 2>/dev/null; waitfile "$g9.hit"; kill -TERM "$sp" 2>/dev/null; r
 wait "$sp"; rc9=$?
 ok "a second TERM during cleanup keeps the first INT code 130 and cleans up" '[ "$rc9" -eq 130 ] && [ -n "$w9" ] && ! kill -0 "$w9" 2>/dev/null && [ ! -d "$TD/run/i9.claim" ] && [ -z "$(ls -d "$DEVKIT_DIR/run"/slot.* 2>/dev/null)" ]'
 
+# --- a leading zero is decimal: 08 seconds is a timeout, not an octal error that switches it off
+mktmp tmp8z
+TMPDIR="$t/tmp8z" FAKE_ID=z8 FAKE_SLEEP=20 DEVKIT_TIMEOUT=08 "$spawn" z8 fake "$t/brief.md" >/dev/null 2>&1; rc=$?
+ok "DEVKIT_TIMEOUT=08 still stops the worker" '[ -f "$TD/run/z8.timedout" ] && [ $rc -ne 0 ]'
+
 # --- the whole scratch run is clean (a leak in any test above fails here too)
 ok "no dk-spawn process of the scratch run remains after the suite" '[ -z "$(frozen_left)" ]'
 

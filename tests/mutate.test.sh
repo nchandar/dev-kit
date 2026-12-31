@@ -296,4 +296,13 @@ echo ok
 run_mut "$d" --base HEAD
 ok "exit 127 is never turned into exit 027" '! printf "%s\n" "$out" | grep -q "exit 027"'
 
+# --- zero jobs in any spelling is refused, never an endless loop
+d="$t/jobs00"; mkcalc "$d" '#!/usr/bin/env bash
+if [ "$1" -eq 0 ]; then echo zero; fi
+' '#!/usr/bin/env bash
+"$PWD/bin/calc" 0
+'
+( cd "$d" && exec perl -e 'alarm 20; exec @ARGV' "$here/bin/mutate" --base HEAD --jobs 00 ) >/dev/null 2>&1; rc=$?
+ok "--jobs 00 is refused with exit 2" '[ $rc -eq 2 ]'
+
 echo "$pass passed, $fail failed"; [ $fail -eq 0 ]

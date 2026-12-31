@@ -120,6 +120,7 @@ trap 'on_signal 130' INT
 trap 'on_signal 143' TERM
 
 mkdir -p "$work/logs" "$work/home-A" "$work/home-B"
+prefix=$(git rev-parse --show-prefix) # CMD starts where the caller stands
 head=$(git -C "$root" rev-parse HEAD) || die "cannot resolve HEAD"
 git clone -q --no-checkout "$root" "$work/A" || die "cannot clone side A"
 git -C "$work/A" remote remove origin || die "cannot remove side A remote"
@@ -132,7 +133,7 @@ if [ -s "$work/b.patch" ]; then
   git -C "$work/B" apply "$work/b.patch" || die "cannot apply working-tree changes to side B"
 fi
 ( git -C "$root" ls-files --others --exclude-standard -z ) | while IFS= read -r -d '' f; do
-  mkdir -p "$work/B/$(dirname "$f")" || exit 1
+  mkdir -p "$work/B/$(dirname -- "$f")" || exit 1
   cp -P "$root/$f" "$work/B/$f" || exit 1
 done || die "cannot copy untracked files to side B"
 
@@ -153,7 +154,7 @@ run_one() { # side tag cmd...
     printf $fh "%.6f\n", $t1 - $t0;
     close $fh;
     exit $code;
-  ' "$work/$side" "$tf" "$@" > "$log" 2>&1 < /dev/null &
+  ' "$work/$side/$prefix" "$tf" "$@" > "$log" 2>&1 < /dev/null &
   child=$!
   wait "$child"; rc=$?; child=
   if [ "$rc" -ne 0 ]; then

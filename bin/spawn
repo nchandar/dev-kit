@@ -199,6 +199,7 @@ case $DEVKIT_MAX_LEADS in ''|*[!0-9]*) echo "spawn: DEVKIT_MAX_LEADS must be a w
 case $TMO in ''|*[!0-9]*) echo "spawn: DEVKIT_TIMEOUT must be a whole number" >&2; exit 2;; esac
 STOPTMO=$DEVKIT_STOP_TIMEOUT
 case $STOPTMO in ''|*[!0-9]*) echo "spawn: DEVKIT_STOP_TIMEOUT must be a whole number" >&2; exit 2;; esac
+TMO=$((10#$TMO)); STOPTMO=$((10#$STOPTMO)) # force decimal: 08 is not octal
 [ "$STOPTMO" -ge 1 ] || { echo "spawn: DEVKIT_STOP_TIMEOUT must be at least 1" >&2; exit 2; }
 case $DEVKIT_POLL$DEVKIT_GRACE in *[!0-9]*) echo "spawn: DEVKIT_POLL and DEVKIT_GRACE must be whole numbers" >&2; exit 2;; esac
 case ${GIT_CONFIG_COUNT:-0} in ''|*[!0-9]*) echo "spawn: GIT_CONFIG_COUNT must be a whole number" >&2; exit 2;; esac

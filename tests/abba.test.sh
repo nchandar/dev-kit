@@ -195,4 +195,10 @@ printf 'A 1.0\nA 1.0\nB 2.0\nB 2.0\n' > "$t/few"
 out=$("$abba" --stats-file "$t/few" 2>&1); rc=$?
 ok "two runs per side: no measurable difference, exit 0" '[ $rc -eq 0 ] && echo "$out" | grep -q "verdict: no measurable difference"'
 
+# --- run from a subdirectory: CMD starts in the same subdirectory of each clone; an untracked dir may start with a dash
+sd="$t/subrepo"; mkdir -p "$sd/sub" "$sd/-d"; git -C "$sd" init -q; git -C "$sd" config user.name t; git -C "$sd" config user.email t@example.com
+printf '#!/bin/sh\necho ok\n' > "$sd/sub/bench.sh"; chmod +x "$sd/sub/bench.sh"; git -C "$sd" add sub; git -C "$sd" commit -qm init; echo x > "$sd/-d/y"
+( cd "$sd/sub" && "$abba" --pairs 1 --base HEAD -- ./bench.sh ) >/dev/null 2>&1; rc=$?
+ok "a command relative to the caller's subdirectory runs" '[ $rc -eq 0 ]'
+
 echo "$pass passed, $fail failed"; [ $fail -eq 0 ]
