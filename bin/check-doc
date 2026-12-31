@@ -1,0 +1,295 @@
+#!/usr/bin/env bash
+# Validate dev-kit agent documents and commit messages.
+# Usage: bin/check-doc plan|spec|report|commit FILE
+#        bin/check-doc install-hook
+# Exit 0 ok, 1 problems (one line each, naming the fix), 2 bad usage or unreadable file.
+set -u
+here=$(cd "$(dirname "$0")" && pwd)
+
+usage() {
+  echo "usage: check-doc plan|spec|report|commit FILE | install-hook" >&2
+  exit 2
+}
+
+[ $# -ge 1 ] || usage
+cmd=$1
+file=
+case $cmd in
+  plan|spec|report|commit)
+    [ $# -eq 2 ] || usage
+    file=$2
+    if [ ! -f "$file" ] || [ ! -r "$file" ]; then
+      echo "check-doc: cannot read file '$file'" >&2
+      exit 2
+    fi
+    ;;
+  install-hook)
+    [ $# -eq 1 ] || usage
+    ;;
+  *) usage ;;
+esac
+
+check_plan() {
+  if ! command -v python3 >/dev/null 2>&1; then
+    echo "check-doc: python3 is missing; install python3 to check plans" >&2
+    return 2
+  fi
+  python3 - "$1" <<'PY'
+import json
+import sys
+
+path = sys.argv[1]
+try:
+    with open(path, "r", encoding="utf-8") as fh:
+        data = json.load(fh)
+except OSError as exc:
+    print("check-doc: cannot read %s: %s" % (path, exc), file=sys.stderr)
+    sys.exit(2)
+except ValueError as exc:
+    msg = str(exc).replace("\n", " ")
+    print("FAIL plan: invalid JSON (%s); fix the JSON syntax" % msg)
+    sys.exit(1)
+
+if not isinstance(data, list):
+    print("FAIL plan: top level must be a JSON array; wrap the slices in [ ... ]")
+    sys.exit(1)
+
+problems = []
+ids = {}
+order = []
+deps = []
+for idx, item in enumerate(data, 1):
+    label = "slice %d" % idx
+    if not isinstance(item, dict):
+        problems.append("FAIL plan: %s is not an object; make it {\"id\": ..., \"goal\": ..., \"check\": ..., \"depends\": [...]}" % label)
+        continue
+    item_id = item.get("id")
+    valid_id = isinstance(item_id, str) and item_id.strip() != ""
+    if valid_id:
+        item_id = item_id.strip()
+        label = "slice '%s'" % item_id
+    else:
+        problems.append("FAIL plan: %s is missing a non-empty string 'id'; add \"id\": \"s1\"" % label)
+    for field in ("goal", "check"):
+        val = item.get(field)
+        if not (isinstance(val, str) and val.strip() != ""):
+            problems.append("FAIL plan: %s is missing a non-empty string '%s'; add \"%s\": \"...\"" % (label, field, field))
+    dep = item.get("depends")
+    if not isinstance(dep, list):
+        problems.append("FAIL plan: %s must have a 'depends' array; add \"depends\": []" % label)
+        dep = []
+    else:
+        if any(not (isinstance(d, str) and d.strip() != "") for d in dep):
+            problems.append("FAIL plan: %s has a non-string or empty depends entry; list slice ids as strings" % label)
+        dep = [d.strip() for d in dep if isinstance(d, str) and d.strip() != ""]
+    if valid_id:
+        if item_id in ids:
+            problems.append("FAIL plan: duplicate id '%s'; give every slice a unique id" % item_id)
+        else:
+            ids[item_id] = label
+            order.append(item_id)
+            deps.append((item_id, dep))
+
+for item_id, items_deps in deps:
+    for d in items_deps:
+        if d not in ids:
+            problems.append("FAIL plan: slice '%s' depends on unknown id '%s'; add that slice or fix the id" % (item_id, d))
+
+depmap = dict(deps)
+state = {}
+reported = set()
+
+def visit(node, stack):
+    state[node] = 1
+    stack.append(node)
+    for d in depmap[node]:
+        if d not in ids:
+            continue
+        st = state.get(d, 0)
+        if st == 0:
+            visit(d, stack)
+        elif st == 1:
+            i = stack.index(d)
+            cycle = stack[i:] + [d]
+            key = tuple(sorted(set(cycle)))
+            if key not in reported:
+                reported.add(key)
+                problems.append("FAIL plan: dependency cycle %s; remove one depends edge to break it" % " -> ".join(cycle))
+    stack.pop()
+    state[node] = 2
+
+for item_id in order:
+    if state.get(item_id, 0) == 0:
+        visit(item_id, [])
+
+for problem in problems:
+    print(problem)
+sys.exit(1 if problems else 0)
+PY
+}
+
+check_spec() {
+  local f=$1 found=0 lines
+  lines=$(awk 'END { print NR + 0 }' "$f")
+  if [ "$lines" -gt 40 ]; then
+    echo "FAIL spec: $lines lines (max 40); cut it to 40 lines or fewer"
+    found=1
+  fi
+  grep -Eiq '(^|[^a-z])goal([^a-z]|$)' "$f" || { echo "FAIL spec: missing goal; add a goal section"; found=1; }
+  grep -Eiq '(^|[^a-z])non[- ]?goals?([^a-z]|$)' "$f" || { echo "FAIL spec: missing non-goals; add a non-goals section"; found=1; }
+  grep -Eiq '(^|[^a-z])requirements?([^a-z]|$)' "$f" || { echo "FAIL spec: missing requirements; add a requirements section"; found=1; }
+  grep -Eiq '(^|[^a-z])acceptance([^a-z]|$)' "$f" || { echo "FAIL spec: missing acceptance; add an acceptance section"; found=1; }
+  return $found
+}
+
+check_report() {
+  awk '
+  function norm(s) {
+    sub(/^[ \t]*#+[ \t]*/, "", s)
+    sub(/[ \t\r]+$/, "", s)
+    sub(/:+$/, "", s)
+    sub(/[ \t]+$/, "", s)
+    return tolower(s)
+  }
+  function is_ev(s) {
+    if (s ~ /https?:\/\//) return 1
+    if (s ~ /[A-Za-z0-9_.\/-]*[A-Za-z_][A-Za-z0-9_.\/-]*:[0-9]+/) return 1
+    if (index(s, "`") > 0) return 1
+    if (s ~ /^[ \t]*\$[ \t]+[^ \t]/) return 1
+    if (s ~ /(^|[ \t])(\.{0,2}\/)?[A-Za-z0-9_.-]+\/[A-Za-z0-9_.\/-]*\.(sh|py|js|mjs|ts|rb|pl)/) return 1
+    if (s ~ /(^|[ \t])(bin|tests|evals)\/[A-Za-z0-9_.-]+/) return 1
+    if (s ~ /(^|[ \t])(git|gh|bash|sh|zsh|python3?|node|bun|npm|yarn|pnpm|cargo|go|make|grep|rg|awk|sed|cat|ls|curl|wget|docker|kubectl|jq)([ \t]|$)/) return 1
+    return 0
+  }
+  BEGIN {
+    key[1] = "question"; disp[1] = "Question"
+    key[2] = "answer"; disp[2] = "Answer"
+    key[3] = "evidence"; disp[3] = "Evidence"
+    key[4] = "options"; disp[4] = "Options"
+    key[5] = "recommendation"; disp[5] = "Recommendation"
+    key[6] = "open questions"; disp[6] = "Open questions"
+    key[7] = "build handoff"; disp[7] = "Build handoff"
+    bad = 0; sec = ""; in_fence = 0; ans = 0; ev = 0
+  }
+  {
+    line = $0
+    sub(/\r$/, "", line)
+    if (line ~ /^[ \t]*(```|~~~)/) {
+      if (in_fence) in_fence = 0
+      else { in_fence = 1; if (sec == "evidence") ev = 1 }
+      if (sec == "answer" && line ~ /[^ \t]/) ans++
+      next
+    }
+    if (in_fence) {
+      if (sec == "answer" && line ~ /[^ \t]/) ans++
+      if (sec == "evidence" && line ~ /[^ \t]/) ev = 1
+      next
+    }
+    if (line ~ /^[ \t]*#+[ \t]+/) {
+      sec = norm(line)
+      for (i = 1; i <= 7; i++) if (sec == key[i]) seen[sec] = 1
+      next
+    }
+    if (sec == "answer" && line ~ /[^ \t]/) ans++
+    if (sec == "evidence" && is_ev(line)) ev = 1
+  }
+  END {
+    for (i = 1; i <= 7; i++) {
+      if (!(key[i] in seen)) {
+        print "FAIL report: missing heading: " disp[i] "; add a \"## " disp[i] "\" heading"
+        bad = 1
+      }
+    }
+    if (("answer" in seen) && ans > 3) {
+      print "FAIL report: answer section has " ans " non-blank lines (max 3); cut it to 3 lines"
+      bad = 1
+    }
+    if (("evidence" in seen) && !ev) {
+      print "FAIL report: evidence section has no file:line, URL or command; add one"
+      bad = 1
+    }
+    exit bad
+  }' "$1"
+}
+
+check_commit() {
+  local f=$1 found=0 line low subject= lineno=0
+  local scissor_re='^[[:space:]]*#?[[:space:]]*-+[[:space:]]*>8[[:space:]]*-+[[:space:]]*$'
+  local co_re='^[[:space:]]*co-authored-by[[:space:]]*:'
+  local gen_re='generated[[:space:]]+with'
+  local ai_re='(^|[^a-z])(claude|anthropic|openai|codex|opencode|chatgpt|copilot|gemini|deepseek)([^a-z]|$)'
+  local subj_re='^(feat|fix|docs|refactor|test|chore|perf|build|ci|style|merge|revert)(\([^()[:space:]]+\))?: .*[^[:space:]]'
+  while IFS= read -r line || [ -n "$line" ]; do
+    lineno=$((10#$lineno + 1))
+    line=${line%$'\r'}
+    [[ $line =~ $scissor_re ]] && break
+    [[ $line =~ ^[[:space:]]*# ]] && continue
+    if [ -z "$subject" ] && [[ $line =~ [^[:space:]] ]]; then subject=$line; fi
+    low=$(printf '%s' "$line" | tr '[:upper:]' '[:lower:]')
+    if [[ $low =~ $co_re ]] && [[ $low =~ $ai_re ]]; then
+      echo "FAIL commit: line $lineno has an AI Co-Authored-By credit; remove that line"
+      found=1
+    elif [[ $low =~ $gen_re ]] && [[ $low =~ $ai_re ]]; then
+      echo "FAIL commit: line $lineno has an AI Generated with credit; remove that line"
+      found=1
+    fi
+  done < "$f"
+  if [ -z "$subject" ]; then
+    echo "FAIL commit: empty message; add a subject like 'fix(scope): text'"
+    found=1
+  else
+    case $subject in
+      "Merge "*|"Revert "*) ;;
+      *)
+        if ! [[ $subject =~ $subj_re ]]; then
+          echo "FAIL commit: subject must be 'type(scope): text' or 'type: text' with type feat, fix, docs, refactor, test, chore, perf, build, ci, style, merge or revert; edit the subject line"
+          found=1
+        fi
+        ;;
+    esac
+  fi
+  return $found
+}
+
+check_install_hook() {
+  local dir hook script esc
+  dir=$(git rev-parse --git-path hooks 2>/dev/null) || dir=
+  if [ -z "$dir" ]; then
+    echo "check-doc: install-hook must run inside a git repository" >&2
+    return 2
+  fi
+  hook="$dir/commit-msg"
+  if [ -e "$hook" ] || [ -L "$hook" ]; then
+    echo "FAIL install-hook: commit-msg hook already exists at $hook; remove it first (nothing changed)"
+    return 1
+  fi
+  script="$here/$(basename "$0")"
+  esc=$(printf '%q' "$script")
+  if ! mkdir -p "$dir" 2>/dev/null; then
+    echo "check-doc: cannot create hooks directory '$dir'" >&2
+    return 2
+  fi
+  if ! ( set -C; printf '#!/bin/sh\n# Check the commit message with dev-kit check-doc.\nexec %s commit "$1"\n' "$esc" > "$hook" ) 2>/dev/null; then
+    if [ -e "$hook" ] || [ -L "$hook" ]; then
+      echo "FAIL install-hook: commit-msg hook already exists at $hook; remove it first (nothing changed)"
+      return 1
+    fi
+    echo "check-doc: cannot write hook '$hook'" >&2
+    return 2
+  fi
+  if ! chmod 755 "$hook" 2>/dev/null; then
+    echo "check-doc: cannot make hook '$hook' executable" >&2
+    return 2
+  fi
+  echo "installed commit-msg hook at $hook"
+  return 0
+}
+
+case $cmd in
+  plan) check_plan "$file"; rc=$? ;;
+  spec) check_spec "$file"; rc=$? ;;
+  report) check_report "$file"; rc=$? ;;
+  commit) check_commit "$file"; rc=$? ;;
+  install-hook) check_install_hook; rc=$? ;;
+esac
+exit $rc
