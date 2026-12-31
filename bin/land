@@ -137,8 +137,25 @@ run_check() { # $1=worktree $2=log
   return "$rc"
 }
 
+stop_before_move() { # $1=reason; report batches that already landed
+  local j already=
+  j=0
+  while [ "$j" -lt "$n" ]; do
+    if [ "${status[$j]:-}" = landed ]; then
+      echo "${branches[$j]}: landed"
+      already="$already ${branches[$j]}"
+    fi
+    j=$((10#$j + 1))
+  done
+  if [ -n "$already" ]; then
+    echo "land: already landed:$already" >&2
+    die "$1; later batches not landed"
+  fi
+  die "$1; nothing landed"
+}
+
 run_batch() { # positional args: indices into branches, in merge order
-  local list="$*" idx b pre merged head tree0 log cur crc okcheck newtip
+  local list="$*" idx b pre merged head tree0 log cur crc okcheck newtip st branch
   local item i count mid left right
   newtip=$tip
   wtdir=$(mktemp -d) || die "cannot create a temp dir"
@@ -172,7 +189,7 @@ run_batch() { # positional args: indices into branches, in merge order
     cur=$(git rev-parse "refs/heads/$target" 2>/dev/null) || cur=
     if [ "$cur" != "$newtip" ]; then
       drop_wt
-      die "target branch $target moved during the check; nothing landed"
+      stop_before_move "target branch $target moved during the check"
     fi
   fi
   okcheck=0
@@ -184,8 +201,13 @@ run_batch() { # positional args: indices into branches, in merge order
   fi
   if [ "$okcheck" = 1 ]; then
     if [ "$dry" = 0 ]; then
-      git update-ref "refs/heads/$target" "$head" "$newtip" >/dev/null 2>&1 || { drop_wt; die "target branch $target moved during the check; nothing landed"; }
-      git reset --hard -q >/dev/null 2>&1 || { drop_wt; die "cannot update the target worktree"; }
+      cur=$(git rev-parse "refs/heads/$target" 2>/dev/null) || cur=
+      [ "$cur" = "$newtip" ] || { drop_wt; stop_before_move "target branch $target moved during the check"; }
+      branch=$(git symbolic-ref --quiet --short HEAD 2>/dev/null) || branch=
+      [ "$branch" = "$target" ] || { drop_wt; stop_before_move "HEAD is no longer target branch $target"; }
+      st=$(git status --porcelain 2>/dev/null) || { drop_wt; stop_before_move "cannot read the worktree status"; }
+      [ -z "$st" ] || { drop_wt; stop_before_move "worktree is no longer clean (dirty); target $target not moved"; }
+      git merge --ff-only -q "$head" >/dev/null 2>&1 || { drop_wt; stop_before_move "cannot fast-forward $target to the tested commit"; }
     fi
     tip=$head
     for idx in $merged; do status[$idx]='landed'; done

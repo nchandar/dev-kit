@@ -189,6 +189,70 @@ ok "target moved: exit 2 and external tip kept" '[ "$rc" -eq 2 ] && [ "$(git rev
 ok "target moved: message names moved target" 'printf "%s" "$err" | grep -qi moved'
 ok "target moved: lock and throwaway worktree removed" '[ ! -L .git/land.lock ] && [ ! -e .git/land.lock ] && [ "$(git worktree list --porcelain | grep -c "^worktree ")" -eq 1 ]'
 
+# --- edit during check: target worktree no longer clean stops with exit 2, keeps edit, lands nothing
+newrepo
+newbr ed ed.txt edited
+mkcheck "$root/late.sh" 'echo check-ok
+: > "$LAND_MARK"
+n=0
+while [ ! -f "$LAND_RELEASE" ] && [ "$n" -lt 400 ]; do sleep 0.05; n=$((n+1)); done # sleep-ok: bounded poll for the test release file
+echo done'
+export LAND_MARK="$root/late-mark" LAND_RELEASE="$root/late-release"
+rm -f "$LAND_MARK" "$LAND_RELEASE"
+"$land" --check "$root/late.sh" ed >"$root/late.out" 2>"$root/late.err" & bgp=$!
+n=0; while [ ! -s "$LAND_MARK" ] && [ "$n" -lt 200 ]; do sleep 0.05; n=$((n+1)); done # sleep-ok: bounded poll until the fake check starts
+printf 'user edit\n' >> file.txt
+: > "$LAND_RELEASE"
+wait "$bgp"; lrc=$?; bgp=
+ok "late dirty worktree: exit 2, nothing landed, edit kept" '[ "$lrc" -eq 2 ] && [ "$(git rev-parse topic)" = "$base" ] && [ ! -e ed.txt ] && [ "$(sed -n 1p file.txt)" = base ] && [ "$(sed -n 2p file.txt)" = "user edit" ]'
+ok "late dirty worktree: message says dirty, lock and throwaway worktree removed" 'printf "%s" "$(cat "$root/late.err")" | grep -qi dirty && [ ! -L .git/land.lock ] && [ ! -e .git/land.lock ] && [ "$(git worktree list --porcelain | grep -c "^worktree ")" -eq 1 ]'
+
+# --- untracked file during check is also dirty
+newrepo
+newbr un un.txt one
+export LAND_MARK="$root/un-mark" LAND_RELEASE="$root/un-release"
+rm -f "$LAND_MARK" "$LAND_RELEASE"
+"$land" --check "$root/late.sh" un >"$root/un.out" 2>"$root/un.err" & bgp=$!
+n=0; while [ ! -s "$LAND_MARK" ] && [ "$n" -lt 200 ]; do sleep 0.05; n=$((n+1)); done # sleep-ok: bounded poll until the fake check starts
+: > stray.txt
+: > "$LAND_RELEASE"
+wait "$bgp"; urc=$?; bgp=
+ok "late untracked file: exit 2, nothing landed, stray kept" '[ "$urc" -eq 2 ] && [ "$(git rev-parse topic)" = "$base" ] && [ ! -e un.txt ] && [ -f stray.txt ] && printf "%s" "$(cat "$root/un.err")" | grep -qi dirty && [ ! -L .git/land.lock ] && [ ! -e .git/land.lock ]'
+
+# --- HEAD no longer the target branch during check stops with exit 2, lands nothing
+newrepo
+newbr hd hd.txt moved
+export LAND_MARK="$root/hd-mark" LAND_RELEASE="$root/hd-release"
+rm -f "$LAND_MARK" "$LAND_RELEASE"
+"$land" --check "$root/late.sh" hd >"$root/hd.out" 2>"$root/hd.err" & bgp=$!
+n=0; while [ ! -s "$LAND_MARK" ] && [ "$n" -lt 200 ]; do sleep 0.05; n=$((n+1)); done # sleep-ok: bounded poll until the fake check starts
+git checkout -q -b outsider
+: > "$LAND_RELEASE"
+wait "$bgp"; hrc=$?; bgp=
+ok "HEAD moved: exit 2, nothing landed, branch and worktree kept" '[ "$hrc" -eq 2 ] && [ "$(git rev-parse topic)" = "$base" ] && [ "$(git symbolic-ref --short HEAD)" = outsider ] && [ ! -e hd.txt ] && [ "$(cat file.txt)" = base ]'
+ok "HEAD moved: message names HEAD and target, lock and throwaway worktree removed" 'printf "%s" "$(cat "$root/hd.err")" | grep -qi "HEAD" && printf "%s" "$(cat "$root/hd.err")" | grep -q "$mainbr" && [ ! -L .git/land.lock ] && [ ! -e .git/land.lock ] && [ "$(git worktree list --porcelain | grep -c "^worktree ")" -eq 1 ]'
+
+# --- batch that already landed stays landed and is named when a later batch stops
+newrepo
+newbr la1 la1.txt one
+newbr lb1 lb1.txt two
+mkcheck "$root/latebatch.sh" 'echo check-ok
+if [ -e lb1.txt ]; then
+  : > "$LAND_MARK"
+  n=0
+  while [ ! -f "$LAND_RELEASE" ] && [ "$n" -lt 400 ]; do sleep 0.05; n=$((n+1)); done # sleep-ok: bounded poll for the test release file
+fi
+echo done'
+export LAND_MARK="$root/batch-mark" LAND_RELEASE="$root/batch-release"
+rm -f "$LAND_MARK" "$LAND_RELEASE"
+"$land" --batch 1 --check "$root/latebatch.sh" la1 lb1 >"$root/batch.out" 2>"$root/batch.err" & bgp=$!
+n=0; while [ ! -s "$LAND_MARK" ] && [ "$n" -lt 200 ]; do sleep 0.05; n=$((n+1)); done # sleep-ok: bounded poll until the fake check starts
+printf 'user edit\n' >> file.txt
+: > "$LAND_RELEASE"
+wait "$bgp"; brc=$?; bgp=
+ok "late dirty after landed batch: exit 2, first stays landed, second not, edit kept" '[ "$brc" -eq 2 ] && git merge-base --is-ancestor refs/heads/la1 topic && ! git merge-base --is-ancestor refs/heads/lb1 topic && [ -f la1.txt ] && [ ! -e lb1.txt ] && [ "$(sed -n 2p file.txt)" = "user edit" ]'
+ok "late dirty after landed batch: output says la1 landed, not lb1, cleanup done" '[ "$brc" -eq 2 ] && printf "%s" "$(cat "$root/batch.out")" | grep -q "^la1: landed$" && ! printf "%s" "$(cat "$root/batch.out")" | grep -q "^lb1: landed$" && [ ! -L .git/land.lock ] && [ ! -e .git/land.lock ] && [ "$(git worktree list --porcelain | grep -c "^worktree ")" -eq 1 ]'
+
 # --- lock: refuse while live, take over when dead
 newrepo
 newbr la la.txt a
