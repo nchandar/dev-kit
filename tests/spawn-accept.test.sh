@@ -20,7 +20,7 @@ cat > "$t/fake" <<'F'
 echo $$ > "$DEVKIT_DIR/fakepid.${FAKE_ID:-x}"
 [ -z "${FAKE_HOLD:-}" ] || while [ -e "$FAKE_HOLD" ]; do sleep 0.05; done # sleep-ok: bounded poll until the test releases the stub
 sleep "${FAKE_SLEEP:-0}"
-[ -n "${FAKE_NOHANDOFF:-}" ] || printf 'stub handoff, exit 0\n## Checklist\n- [x] 1. done\n' > "$2"
+[ -n "${FAKE_NOHANDOFF:-}" ] || printf 'stub handoff, 1 passed\n## Checklist\n- [x] 1. done\n' > "$2"
 F
 chmod +x "$t/fake"; export DEVKIT_FAKE="$t/fake"
 

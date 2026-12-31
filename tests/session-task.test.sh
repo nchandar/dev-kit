@@ -57,7 +57,7 @@ rm -f "$TD/run/g1.status"
 
 mkdir -p "$TD/wt"
 git worktree add -q "$TD/wt/w1" -b "devkit/$T-w1"
-echo "done 0 100" > "$TD/run/w1.status"; echo "r, exit 0" > "$TD/handoffs/w1.md"
+echo "done 0 100" > "$TD/run/w1.status"; echo "r, 1 passed" > "$TD/handoffs/w1.md"
 "$ledger" -t "$T" accept "w1 accepted" "checked" "" pass 2>/dev/null
 out=$(env -u DEVKIT_TASK CLAUDE_CODE_SESSION_ID=$S1 "$spawn" --prune 2>&1); rc=$?
 ok "spawn --prune: acts on the pointed task (dry run)"    '[ $rc -eq 0 ] && printf "%s\n" "$out" | grep -q "^w1  remove"'
@@ -112,7 +112,7 @@ call() { # sid tool -> runs the tool with DEVKIT_TASK unset unless the caller ex
 TOOLS="run state learn ledger reconcile prune views"
 mk() { # session slug -> task id, with a worktree worker, a tab file and a worker status for the tools to see
   local id d; id=$(CLAUDE_CODE_SESSION_ID=$1 "$ledger" start "$2" x); d="$DEVKIT_DIR/tasks/$id"
-  mkdir -p "$d/run" "$d/wt" "$d/handoffs"; echo "r, exit 0" > "$d/handoffs/w-$2.md"; git worktree add -q "$d/wt/w-$2" -b "devkit/$id-w-$2"
+  mkdir -p "$d/run" "$d/wt" "$d/handoffs"; echo "r, 1 passed" > "$d/handoffs/w-$2.md"; git worktree add -q "$d/wt/w-$2" -b "devkit/$id-w-$2"
   echo "done 0 100" > "$d/run/w-$2.status"; "$ledger" -t "$id" accept "w-$2 accepted" "checked" "" pass 2>/dev/null
   echo "tab-$2" > "$d/run/v-$2.tab"; echo "running $$ 100" > "$d/run/g-$2.status"
   printf -- '- [ ] lesson %s | scope: general | ref: tests/session-task.test.sh:1\n' "$2" >> "$d/state.md"
