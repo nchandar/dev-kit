@@ -1,0 +1,332 @@
+#!/usr/bin/env bash
+# Plant one bug at a time in changed bash lines and report the bugs no test notices.
+#   mutate [--base REF] [--max N] [--seed N] [--jobs N] [--full] [--strict]
+# Base defaults to `bin/verify base-commit`. Changed lines include uncommitted and untracked files.
+# Mutates bash files (.sh or bash/sh shebang) outside tests/. A red baseline exits 2.
+# Output: one survivor line per uncaught mutant (file:line, before, after), then "N planted, K survived".
+# Exit 0 even with survivors, 1 with --strict and survivors, 2 when it could not run.
+# DEVKIT_MUTATE_TIMEOUT is the per-suite time limit in seconds (default 240).
+set -u
+here=$(cd "$(dirname "$0")" && pwd)
+die() { echo "mutate: $*" >&2; exit 2; }
+usage() { die "usage: bin/mutate [--base REF] [--max N] [--seed N] [--jobs N] [--full] [--strict]"; }
+
+base= max=20 seed=0 jobs=3 full=0 strict=0
+while [ $# -gt 0 ]; do
+  case $1 in
+    --base) [ $# -ge 2 ] || usage; base=$2; shift 2;;
+    --max) [ $# -ge 2 ] || usage; max=$2; shift 2;;
+    --seed) [ $# -ge 2 ] || usage; seed=$2; shift 2;;
+    --jobs) [ $# -ge 2 ] || usage; jobs=$2; shift 2;;
+    --full) full=1; shift;;
+    --strict) strict=1; shift;;
+    -h|--help) usage;;
+    *) usage;;
+  esac
+done
+case $max in ''|*[!0-9]*) die "--max needs a non-negative integer";; esac
+case $seed in ''|*[!0-9]*) die "--seed needs a non-negative integer";; esac
+case $jobs in ''|*[!0-9]*|0) die "--jobs needs a positive integer";; esac
+max=$((10#$max)); seed=$((10#$seed)); jobs=$((10#$jobs))
+timeout=${DEVKIT_MUTATE_TIMEOUT:-240}
+case $timeout in ''|*[!0-9]*|0) die "DEVKIT_MUTATE_TIMEOUT must be a positive integer";; esac
+timeout=$((10#$timeout))
+tick=0.05
+
+root=$(git rev-parse --show-toplevel 2>/dev/null) || die "not inside a git repo"
+cd "$root" || die "cannot enter $root"
+if [ -z "$base" ]; then
+  [ -x "$here/verify" ] || die "bin/verify not found beside bin/mutate"
+  base=$("$here/verify" base-commit 2>/dev/null) || die "cannot resolve base via bin/verify base-commit (pass --base REF)"
+  [ -n "$base" ] || die "cannot resolve base via bin/verify base-commit (pass --base REF)"
+fi
+base_sha=$(git rev-parse -q --verify "$base^{commit}" 2>/dev/null) || die "unknown base ref: $base"
+
+# A filtered copy of the environment: no caller task, session or view variables leak into suites.
+unset_list=
+for v in $(compgen -e 2>/dev/null); do
+  case $v in DEVKIT_*|CLAUDE*|REX*|HERDR*) unset_list="$unset_list $v";; esac
+done
+
+work=$(mktemp -d) || die "cannot create temp dir"
+mkdir -p "$work/meta" "$work/res" "$work/pg" "$work/wd" "$work/stop" "$work/fired" "$work/log" "$work/clones" "$work/hm"
+pids_file="$work/pids"; : > "$pids_file"
+cleanup() {
+  local f p
+  if [ -f "$pids_file" ]; then
+    while IFS= read -r p; do [ -n "$p" ] && kill -KILL "$p" 2>/dev/null; done < "$pids_file"
+  fi
+  for f in "$work"/pg/*; do [ -f "$f" ] || continue; p=$(cat "$f" 2>/dev/null); [ -n "$p" ] && kill -KILL -- "-$p" 2>/dev/null; done
+  for f in "$work"/wd/*; do [ -f "$f" ] || continue; p=$(cat "$f" 2>/dev/null); [ -n "$p" ] && kill -KILL "$p" 2>/dev/null; done
+  rm -rf "$work"
+}
+interrupted() { trap '' INT TERM; trap - EXIT; cleanup; exit "$1"; }
+trap cleanup EXIT
+trap 'interrupted 143' TERM
+trap 'interrupted 130' INT
+
+idx="$work/index"
+GIT_INDEX_FILE="$idx" git -C "$root" add -A >/dev/null 2>&1 || die "cannot snapshot the working tree"
+GIT_INDEX_FILE="$idx" git -C "$root" -c core.quotePath=false diff --cached --unified=0 --no-renames --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ "$base_sha" > "$work/diff" 2> "$work/diff.err" \
+  || die "cannot diff against $base: $(cat "$work/diff.err")"
+GIT_INDEX_FILE="$idx" git -C "$root" -c core.quotePath=false diff --cached --name-only -z HEAD > "$work/wtlist" 2>/dev/null \
+  || die "cannot read working tree state"
+
+perl - "$work/diff" "$root" "$seed" "$max" "$work/meta" "$work/count" "$work/shellfiles" > "$work/gen.out" 2> "$work/gen.err" <<'PERL'
+use strict; use warnings;
+my ($difff, $root, $seed, $max, $metadir, $countf, $shellf) = @ARGV;
+open my $df, '<', $difff or die "open diff: $!";
+my %lines; my ($cur, $in_hunk, $old_rem, $new_rem) = (undef, 0, 0, 0);
+while (my $l = <$df>) {
+  $l =~ s/\r?\n\z//;
+  if ($in_hunk) {
+    if ($l =~ /^\+/) { $new_rem--; }
+    elsif ($l =~ /^-/) { $old_rem--; }
+    elsif ($l =~ /^ /) { $old_rem--; $new_rem--; }
+    if ($old_rem <= 0 && $new_rem <= 0) { $in_hunk = 0; }
+    next;
+  }
+  if ($l =~ /^\+\+\+ (.*)$/) {
+    my $p = $1;
+    if ($p =~ m{^b/}) { $cur = substr($p, 2); $lines{$cur} ||= {}; }
+    else { $cur = undef; }
+  } elsif (defined $cur && $l =~ /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/) {
+    my ($ost, $ocnt, $nst, $ncnt) = ($1, defined $2 ? $2 : 1, $3, defined $4 ? $4 : 1);
+    for (my $k = 0; $k < $ncnt; $k++) { $lines{$cur}{$nst + $k} = 1; }
+    $old_rem = $ocnt; $new_rem = $ncnt;
+    $in_hunk = ($old_rem > 0 || $new_rem > 0) ? 1 : 0;
+  }
+}
+close $df;
+my @OPS = (
+  [' -lt ', ' -ge '], [' -le ', ' -lt '], [' -gt ', ' -ge '], [' -ge ', ' -gt '],
+  [' -eq ', ' -ne '], [' -ne ', ' -eq '], [' && ', ' || '], [' || ', ' && '],
+  ['[ -n ', '[ -z '], ['[ -z ', '[ -n '],
+  ['exit 1', 'exit 0'], ['exit 2', 'exit 0'], ['return 1', 'return 0'],
+  [' == ', ' != '],
+);
+my @cand; my @shell;
+for my $rel (sort keys %lines) {
+  next if $rel =~ m{(^|/)tests/};
+  my $full = "$root/$rel";
+  next unless -f $full;
+  my $bash = ($rel =~ /\.sh$/) ? 1 : 0;
+  if (!$bash) {
+    open my $h, '<', $full or next;
+    my $first = <$h> // '';
+    close $h;
+    $bash = 1 if $first =~ /^#!.*\b(?:bash|sh)\b/;
+  }
+  next unless $bash;
+  push @shell, $rel;
+  open my $fh, '<', $full or next;
+  my @fl = <$fh>;
+  close $fh;
+  for my $n (sort { $a <=> $b } keys %{$lines{$rel}}) {
+    next if $n < 1 || $n > scalar(@fl);
+    my $line = $fl[$n - 1];
+    $line =~ s/\n\z//;
+    next if $line =~ /^\s*#/;
+    next if $line =~ /\brm\b|\bkill\b|mktemp|\btrap\b|\bmv\b|\bcd\b/;
+    my $code = (split / # /, $line, 2)[0];
+    for my $op (@OPS) {
+      my ($pat, $rep) = @$op;
+      my $pos = 0;
+      while (($pos = index($code, $pat, $pos)) >= 0) {
+        my $new = substr($line, 0, $pos) . $rep . substr($line, $pos + length($pat));
+        push @cand, { file => $rel, line => $n, old => $line, new => $new };
+        $pos += length($pat);
+      }
+    }
+  }
+}
+exit 3 unless @shell;
+open my $sfh, '>', $shellf or die "shellfiles: $!";
+print $sfh "$_\n" for @shell;
+close $sfh;
+my $state = $seed & 0x7fffffff;
+for (my $i = $#cand; $i > 0; $i--) {
+  $state = ($state * 1103515245 + 12345) & 0x7fffffff;
+  my $j = $state % ($i + 1);
+  @cand[$i, $j] = @cand[$j, $i];
+}
+splice(@cand, $max) if @cand > $max;
+for my $i (0 .. $#cand) {
+  my $c = $cand[$i];
+  open my $mf, '>', "$metadir/$i" or die "meta $i: $!";
+  print $mf $c->{file}, "\0", $c->{line}, "\0", $c->{old}, "\0", $c->{new}, "\0";
+  close $mf;
+}
+open my $cf, '>', $countf or die "count: $!";
+print $cf scalar(@cand), "\n";
+close $cf;
+exit 0;
+PERL
+gen_rc=$?
+if [ "$gen_rc" -eq 3 ]; then echo "mutate: no changed bash files"; exit 0; fi
+[ "$gen_rc" -eq 0 ] || die "cannot scan changed lines: $(cat "$work/gen.err")"
+count=$(cat "$work/count" 2>/dev/null || echo 0)
+case $count in ''|*[!0-9]*) die "bad mutant count";; esac
+
+suites_for() { # relative path -> suite paths, one per line
+  local rel=$1 base t hits f
+  base=$(basename "$rel"); t="tests/${base%.sh}.test.sh"
+  [ -f "$root/$t" ] && printf '%s\n' "$t"
+  hits=$(cd "$root" && grep -F -l -- "$rel" tests/*.test.sh 2>/dev/null || true)
+  [ -n "$hits" ] || return 0
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    f=${f#./}
+    [ "$f" = "$t" ] && continue
+    [ -f "$root/$f" ] || continue
+    if perl -0777 -e 'my ($p,$f)=@ARGV; open my $h,"<",$f or exit 2; local $/; my $t=<$h>; exit($t =~ /(?<![A-Za-z0-9_.-])\Q$p\E(?![A-Za-z0-9_.-])/ ? 0 : 1)' "$rel" "$root/$f"; then
+      printf '%s\n' "$f"
+    fi
+  done <<< "$hits"
+}
+
+make_clone() { # dest -> clone of repo with working-tree state
+  local dest=$1 p
+  git clone -q --no-hardlinks "$root" "$dest" >/dev/null 2>&1 || return 1
+  git -C "$dest" remote remove origin >/dev/null 2>&1 || true
+  while IFS= read -r -d '' p; do
+    if [ -e "$root/$p" ] || [ -L "$root/$p" ]; then
+      mkdir -p "$dest/$(dirname "$p")" 2>/dev/null || return 1
+      cp -p "$root/$p" "$dest/$p" || return 1
+    else
+      rm -f "$dest/$p"
+    fi
+  done < "$work/wtlist"
+  return 0
+}
+
+run_suite() { # clone suite tag -> exit code (124 on timeout)
+  local cl=$1 suite=$2 tag=$3 log="$work/log/$3"
+  local stop="$work/stop/$tag" fired="$work/fired/$tag" pgf="$work/pg/$tag" wdf="$work/wd/$tag"
+  local home child w rc ticks timed=0
+  rm -f "$stop" "$fired" "$pgf" "$wdf"
+  home=$(mktemp -d "$work/hm/h.XXXXXX") || return 2
+  printf '[user]\n\tname = t\n\temail = t@example.com\n' > "$home/.gitconfig"
+  (
+    cd "$cl" || exit 127
+    [ -z "$unset_list" ] || unset $unset_list
+    export HOME="$home"
+    exec perl -e 'setpgrp(0,0); exec @ARGV or exit 127' -- bash "$suite"
+  ) > "$log" 2>&1 &
+  child=$!
+  printf '%s\n' "$child" > "$pgf"
+  ticks=$((10#$timeout * 20))
+  (
+    n=0
+    while [ ! -f "$stop" ] && [ "$n" -lt "$ticks" ]; do sleep "$tick"; n=$((10#$n + 1)); done
+    [ -f "$stop" ] && exit 0
+    : > "$fired"
+    kill -TERM -- "-$child" 2>/dev/null
+    sleep 1
+    kill -KILL -- "-$child" 2>/dev/null
+  ) >/dev/null 2>&1 &
+  w=$!
+  printf '%s\n' "$w" > "$wdf"
+  wait "$child" 2>/dev/null; rc=$?
+  : > "$stop"
+  wait "$w" 2>/dev/null
+  kill -KILL -- "-$child" 2>/dev/null || true
+  [ -f "$fired" ] && timed=1
+  rm -f "$pgf" "$wdf" "$stop" "$fired" "$home/.gitconfig"
+  rm -rf "$home"
+  [ "$timed" -eq 1 ] && return 124
+  return "$rc"
+}
+
+# Baseline first: a red baseline is exit 2, never a result.
+: > "$work/bsuites"
+while IFS= read -r rel; do
+  [ -n "$rel" ] || continue
+  suites_for "$rel" >> "$work/bsuites"
+done < "$work/shellfiles"
+if [ "$full" -eq 1 ] && [ -f "$root/tests/run-all.sh" ]; then printf 'tests/run-all.sh\n' >> "$work/bsuites"; fi
+sort -u "$work/bsuites" > "$work/bsuites.sorted"
+if [ -s "$work/bsuites.sorted" ]; then
+  make_clone "$work/clones/base" || die "cannot clone working tree for baseline"
+  seq=0
+  while IFS= read -r s; do
+    [ -n "$s" ] || continue
+    seq=$((10#$seq + 1))
+    run_suite "$work/clones/base" "$s" "base.$seq"; rc=$?
+    if [ "$rc" -ne 0 ]; then
+      if [ "$rc" -eq 124 ]; then die "baseline failed: $s (timeout)"; else die "baseline failed: $s"; fi
+    fi
+  done < "$work/bsuites.sorted"
+  rm -rf "$work/clones/base"
+fi
+if [ "$count" -eq 0 ]; then echo "0 planted, 0 survived"; exit 0; fi
+
+run_mutant() { # idx
+  local i=$1 cpath cline cold cnew cl suites s rc caught=0 nosuite=0 seq=0
+  { IFS= read -r -d '' cpath; IFS= read -r -d '' cline; IFS= read -r -d '' cold; IFS= read -r -d '' cnew; } < "$work/meta/$i"
+  cl="$work/clones/m$i"
+  if ! make_clone "$cl"; then echo ERROR > "$work/res/$i"; return; fi
+  if ! perl -e 'my ($f,$n,$old,$new)=@ARGV; open my $h,"<",$f or exit 2; my @l=<$h>; close $h; my $i=$n-1; exit 3 if $i<0 || $i>@l-1; my $raw=$l[$i]; my $nl=($raw =~ /\n\z/) ? "\n" : ""; my $cur=$raw; $cur =~ s/\n\z//; $old =~ s/\n\z//; exit 4 if $cur ne $old; $l[$i]=$new.$nl; open my $o,">",$f or exit 5; print $o @l; close $o;' -- "$cl/$cpath" "$cline" "$cold" "$cnew"; then
+    echo ERROR > "$work/res/$i"; rm -rf "$cl"; return
+  fi
+  if ! bash -n "$cl/$cpath" >/dev/null 2>&1; then
+    echo INVALID > "$work/res/$i"; rm -rf "$cl"; return
+  fi
+  suites=$(suites_for "$cpath")
+  [ -n "$suites" ] || nosuite=1
+  if [ "$nosuite" -eq 0 ]; then
+    while IFS= read -r s; do
+      [ -n "$s" ] || continue
+      seq=$((10#$seq + 1))
+      run_suite "$cl" "$s" "m$i.$seq"; rc=$?
+      if [ "$rc" -ne 0 ]; then caught=1; break; fi
+    done <<< "$suites"
+  fi
+  if [ "$caught" -eq 0 ] && [ "$full" -eq 1 ] && [ -f "$cl/tests/run-all.sh" ]; then
+    seq=$((10#$seq + 1))
+    run_suite "$cl" "tests/run-all.sh" "m$i.$seq"; rc=$?
+    [ "$rc" -ne 0 ] && caught=1
+  fi
+  if [ "$caught" -eq 1 ]; then echo CAUGHT > "$work/res/$i"
+  elif [ "$nosuite" -eq 1 ]; then echo NOSUITE > "$work/res/$i"
+  else echo SURVIVED > "$work/res/$i"; fi
+  rm -rf "$cl"
+}
+
+i=0
+while [ "$i" -lt "$count" ]; do
+  : > "$pids_file"
+  j=0
+  while [ "$j" -lt "$jobs" ] && [ "$i" -lt "$count" ]; do
+    ( trap - EXIT INT TERM; run_mutant "$i" ) &
+    printf '%s\n' "$!" >> "$pids_file"
+    i=$((10#$i + 1)); j=$((10#$j + 1))
+  done
+  wait
+  : > "$pids_file"
+done
+
+planted=0; survived=0; i=0
+while [ "$i" -lt "$count" ]; do
+  st=$(cat "$work/res/$i" 2>/dev/null || true)
+  case $st in
+    INVALID) ;;
+    CAUGHT) planted=$((10#$planted + 1));;
+    SURVIVED|NOSUITE)
+      planted=$((10#$planted + 1)); survived=$((10#$survived + 1))
+      { IFS= read -r -d '' cpath; IFS= read -r -d '' cline; IFS= read -r -d '' cold; IFS= read -r -d '' cnew; } < "$work/meta/$i"
+      dold=$(printf '%s' "$cold" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+      dnew=$(printf '%s' "$cnew" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+      if [ "$st" = NOSUITE ]; then
+        printf '%s:%s\t- %s\t+ %s\tno suite\n' "$cpath" "$cline" "$dold" "$dnew"
+      else
+        printf '%s:%s\t- %s\t+ %s\n' "$cpath" "$cline" "$dold" "$dnew"
+      fi
+      ;;
+    *) die "mutant $i did not finish (${st:-no result})";;
+  esac
+  i=$((10#$i + 1))
+done
+printf '%s planted, %s survived\n' "$planted" "$survived"
+if [ "$strict" -eq 1 ] && [ "$survived" -gt 0 ]; then exit 1; fi
+exit 0
