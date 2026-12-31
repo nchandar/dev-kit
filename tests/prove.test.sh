@@ -146,6 +146,96 @@ ok "merged finding: exit 1 and 2 reports" '[ $rc -eq 1 ] && printf "%s\n" "$out"
 ok "most reports sorts first" '[ -n "$line_shared" ] && [ -n "$line_solo" ] && [ "$line_shared" -lt "$line_solo" ]'
 ok "first matching output line only" 'printf "%s\n" "$out" | grep -Fq "out: MAGIC one" && ! printf "%s\n" "$out" | grep -Fq "MAGIC two"'
 
+# --- merged finding tries each distinct cmd in order until one proves it
+cat > "$reports/retry-a.md" <<'EOF'
+finding: merged retry
+where: file.txt:1
+cmd: false
+shows: hello
+EOF
+cat > "$reports/retry-b.md" <<'EOF'
+finding: merged retry
+where: file.txt:1
+cmd: cat file.txt
+shows: hello
+EOF
+out=$(cd "$repo" && "$prove" "$reports/retry-a.md" "$reports/retry-b.md"); rc=$?
+ok "merged finding tries later distinct cmd" '[ $rc -eq 1 ] && printf "%s\n" "$out" | grep -Fq "2 reports  where: file.txt:1  cmd: cat file.txt  out: hello  title: merged retry"'
+
+cat > "$reports/retry-fail-a.md" <<'EOF'
+finding: three cmds
+where: file.txt:1
+cmd: false
+shows: hello
+EOF
+cat > "$reports/retry-fail-b.md" <<'EOF'
+finding: three cmds
+where: file.txt:1
+cmd: grep -q missing file.txt
+shows: hello
+EOF
+cat > "$reports/retry-fail-c.md" <<'EOF'
+finding: three cmds
+where: file.txt:1
+cmd: cat file.txt
+shows: hello
+EOF
+out=$(cd "$repo" && "$prove" "$reports/retry-fail-a.md" "$reports/retry-fail-b.md" "$reports/retry-fail-c.md"); rc=$?
+ok "merged finding tries all cmds in order until the third proves" '[ $rc -eq 1 ] && printf "%s\n" "$out" | grep -Fq "3 reports  where: file.txt:1  cmd: cat file.txt  out: hello  title: three cmds"'
+
+cat > "$reports/retry-allfail-a.md" <<'EOF'
+finding: all fail
+where: file.txt:1
+cmd: false
+shows: hello
+EOF
+cat > "$reports/retry-allfail-b.md" <<'EOF'
+finding: all fail
+where: file.txt:1
+cmd: grep -q missing file.txt
+shows: hello
+EOF
+out=$(cd "$repo" && "$prove" "$reports/retry-allfail-a.md" "$reports/retry-allfail-b.md"); rc=$?
+ok "merged finding with all cmds failing is unproven once" '[ $rc -eq 0 ] && printf "%s\n" "$out" | grep -qx "unproven: 1" && printf "%s\n" "$out" | grep -Fq -- "- all fail"'
+
+cat > "$reports/retry-order-a.md" <<'EOF'
+finding: first proves
+where: file.txt:1
+cmd: head -n 1 file.txt
+shows: hello
+EOF
+cat > "$reports/retry-order-b.md" <<EOF
+finding: later not run
+where: file.txt:1
+cmd: touch "$t/late-marker"; cat file.txt
+shows: hello
+EOF
+rm -f "$t/late-marker"
+out=$(cd "$repo" && "$prove" "$reports/retry-order-a.md" "$reports/retry-order-b.md"); rc=$?
+ok "merged finding stops at the first cmd that proves" '[ $rc -eq 1 ] && printf "%s\n" "$out" | grep -Fq "cmd: head -n 1 file.txt" && [ ! -e "$t/late-marker" ]'
+
+calls="$t/retry-calls"; rm -f "$calls"
+cat > "$reports/retry-dedupe-a.md" <<EOF
+finding: duplicate cmd
+where: file.txt:1
+cmd: sh -c 'echo x >> "$calls"; false'
+shows: hello
+EOF
+cat > "$reports/retry-dedupe-b.md" <<EOF
+finding: duplicate cmd
+where: file.txt:1
+cmd: sh -c 'echo x >> "$calls"; false'
+shows: hello
+EOF
+cat > "$reports/retry-dedupe-c.md" <<'EOF'
+finding: duplicate cmd
+where: file.txt:1
+cmd: cat file.txt
+shows: hello
+EOF
+out=$(cd "$repo" && "$prove" "$reports/retry-dedupe-a.md" "$reports/retry-dedupe-b.md" "$reports/retry-dedupe-c.md"); rc=$?
+ok "merged finding runs each distinct cmd once" '[ $rc -eq 1 ] && [ "$(wc -l < "$calls" | tr -d " ")" -eq 1 ] && printf "%s\n" "$out" | grep -Fq "3 reports  where: file.txt:1  cmd: cat file.txt"'
+
 # --- fixed string matching
 cat > "$reports/fixed.md" <<'EOF'
 finding: dot is literal
@@ -241,6 +331,34 @@ ok "separate clones per command" '[ $rc -eq 1 ] && printf "%s\n" "$out" | grep -
 ok "real checkout file unchanged" '[ "$(cat "$repo2/file.txt")" = "dirty-value" ] && [ "$(cat "$repo2/untracked.txt")" = "untracked-value" ]'
 ok "real checkout gets no clone files" '[ ! -e "$repo2/new.txt" ] && [ ! -e "$repo2/changed" ]'
 ok "real checkout status unchanged" 'git -C "$repo2" status --porcelain | grep -q "staged.txt" && git -C "$repo2" status --porcelain | grep -q "gone.txt"'
+
+# --- clone cannot reach the real repo: no origin remote, no hard-linked objects
+cat > "$reports/remote.md" <<'EOF'
+finding: clone has no origin
+where: file.txt:1
+cmd: sh -c 'test -z "$(git remote)" && test -z "$(git config --local --get-regexp "^remote\." || true)" && cat file.txt'
+shows: hello
+EOF
+out=$(cd "$repo" && env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 "$prove" "$reports/remote.md"); rc=$?
+ok "clone has no origin remote" '[ $rc -eq 1 ] && printf "%s\n" "$out" | grep -Fq "out: hello"'
+
+cat > "$reports/push.md" <<'EOF'
+finding: push cannot reach real repo
+where: file.txt:1
+cmd: sh -c 'git push -q origin HEAD:refs/heads/evil 2>/dev/null || true; cat file.txt'
+shows: hello
+EOF
+out=$(cd "$repo" && env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 "$prove" "$reports/push.md"); rc=$?
+ok "clone push cannot create a branch in the real repo" '[ $rc -eq 1 ] && ! git -C "$repo" show-ref --verify --quiet refs/heads/evil'
+
+cat > "$reports/links.md" <<EOF
+finding: objects not hardlinked
+where: file.txt:1
+cmd: sh -c 'p=\$(find .git/objects -type f | head -1); test -n "\$p" && test ! -e .git/objects/info/alternates && ! [ "\$p" -ef "$repo/\$p" ] && cat file.txt'
+shows: hello
+EOF
+out=$(cd "$repo" && "$prove" "$reports/links.md"); rc=$?
+ok "clone object files are not hard-linked to the real repo" '[ $rc -eq 1 ] && printf "%s\n" "$out" | grep -Fq "out: hello"'
 
 # --- clean env, temp HOME, stdin closed
 cat > "$reports/env.md" <<EOF
