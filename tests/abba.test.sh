@@ -190,4 +190,9 @@ remotes="$t/remotes.marker"
 "$abba" --pairs 1 --max-slowdown 100000 --base "$first" -- sh -c 'r=$(git config --local --get-regexp "^remote[.]" || true); echo "${PWD##*/} ${r:-none}" >> "$1"' _ "$remotes" >/dev/null 2>&1; rc=$?
 ok "clones have no remote: A and B local config report none" '[ $rc -eq 0 ] && [ "$(sort -u "$remotes" | tr "\n" " ")" = "A none B none " ]'
 
+# --- too few runs cannot show a difference, whatever the numbers say
+printf 'A 1.0\nA 1.0\nB 2.0\nB 2.0\n' > "$t/few"
+out=$("$abba" --stats-file "$t/few" 2>&1); rc=$?
+ok "two runs per side: no measurable difference, exit 0" '[ $rc -eq 0 ] && echo "$out" | grep -q "verdict: no measurable difference"'
+
 echo "$pass passed, $fail failed"; [ $fail -eq 0 ]

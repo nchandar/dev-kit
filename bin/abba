@@ -3,7 +3,7 @@
 # Usage: bin/abba [--pairs N] [--max-slowdown PCT] --base REF -- CMD...
 #   Defaults: 6 pairs (N timed runs per side), 10 percent. Alternating order ABBA spreads noise.
 #   Exit 1 only when B is slower by more than PCT and the slower lower quartile is above the
-#   faster upper quartile; 0 otherwise; 2 on usage error or a failed run.
+#   faster upper quartile (needs 3 pairs or more); 0 otherwise; 2 on usage error or a failed run.
 #   Hidden for tests: --stats-file FILE reads "A seconds" / "B seconds" lines instead of running.
 set -u
 pairs=6; limit=10; base=; stats_file=
@@ -72,7 +72,8 @@ report_stats() { # stats_file max_slowdown_pct
     my ($qa1, $qa3) = $quartiles->(@A);
     my ($qb1, $qb3) = $quartiles->(@B);
     my $slower = "";
-    if ($mb > $ma) { $slower = "B" if $qb1 > $qa3; }
+    if (@A < 3) {} # one or two runs have no spread to compare against
+    elsif ($mb > $ma) { $slower = "B" if $qb1 > $qa3; }
     elsif ($ma > $mb) { $slower = "A" if $qa1 > $qb3; }
     my $verdict = $slower eq "" ? "no measurable difference" : $slower eq "B" ? "slower" : "faster";
     my $pct = $ma == 0 ? 0 : 100 * ($mb - $ma) / $ma;
