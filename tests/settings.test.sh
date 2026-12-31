@@ -519,6 +519,9 @@ ok "test opencode prints ok without a model flag" '[ $rc -eq 0 ] && [ "$out" = o
 ok "test failure exits 1 and prints FAIL with the first error line" '[ $rc -eq 1 ] && [ "$out" = "FAIL first error line" ]'
 : > "$tlog"; out=$(cd "$r" && env PATH="$tbin:$PATH" FAKE_LOG="$tlog" "$f" test claude:quietexit); rc=$?
 ok "a silent nonzero CLI fails with exit code" '[ $rc -eq 1 ] && [ "$out" = "FAIL exit 3" ]'
+tokbin="$t/tokbin"; mkdir -p "$tokbin"; printf '#!/usr/bin/env bash\necho "invalid token, look it up"\n' > "$tokbin/claude"; chmod +x "$tokbin/claude"
+out=$(cd "$r" && env PATH="$tokbin:$PATH" "$f" test claude); rc=$?
+ok "an answer that only contains the letters ok inside a word fails" '[ $rc -eq 1 ] && [ "$out" = "FAIL invalid token, look it up" ]'
 runf "$r" "$f" test a b
 ok "test with two arguments exits 2" '[ $rc -eq 2 ]'
 runf "$r" "$f" test bogus

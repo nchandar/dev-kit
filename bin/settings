@@ -581,7 +581,7 @@ probe_choice() { # cli model -> PR_MSG PR_RC; one tiny headless call from an emp
   run_bounded "$ttimeout" "$out" "$err" "$wd" "${args[@]}"; rc=$?
   if [ "$rc" -eq 124 ]; then
     PR_MSG="FAIL timed out after ${ttimeout}s"
-  elif [ "$rc" -eq 0 ] && grep -qi 'ok' "$out" 2>/dev/null; then
+  elif [ "$rc" -eq 0 ] && grep -qiw 'ok' "$out" 2>/dev/null; then
     PR_MSG=ok; PR_RC=0
   elif [ "$rc" -eq 0 ]; then
     first=$(first_line "$out" "$err") || first=
