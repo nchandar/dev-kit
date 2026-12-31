@@ -111,6 +111,12 @@ printf '# spec\nGoal: g\nNon-goals: n\nAcceptance: a\n' > "$t/s.md"
 expect_msg "spec without requirements fails" 1 "requirements" spec "$t/s.md"
 printf '# spec\nGoal: g\nNon-goals: n\nRequirements: r\n' > "$t/s.md"
 expect_msg "spec without acceptance fails" 1 "acceptance" spec "$t/s.md"
+mkdir -p "$t/dash"
+printf '# spec\nGoal: g\nNon-goals: n\nRequirements: r\nAcceptance: a\n' > "$t/dash/-s.md"
+out=$(cd "$t/dash" && "$doc" spec -s.md 2>&1); rc=$?
+ok "spec file named -s.md passes" '[ "$rc" -eq 0 ] && [ -z "$out" ]'
+out=$(cd "$t/dash" && "$doc" spec ./-s.md 2>&1); rc=$?
+ok "spec file named ./-s.md still passes" '[ "$rc" -eq 0 ]'
 
 # --- report
 mkreport() { # file extra-answer-line evidence-line open-heading
@@ -149,6 +155,12 @@ expect_msg "report without options heading fails" 1 "Options" report "$t/r2.md"
 mkreport "$t/r.md" "" "- bin/check-doc:12"
 sed 's/^## Build handoff$/## Handoff/' "$t/r.md" > "$t/r2.md"
 expect_msg "report without Build handoff heading fails" 1 "Build handoff" report "$t/r2.md"
+mkreport "$t/dash/-" "" "- bin/check-doc:12"
+out=$(cd "$t/dash" && "$doc" report - </dev/null 2>&1); rc=$?
+ok "report file named - is read from disk, not stdin" '[ "$rc" -eq 0 ]'
+mkreport "$t/dash/-r.md" "" "- bin/check-doc:12"
+out=$(cd "$t/dash" && "$doc" report -r.md </dev/null 2>&1); rc=$?
+ok "report file named -r.md passes" '[ "$rc" -eq 0 ]'
 
 # --- commit
 badtypes=""
@@ -177,8 +189,18 @@ printf '# only a comment\n\n' > "$t/msg"; expect_msg "message without a subject 
 printf '# Please enter\n\nfeat: good\n' > "$t/msg"; expect "comment lines are ignored" 0 commit "$t/msg"
 printf 'feat: good\n# Co-Authored-By: Claude <x@example.com>\n' > "$t/msg"
 expect "commented AI credit is ignored" 0 commit "$t/msg"
+printf 'feat: good\n\n # Co-Authored-By: Claude <x@example.com>\n' > "$t/msg"
+expect_msg "indented # Co-Authored-By is not a comment and is rejected" 1 "Co-Authored-By" commit "$t/msg"
+printf 'feat: good\n\n\t# Generated with OpenAI\n' > "$t/msg"
+expect_msg "tab-indented # Generated with is not a comment and is rejected" 1 "Generated with" commit "$t/msg"
+printf 'feat: good\n\n # Generated with OpenAI\n' > "$t/msg"
+expect_msg "space-indented # Generated with is rejected" 1 "Generated with" commit "$t/msg"
+printf 'feat: good\n\n  ## Co-Authored-By: Claude <x@example.com>\n' > "$t/msg"
+expect_msg "indented double-hash Co-Authored-By is rejected" 1 "Co-Authored-By" commit "$t/msg"
 printf 'feat: good\n# ------------------------ >8 ------------------------\nCo-Authored-By: Claude <x@example.com>\nGenerated with OpenAI\n' > "$t/msg"
 expect "lines after the scissors line are ignored" 0 commit "$t/msg"
+printf 'feat: good\n # ------------------------ >8 ------------------------\nCo-Authored-By: Claude <x@example.com>\n' > "$t/msg"
+expect_msg "indented scissors line does not hide an AI credit" 1 "Co-Authored-By" commit "$t/msg"
 printf 'feat: good\n\nCo-Authored-By: Jane Doe <jane@example.com>\n' > "$t/msg"
 expect "a human co-author passes" 0 commit "$t/msg"
 printf 'feat: good\n\nGenerated with care\n' > "$t/msg"

@@ -252,6 +252,40 @@ int_case TERM term
 ok "TERM stops mutate and removes its clones" '[ $i_started -eq 1 ] && [ $i_rc -eq 143 ] && [ "$i_left" = 0 ]'
 ok "TERM stops the suite and its child" '[ -n "$i_spid" ] && ! kill -0 "$i_spid" 2>/dev/null && [ -n "$i_cpid" ] && ! kill -0 "$i_cpid" 2>/dev/null'
 
+# --- INT and TERM stop a job's clone process group
+d="$t/sigclone"; repo "$d"
+printf 'base\n' > "$d/README.md"; commit_repo "$d" init
+printf '#!/usr/bin/env bash\nif [ "$1" -eq 1 ]; then echo one; fi\n' > "$d/bin/foo"; chmod +x "$d/bin/foo"
+stubdir="$t/gitstub"; mkdir -p "$stubdir"
+realgit=$(command -v git)
+cat > "$stubdir/git" <<EOF
+#!/usr/bin/env bash
+if [ "\${1:-}" = clone ]; then
+  echo \$\$ > "\$CLONE_PID_FILE"
+  echo 1 >> "\$CLONE_COUNT_FILE"
+  exec sleep 30 # sleep-ok: fixture stub, killed by signal under test
+fi
+exec "$realgit" "\$@"
+EOF
+chmod +x "$stubdir/git"
+for sig in TERM INT; do
+  pidf="$t/clone.$sig.pid"; cntf="$t/clone.$sig.count"; rm -f "$pidf" "$cntf"
+  case $sig in TERM) want=143;; INT) want=130;; esac
+  ( cd "$d" || exit 1; PATH="$stubdir:$PATH" CLONE_PID_FILE="$pidf" CLONE_COUNT_FILE="$cntf" exec perl -e '$SIG{INT}="DEFAULT"; $SIG{TERM}="DEFAULT"; exec @ARGV' -- "$mutate" --base HEAD --max 1 --jobs 1 ) > "$t/clone.$sig.out" 2>&1 &
+  mpid=$!
+  n=0
+  while [ ! -s "$pidf" ] && [ "$n" -lt 200 ]; do sleep "$poll"; n=$((n+1)); done
+  cpid=$(cat "$pidf" 2>/dev/null || :)
+  started=0; [ -n "$cpid" ] && kill -0 "$cpid" 2>/dev/null && started=1
+  kill -"$sig" "$mpid" 2>/dev/null
+  wait "$mpid" 2>/dev/null; mrc=$?
+  n=0
+  while [ -n "$cpid" ] && kill -0 "$cpid" 2>/dev/null && [ "$n" -lt 40 ]; do sleep "$poll"; n=$((n+1)); done
+  alive=0; [ -n "$cpid" ] && kill -0 "$cpid" 2>/dev/null && alive=1
+  [ "$alive" -eq 1 ] && kill -KILL "$cpid" 2>/dev/null
+  ok "$sig during clone stops the job process group" '[ "$started" -eq 1 ] && [ "$mrc" -eq "$want" ] && [ "$alive" -eq 0 ]'
+done
+
 # --- "exit 1" inside "exit 127" is not a planted bug
 d="$t/exit127"; mkcalc "$d" '#!/usr/bin/env bash
 command -v bash >/dev/null || exit 127

@@ -137,6 +137,14 @@ for tag in A B; do
   if [ -s "$work/crosstests/$tag" ]; then
     xargs -0 git -C "$cl" checkout -q "$other_sha" -- < "$work/crosstests/$tag" >/dev/null 2>&1 || die "cannot copy cross tests for $branch"
   fi
+  for tsrc in "$other_sha" "$base_sha"; do
+    git -C "$root" ls-tree -r --name-only -z "$tsrc" -- tests/ > "$work/crosstests/names.$tag" || die "cannot list cross tests for $branch"
+    while IFS= read -r -d '' tpath; do
+      if [ ! -e "$cl/$tpath" ] && [ ! -L "$cl/$tpath" ]; then
+        git -C "$cl" checkout -q "$tsrc" -- "$tpath" >/dev/null 2>&1 || die "cannot restore cross test for $branch"
+      fi
+    done < "$work/crosstests/names.$tag"
+  done
   run_proc "$cl" "cross.$tag" bash -c "$check_cmd"
   if [ "$?" -eq 0 ]; then echo pass > "$work/res/cross.$tag"; else echo fail > "$work/res/cross.$tag"; fi
 

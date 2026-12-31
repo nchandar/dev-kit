@@ -83,6 +83,26 @@ ok "malformed: count 5" 'printf "%s\n" "$out" | grep -qx "malformed: 5"'
 ok "malformed: titles listed" 'printf "%s\n" "$out" | grep -Fq -- "- missing shows" && printf "%s\n" "$out" | grep -Fq -- "- echo trick" && printf "%s\n" "$out" | grep -Fq -- "- missing cmd" && printf "%s\n" "$out" | grep -Fq -- "- missing where"'
 ok "malformed: never proven" '! printf "%s\n" "$out" | grep -Fq "where: file.txt:1"'
 
+# --- report names starting with a dash are files, not stdin or options
+cat > "$repo/-" <<'EOF'
+finding: dash report
+where: file.txt:1
+cmd: cat file.txt
+shows: hello
+EOF
+out=$(cd "$repo" && "$prove" -- - </dev/null); rc=$?
+ok "report file named - is read from disk, not stdin" '[ "$rc" -eq 1 ] && printf "%s\n" "$out" | grep -Fq "title: dash report"'
+rm -f "$repo/-"
+cat > "$repo/-s.md" <<'EOF'
+finding: dash s report
+where: file.txt:1
+cmd: cat file.txt
+shows: hello
+EOF
+out=$(cd "$repo" && "$prove" -- -s.md </dev/null); rc=$?
+ok "report file named -s.md after -- is read from disk" '[ "$rc" -eq 1 ] && printf "%s\n" "$out" | grep -Fq "title: dash s report"'
+rm -f "$repo/-s.md"
+
 # --- fenced blocks are ignored
 cat > "$reports/fences.md" <<'EOF'
 prose before

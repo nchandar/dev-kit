@@ -34,6 +34,7 @@ load() {
   [ -f "$F" ] || return 0
   local ln=0 line a b c d e n
   while IFS= read -r line || [ -n "$line" ]; do
+    line=${line%$'\r'}
     ln=$((ln+1)) # pitfall-ok: decimal-arith internal counter
     a=; b=; c=; d=; e=
     IFS=$' \t' read -r a b c d e <<< "$line" || true
