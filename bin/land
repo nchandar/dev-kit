@@ -1,0 +1,306 @@
+#!/usr/bin/env bash
+# Land finished branches onto the branch checked out in this worktree, tested in throwaway merge batches.
+# Usage: bin/land [--batch N] [--check CMD] [--dry-run] BRANCH...
+# Defaults: batch 3, check tests/run-all.sh. Never pushes and never deletes a branch.
+# Each batch merges in order with --no-ff and "merge: <branch>" in a throwaway worktree, runs the check there,
+# and moves the target only if its tip is unchanged and the tested tree is exactly what lands. A failed batch
+# splits in half until the bad branch is alone; conflicts bounce only the conflicting branch.
+# Exit 0 all landed, 1 some bounced, 2 could not run.
+set -u
+die() { echo "land: $*" >&2; exit 2; }
+usage() { echo "usage: land [--batch N] [--check CMD] [--dry-run] BRANCH..." >&2; exit 2; }
+
+batch=3; check='tests/run-all.sh'; dry=0; branches=()
+while [ $# -gt 0 ]; do
+  case $1 in
+    --batch) [ $# -ge 2 ] || usage; batch=$2; shift 2;;
+    --batch=*) batch=${1#--batch=}; shift;;
+    --check) [ $# -ge 2 ] || usage; check=$2; shift 2;;
+    --check=*) check=${1#--check=}; shift;;
+    --dry-run) dry=1; shift;;
+    --) shift; while [ $# -gt 0 ]; do branches[${#branches[@]}]=$1; shift; done;;
+    -*) echo "land: unknown option '$1'" >&2; usage;;
+    *) branches[${#branches[@]}]=$1; shift;;
+  esac
+done
+case $batch in ''|*[!0-9]*) die "--batch must be a positive integer";; esac
+[ "$batch" -ge 1 ] 2>/dev/null || die "--batch must be a positive integer"
+batch=$((10#$batch))
+[ ${#branches[@]} -gt 0 ] || usage
+
+git rev-parse --show-toplevel >/dev/null 2>&1 || die "not inside a git repo"
+top=$(git rev-parse --show-toplevel) || die "cannot find the repo root"
+cd "$top" || die "cannot enter the repo root"
+target=$(git symbolic-ref --quiet --short HEAD) || die "HEAD is detached; check out the target branch"
+[ -n "$target" ] || die "cannot resolve the target branch"
+case $target in main|master) die "refusing to land onto $target";; esac
+n=${#branches[@]}
+i=0
+while [ "$i" -lt "$n" ]; do
+  b=${branches[$i]}
+  [ -n "$b" ] || die "empty branch name"
+  git rev-parse --verify --quiet "refs/heads/$b^{commit}" >/dev/null 2>&1 || die "branch does not exist: $b"
+  i=$((10#$i + 1))
+done
+
+common=$(git rev-parse --git-common-dir) || die "cannot find the git dir"
+common=$(cd "$common" && pwd -P) || die "cannot resolve the git dir"
+lock=$common/land.lock
+logdir=$common/land-logs
+wtdir=; wt=; check_pid=; lock_held=0; logseq=0
+
+start_of() { LC_ALL=C TZ=UTC ps -o lstart= -p "$1" 2>/dev/null; }
+self="$$ $(start_of $$)"
+owner_live() { # owner string "pid lstart"
+  local own=$1 pid ost
+  pid=${own%% *}
+  case $pid in ''|*[!0-9]*) return 1;; esac
+  kill -0 "$pid" 2>/dev/null || return 1
+  case $own in *" "*) ost=${own#* };; *) ost=;; esac
+  if [ -n "$ost" ] && [ "$(start_of "$pid")" != "$ost" ]; then return 1; fi
+  return 0
+}
+
+kill_check() {
+  [ -n "${check_pid:-}" ] || return 0
+  local p=$check_pid
+  check_pid=
+  kill -TERM -- "-$p" 2>/dev/null || kill -TERM "$p" 2>/dev/null
+  kill -KILL -- "-$p" 2>/dev/null || kill -KILL "$p" 2>/dev/null
+  wait "$p" 2>/dev/null
+}
+drop_wt() {
+  if [ -n "${wt:-}" ] && [ -d "$wt" ]; then
+    git -C "$top" worktree remove --force "$wt" >/dev/null 2>&1 || {
+      rm -rf "$wt"
+      git -C "$top" worktree prune >/dev/null 2>&1 || true
+    }
+  fi
+  [ -z "${wtdir:-}" ] || rm -rf "$wtdir"
+  wt=; wtdir=
+}
+release_lock() {
+  [ "${lock_held:-0}" = 1 ] || return 0
+  [ "$(readlink "$lock" 2>/dev/null)" = "$self" ] && rm -f "$lock"
+  lock_held=0
+}
+on_signal() { trap '' INT TERM HUP; exit "$1"; }
+cleanup() {
+  local rc=$?
+  trap - EXIT
+  trap '' INT TERM HUP
+  kill_check
+  drop_wt
+  release_lock
+  exit "$rc"
+}
+trap cleanup EXIT
+trap 'on_signal 143' TERM
+trap 'on_signal 130' INT
+trap 'on_signal 129' HUP
+
+take_guard() { # guard path owner "pid lstart"
+  local g=$1 me=$2 tries=0 own
+  while [ "$tries" -lt 40 ]; do
+    tries=$((10#$tries + 1))
+    if mkdir "$g" 2>/dev/null; then
+      printf '%s\n' "$me" > "$g/owner" 2>/dev/null || true
+      return 0
+    fi
+    own=$(cat "$g/owner" 2>/dev/null) || own=
+    if [ -n "$own" ]; then
+      if owner_live "$own"; then return 1; fi
+      rm -rf "$g" 2>/dev/null || true
+    elif [ "$tries" -ge 10 ]; then
+      rm -rf "$g" 2>/dev/null || true
+    else
+      sleep 0.05 # sleep-ok: short grace for a live guard to write its owner
+    fi
+  done
+  return 1
+}
+take_lock() { # path owner "pid lstart"
+  local path=$1 me=$2 own rc=1 guard="$1.guard"
+  ln -s "$me" "$path" 2>/dev/null && return 0
+  take_guard "$guard" "$me" || return 1
+  own=$(readlink "$path" 2>/dev/null) || own=
+  if [ -z "$own" ]; then
+    if [ -e "$path" ] || [ -L "$path" ]; then
+      if [ -d "$path" ] && [ ! -L "$path" ]; then rm -rf "$path" 2>/dev/null || true
+      else rm -f "$path" 2>/dev/null || true
+      fi
+    fi
+    ln -s "$me" "$path" 2>/dev/null && rc=0
+  elif owner_live "$own"; then
+    rc=1
+  else
+    if [ -d "$path" ] && [ ! -L "$path" ]; then rm -rf "$path" 2>/dev/null || true
+    else rm -f "$path" 2>/dev/null || true
+    fi
+    ln -s "$me" "$path" 2>/dev/null && rc=0
+  fi
+  rm -rf "$guard" 2>/dev/null || true
+  return "$rc"
+}
+
+take_lock "$lock" "$self" || die "another land is running in this repo (lock $lock)"
+lock_held=1
+st=$(git status --porcelain) || die "cannot read the worktree status"
+[ -z "$st" ] || die "worktree is dirty; commit or stash first"
+mkdir -p "$logdir" || die "cannot create log dir $logdir"
+tip=$(git rev-parse "refs/heads/$target" 2>/dev/null) || die "cannot read the target branch"
+[ "$dry" = 0 ] || echo "land: dry run; target $target will not move" >&2
+
+status=(); logs=()
+i=0
+while [ "$i" -lt "$n" ]; do status[$i]=''; logs[$i]=''; i=$((10#$i + 1)); done
+
+run_check() { # $1=worktree $2=log
+  local rc p
+  set -m
+  ( cd "$1" && exec sh -c "$check" ) > "$2" 2>&1 < /dev/null &
+  check_pid=$!
+  set +m
+  wait "$check_pid"; rc=$?
+  p=$check_pid
+  check_pid=
+  kill -TERM -- "-$p" 2>/dev/null
+  kill -KILL -- "-$p" 2>/dev/null
+  return "$rc"
+}
+
+stop_before_move() { # $1=reason; report batches that already landed
+  local j already=
+  j=0
+  while [ "$j" -lt "$n" ]; do
+    if [ "${status[$j]:-}" = landed ]; then
+      echo "${branches[$j]}: landed"
+      already="$already ${branches[$j]}"
+    fi
+    j=$((10#$j + 1))
+  done
+  if [ -n "$already" ]; then
+    echo "land: already landed:$already" >&2
+    die "$1; later batches not landed"
+  fi
+  die "$1; nothing landed"
+}
+
+run_batch() { # positional args: indices into branches, in merge order
+  local list="$*" idx b pre merged head tree0 log cur cur0 crc okcheck newtip st branch
+  local item i count mid left right deferred first ffout
+  newtip=$tip
+  wtdir=$(mktemp -d) || die "cannot create a temp dir"
+  wt=$wtdir/wt
+  git worktree add --detach --quiet "$wt" "$newtip" >/dev/null 2>&1 || { drop_wt; die "cannot create a throwaway worktree at $newtip"; }
+  merged=; deferred=; first=1
+  for idx in $list; do
+    b=${branches[$idx]}
+    pre=$(git -C "$wt" rev-parse HEAD) || { drop_wt; die "cannot read the merge base"; }
+    if git -C "$wt" merge --no-ff -m "merge: $b" -q "refs/heads/$b" >/dev/null 2>&1; then
+      merged="$merged $idx"
+    else
+      if [ -n "$(git -C "$wt" ls-files -u)" ]; then
+        git -C "$wt" merge --abort >/dev/null 2>&1 || git -C "$wt" reset --hard -q "$pre" >/dev/null 2>&1
+        if [ "$first" = 1 ]; then
+          status[$idx]='bounced (conflict)'
+        else
+          deferred="$deferred $idx"
+        fi
+      else
+        git -C "$wt" merge --abort >/dev/null 2>&1 || git -C "$wt" reset --hard -q "$pre" >/dev/null 2>&1
+        drop_wt
+        die "merge of $b failed"
+      fi
+    fi
+    first=0
+  done
+  if [ -z "$merged" ]; then
+    drop_wt
+    for idx in $deferred; do [ -n "${status[$idx]:-}" ] || run_batch "$idx"; done
+    return 0
+  fi
+  head=$(git -C "$wt" rev-parse HEAD) || { drop_wt; die "cannot read the merged commit"; }
+  tree0=$(git -C "$wt" rev-parse 'HEAD^{tree}') || { drop_wt; die "cannot read the merged tree"; }
+  logseq=$((10#$logseq + 1))
+  log=$logdir/$(date +%s)-$$-$logseq.log
+  : > "$log" || { drop_wt; die "cannot create log $log"; }
+  cur0=$(git rev-parse "refs/heads/$target" 2>/dev/null) || cur0=
+  if [ "$dry" = 0 ] && [ "$cur0" != "$newtip" ]; then
+    drop_wt
+    stop_before_move "target branch $target moved during the check"
+  fi
+  run_check "$wt" "$log"; crc=$?
+  cur=$(git rev-parse "refs/heads/$target" 2>/dev/null) || cur=
+  if [ "$cur" != "$cur0" ]; then
+    drop_wt
+    stop_before_move "target branch $target moved during the check"
+  fi
+  okcheck=0
+  if [ "$crc" -eq 0 ] && [ -s "$log" ] \
+    && [ "$(git -C "$wt" rev-parse HEAD 2>/dev/null)" = "$head" ] \
+    && [ "$(git -C "$wt" rev-parse 'HEAD^{tree}' 2>/dev/null)" = "$tree0" ] \
+    && [ -z "$(git -C "$wt" status --porcelain 2>/dev/null)" ]; then
+    okcheck=1
+  fi
+  if [ "$okcheck" = 1 ]; then
+    if [ "$dry" = 0 ]; then
+      cur=$(git rev-parse "refs/heads/$target" 2>/dev/null) || cur=
+      [ "$cur" = "$newtip" ] || { drop_wt; stop_before_move "target branch $target moved during the check"; }
+      branch=$(git symbolic-ref --quiet --short HEAD 2>/dev/null) || branch=
+      [ "$branch" = "$target" ] || { drop_wt; stop_before_move "HEAD is no longer target branch $target"; }
+      st=$(git status --porcelain 2>/dev/null) || { drop_wt; stop_before_move "cannot read the worktree status"; }
+      [ -z "$st" ] || { drop_wt; stop_before_move "worktree is no longer clean (dirty); target $target not moved"; }
+      ffout=$(git merge --ff-only --no-overwrite-ignore -q "$head" 2>&1 >/dev/null) || {
+        drop_wt
+        stop_before_move "cannot fast-forward $target to the tested commit: $(printf '%s' "$ffout" | tr '\n' ' ')"
+      }
+    fi
+    tip=$head
+    for idx in $merged; do status[$idx]='landed'; done
+    drop_wt
+    for idx in $deferred; do [ -n "${status[$idx]:-}" ] || run_batch "$idx"; done
+    return 0
+  fi
+  drop_wt
+  set -- $merged
+  if [ "$#" -eq 1 ]; then
+    idx=$1
+    status[$idx]='bounced (check failed)'
+    logs[$idx]=$log
+    for idx in $deferred; do [ -n "${status[$idx]:-}" ] || run_batch "$idx"; done
+    return 0
+  fi
+  count=$#
+  mid=$((10#$count / 2))
+  left=; right=; i=0
+  for item in "$@"; do
+    if [ "$i" -lt "$mid" ]; then left="$left $item"; else right="$right $item"; fi
+    i=$((10#$i + 1))
+  done
+  run_batch $left
+  run_batch $right
+  for idx in $deferred; do [ -n "${status[$idx]:-}" ] || run_batch "$idx"; done
+}
+
+i=0
+while [ "$i" -lt "$n" ]; do
+  list=; c=0
+  while [ "$c" -lt "$batch" ] && [ "$i" -lt "$n" ]; do
+    list="$list $i"; i=$((10#$i + 1)); c=$((10#$c + 1))
+  done
+  run_batch $list
+done
+
+rc=0; i=0
+while [ "$i" -lt "$n" ]; do
+  b=${branches[$i]}; s=${status[$i]:-}
+  case $s in
+    landed) echo "$b: landed";;
+    'bounced (conflict)') echo "$b: bounced (conflict)"; rc=1;;
+    'bounced (check failed)') echo "$b: bounced (check failed, log ${logs[$i]})"; rc=1;;
+    *) echo "land: internal error for $b" >&2; rc=2;;
+  esac
+  i=$((10#$i + 1))
+done
+exit $rc

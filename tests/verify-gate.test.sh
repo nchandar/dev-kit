@@ -55,6 +55,24 @@ drain() { # merge the batch in call order, same pass/fail bookkeeping a serial o
   : > "$jobs"; batch=0
 }
 
+# planted-bug check: a fake bin/mutate stands in; the gate result must be the same with or without it
+fakemutate() { printf '#!/usr/bin/env bash\necho "$*" > "$VT_MARK.args"\n%s\n' "$1" > bin/mutate; chmod +x bin/mutate; git add -A; git commit -qm mutate; GT=$(bin/ledger start gate2 x); export DEVKIT_TASK=$GT; TD=".devkit/tasks/$GT"; echo more >> skills/dev-x/SKILL.md; }
+flow_mutate_warns() { mkrepo || return 2; fakemutate 'printf "bin/x:3\t- a\t+ b\n"; echo "2 planted, 1 survived"'; local rc
+  bin/verify > "$VT_MARK.out" 2>"$VT_MARK.err"; rc=$?
+  [ $rc -eq 0 ] && [ "$(field 6)" = pass ] && field 4 | grep -q "planted bugs: 2 planted, 1 survived" && grep -q "bin/x:3" "$VT_MARK.err" && grep -q -- "--no-baseline .*--limit 90" "$VT_MARK.args" && bin/ledger -t "$GT" done "ok" >/dev/null 2>&1; }
+flow_mutate_broken() { mkrepo || return 2; fakemutate 'echo boom; exit 2'; local rc
+  bin/verify > /dev/null 2>"$VT_MARK.err"; rc=$?
+  [ $rc -eq 0 ] && [ "$(field 6)" = pass ] && field 4 | grep -q "could not run" && grep -q "WARN.*boom" "$VT_MARK.err"; }
+flow_mutate_off() { mkrepo || return 2; fakemutate 'echo "2 planted, 1 survived"'; local rc
+  VERIFY_MUTATE_LIMIT=0 bin/verify > /dev/null 2>&1; rc=$?; [ $rc -eq 0 ] && [ ! -e "$VT_MARK.args" ] && ! field 4 | grep -q planted; }
+flow_mutate_never_saves_red() { RUNALL_BODY='echo "a.test.sh   2 passed, 1 failed   1s"; exit 1' mkrepo || return 2; fakemutate 'echo "2 planted, 0 survived"'
+  bin/verify > /dev/null 2>&1; [ $? -eq 1 ] && [ "$(field 6)" = fail ] && [ ! -e "$VT_MARK.args" ]; }
+flow_mutate_interrupted() { mkrepo || return 2; fakemutate 'trap "exit 143" TERM; echo $$ > "$VT_MARK.pid"; while :; do sleep 0.05; done # sleep-ok: stopped by the test'; local v rc n=0
+  bin/verify > /dev/null 2>&1 & v=$!
+  while [ ! -s "$VT_MARK.pid" ] && [ $n -lt 200 ]; do sleep 0.05; n=$((n+1)); done # sleep-ok: bounded poll for the fake to start
+  kill -TERM "$v"; wait "$v"; rc=$?
+  [ $rc -eq 143 ] && [ "$(field 6)" = not-run ] && ! kill -0 "$(cat "$VT_MARK.pid")" 2>/dev/null; }
+
 # --- flows: each returns 0 when the gate behaved as specified
 flow_no_row() { mkrepo || return 2; echo more >> skills/dev-x/SKILL.md; local n0 rc
   n0=$(wc -l < "$TD/ledger.tsv"); bin/ledger -t "$GT" done "no row" 2>"$root/no-row.err"; rc=$?
@@ -195,6 +213,13 @@ mutant_tool() { # name file perl-expr; prints a tools dir holding one mutation
   chmod +x "$d/verify" "$d/verify-scan" "$d/ledger" "$d/run"
   perl -i -pe "$3" "$d/$2" || return 2
   printf '%s' "$d"; }
+
+ok "planted bugs: survivors warn, the gate still passes and done accepts it" flow_mutate_warns
+ok "planted bugs: a broken check warns, the gate still passes" flow_mutate_broken
+ok "planted bugs: limit 0 skips the check" flow_mutate_off
+ok "planted bugs: a red suite stays red and is not checked" flow_mutate_never_saves_red
+ok "planted bugs: TERM stops the check and records not-run" flow_mutate_interrupted
+drain
 
 D=$(mutant_tool flaky verify 's/if \[ \$rc -eq 0 \]; then flaky=/if false; then flaky=/')
 MUT=$D

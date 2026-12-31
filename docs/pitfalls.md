@@ -77,3 +77,6 @@ Read this file at recon (dev-debug step 1); check it with tests/pitfalls.test.sh
 | pg-69 | install.sh died on an odd opencode config, learn done missed backslashes and let workers record, model-drift blamed the sha for CRLF | tests/install.test.sh + tests/learn.test.sh + tests/model-drift.test.sh | 2026-12-29 |
 | pg-70 | TLC state folders grew to 22 GB because nothing removed them; use a temp -metadir and clear scratch at closeout | tests/formal-verification.test.sh | 2026-12-29 |
 | pg-71 | macOS CI was cancelled three times with no runner and no steps: GitHub had too little arm64 macOS capacity, so the matrix asks for macos-15-intel until arm64 recovers | tests/ci.test.sh | 2026-12-29 |
+| pg-72 | an existing unreadable settings file or a folder at that path was silently ignored and fell back to defaults; test readability and name the file on failure | tests/settings.test.sh + tests/setup.test.sh | 2026-12-30 |
+| pg-73 | unlocked read-modify-rename lost one of two concurrent settings set writes, both exit 0; lock the target with owner takeover, bounded wait and signal cleanup | tests/settings.test.sh | 2026-12-30 |
+| pg-74 | CLI output reached the terminal with ANSI escapes and grep -w ok accepted "Not OK"; strip escape sequences and require a line that is exactly ok | tests/settings.test.sh | 2026-12-30 |

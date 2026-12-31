@@ -13,15 +13,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  tests:
-    name: tests (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+  ubuntu:
+    name: tests (ubuntu-latest)
+    runs-on: ubuntu-latest
     timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        # Intel pool on purpose: arm64 macOS jobs went unassigned and were cancelled (actions/runner-images#15291)
-        os: [ubuntu-latest, macos-15-intel]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -33,3 +28,33 @@ jobs:
       - name: model drift (informational)
         run: for r in models/*/coverage.env; do bin/model-drift $r; done
         continue-on-error: true
+
+  # One macOS runner took 12 to 16 minutes and was so loaded that short waits ran out, so the suites are shared out over four.
+  macos-part:
+    name: macos part ${{ matrix.part }} of 4
+    # Intel pool on purpose: arm64 macOS jobs went unassigned and were cancelled (actions/runner-images#15291)
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0 # the model-drift step resolves each sync commit in history
+      - run: git config --global user.name "dev-kit CI"
+      - run: git config --global user.email "ci@example.com"
+      - run: tests/run-all.sh --shard ${{ matrix.part }}/4
+
+  # The protect-main rule requires this name; it passes only when all four parts passed.
+  macos:
+    name: tests (macos-15-intel)
+    needs: macos-part
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: test "$RESULT" = success
+        env:
+          RESULT: ${{ needs.macos-part.result }}

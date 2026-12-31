@@ -1,0 +1,515 @@
+#!/usr/bin/env bash
+# Bounded unattended runner for approved plan slices.
+#   always-on run [--check CMD]   run ready slices one at a time; default check tests/run-all.sh
+#   always-on status              show feature state, stop file, lock, task runs and done slices
+#   always-on stop                create <ledger base>/always-on.stop (clear with: rm <path>)
+# Run refuses with exit 2, naming every missing part: always-on off, invalid GOALS.md, no DEVKIT_TASK,
+# missing or invalid plan.json, main/master branch, dirty worktree, stop file, or a live owner lock.
+# Each slice: count one run, spawn a ship worker in a worktree, land its branch, run mutate as a warning,
+# and write one always-on ledger row. State: <task>/always-on.count, <task>/always-on.done,
+# <ledger base>/always-on.stop, and <common git dir>/always-on.lock.
+# DEVKIT_ALWAYS_ON_SPAWN replaces the spawn command for tests. Never pushes, opens a PR, or closes the task.
+set -u
+here=$(cd "$(dirname "$0")" && pwd)
+die() { echo "always-on: $*" >&2; exit 2; }
+usage() { echo "usage: always-on run [--check CMD] | status | stop" >&2; exit 2; }
+
+ledger_base() {
+  local b
+  if b=$("$here/ledger" base 2>/dev/null) && [ -n "$b" ]; then printf '%s\n' "$b"; else printf '%s\n' "$PWD/.devkit"; fi
+}
+common_dir() {
+  local d
+  d=$(git rev-parse --git-common-dir 2>/dev/null) || return 1
+  ( cd "$d" 2>/dev/null && pwd -P ) || return 1
+}
+start_of() { LC_ALL=C TZ=UTC ps -o lstart= -p "$1" 2>/dev/null; }
+owner_live() { # owner string "pid lstart"
+  local own=$1 pid ost
+  pid=${own%% *}
+  case $pid in ''|*[!0-9]*) return 1;; esac
+  kill -0 "$pid" 2>/dev/null || return 1
+  case $own in *" "*) ost=${own#* };; *) ost=;; esac
+  if [ -n "$ost" ] && [ "$(start_of "$pid")" != "$ost" ]; then return 1; fi
+  return 0
+}
+lock_live() { # lock path
+  local own
+  [ -L "$1" ] || return 1
+  own=$(readlink "$1" 2>/dev/null) || return 1
+  owner_live "$own"
+}
+lock_owner() { readlink "$1" 2>/dev/null || true; }
+take_guard() { # guard path owner "pid lstart"
+  local g=$1 me=$2 tries=0 own
+  while [ "$tries" -lt 40 ]; do
+    tries=$((10#$tries + 1))
+    if mkdir "$g" 2>/dev/null; then
+      printf '%s\n' "$me" > "$g/owner" 2>/dev/null || true
+      return 0
+    fi
+    own=$(cat "$g/owner" 2>/dev/null) || own=
+    if [ -n "$own" ]; then
+      if owner_live "$own"; then return 1; fi
+      rm -rf "$g" 2>/dev/null || true
+    elif [ "$tries" -ge 10 ]; then
+      rm -rf "$g" 2>/dev/null || true
+    else
+      sleep 0.05 # sleep-ok: short grace for a live guard to write its owner
+    fi
+  done
+  return 1
+}
+take_lock() { # path owner "pid lstart"
+  local path=$1 me=$2 own rc=1 guard="$1.guard"
+  ln -s "$me" "$path" 2>/dev/null && return 0
+  take_guard "$guard" "$me" || return 1
+  own=$(readlink "$path" 2>/dev/null) || own=
+  if [ -z "$own" ]; then
+    if [ -e "$path" ] || [ -L "$path" ]; then
+      if [ -d "$path" ] && [ ! -L "$path" ]; then rm -rf "$path" 2>/dev/null || true
+      else rm -f "$path" 2>/dev/null || true
+      fi
+    fi
+    ln -s "$me" "$path" 2>/dev/null && rc=0
+  elif owner_live "$own"; then
+    rc=1
+  else
+    if [ -d "$path" ] && [ ! -L "$path" ]; then rm -rf "$path" 2>/dev/null || true
+    else rm -f "$path" 2>/dev/null || true
+    fi
+    ln -s "$me" "$path" 2>/dev/null && rc=0
+  fi
+  rm -rf "$guard" 2>/dev/null || true
+  return "$rc"
+}
+release_lock() {
+  [ "${lock_held:-0}" = 1 ] || return 0
+  [ "$(readlink "$lock" 2>/dev/null)" = "$self" ] && rm -f "$lock"
+  lock_held=0
+}
+feature_limit() {
+  local v
+  v=$("$here/settings" get feature.always-on.limit 2>/dev/null) || return 1
+  case $v in ''|*[!0-9]*) return 1;; esac
+  v=$((10#$v))
+  [ "$v" -ge 1 ] && [ "$v" -le 500 ] || return 1
+  printf '%s\n' "$v"
+}
+count_of() { # count file
+  local c=0 line=
+  if [ -f "$1" ]; then
+    IFS= read -r line < "$1" || line=
+    case $line in ''|*[!0-9]*) return 1;; *) c=$((10#$line));; esac
+  fi
+  printf '%s\n' "$c"
+}
+read_count() { count_of "$countf"; }
+write_count() { # N
+  local tmp="$countf.tmp.$$"
+  printf '%s\n' "$1" > "$tmp" || { rm -f "$tmp" 2>/dev/null; return 1; }
+  mv -f "$tmp" "$countf" || { rm -f "$tmp" 2>/dev/null; return 1; }
+}
+append_done() { # id
+  if [ -s "$donef" ] && [ -n "$(tail -c 1 "$donef" 2>/dev/null)" ]; then printf '\n' >> "$donef"; fi
+  printf '%s\n' "$1" >> "$donef"
+}
+clean_line() { tr -d '\000-\010\013-\037\177'; }
+stop_child() {
+  [ -n "${child:-}" ] || return 0
+  local p=$child tries=0
+  child=
+  kill -TERM -- "-$p" 2>/dev/null || kill -TERM "$p" 2>/dev/null
+  while kill -0 "$p" 2>/dev/null && [ "$tries" -lt 20 ]; do sleep 0.05; tries=$((10#$tries + 1)); done
+  kill -KILL -- "-$p" 2>/dev/null || kill -KILL "$p" 2>/dev/null
+  wait "$p" 2>/dev/null
+}
+run_child() {
+  local rc
+  set -m
+  "$@" < /dev/null &
+  child=$!
+  set +m
+  wait "$child"
+  rc=$?
+  child=
+  return "$rc"
+}
+select_state() { # print ALLDONE, or NEEDBRIEF lines and PICK/NOTHING
+  python3 - "$planf" "$donef" "$briefdir" "$work/failed" <<'PY'
+import json
+import os
+import sys
+
+plan_path, done_path, brief_dir, failed_path = sys.argv[1:5]
+try:
+    with open(plan_path, "r", encoding="utf-8") as fh:
+        plan = json.load(fh)
+except Exception as exc:
+    print("always-on: cannot read %s: %s" % (plan_path, exc), file=sys.stderr)
+    sys.exit(2)
+done = set()
+if os.path.exists(done_path):
+    with open(done_path, "r", encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if line:
+                done.add(line)
+failed = {}
+if os.path.exists(failed_path):
+    with open(failed_path, "r", encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if line:
+                failed[line] = failed.get(line, 0) + 1
+ids = []
+deps = {}
+for item in plan:
+    if not isinstance(item, dict):
+        continue
+    sid = item.get("id")
+    if not isinstance(sid, str):
+        continue
+    sid = sid.strip()
+    if not sid:
+        continue
+    ids.append(sid)
+    raw = item.get("depends", [])
+    if isinstance(raw, list):
+        deps[sid] = [d.strip() for d in raw if isinstance(d, str) and d.strip()]
+    else:
+        deps[sid] = []
+if all(sid in done for sid in ids):
+    print("ALLDONE")
+    sys.exit(0)
+ready = []
+missing = []
+for sid in ids:
+    if sid in done:
+        continue
+    if all(d in done for d in deps.get(sid, [])):
+        if os.path.isfile(os.path.join(brief_dir, sid + ".md")):
+            ready.append(sid)
+        else:
+            missing.append(sid)
+for sid in missing:
+    print("NEEDBRIEF\t" + sid)
+eligible = [sid for sid in ready if failed.get(sid, 0) == 0]
+if not eligible:
+    eligible = [sid for sid in ready if failed.get(sid, 0) < 2]
+if eligible:
+    print("PICK\t" + eligible[0])
+else:
+    print("NOTHING")
+PY
+}
+
+cmd_run() {
+  local check='tests/run-all.sh' root base task_dir_done stopf planf briefp sel kind val pick alldone
+  local used limit landed failed consec same_n src old_tip lrc lsum mrc m_sum survived mutation_note row_reason stop_reason next_step final_all_done used_final
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --check) [ $# -ge 2 ] || usage; check=$2; shift 2;;
+      --check=*) check=${1#--check=}; shift;;
+      *) usage;;
+    esac
+  done
+  [ -n "$check" ] || die "--check needs a non-empty command"
+
+  root=$(git rev-parse --show-toplevel 2>/dev/null) || die "not inside a git repo"
+  cd "$root" || die "cannot enter $root"
+  base=$(ledger_base)
+  stopf=$base/always-on.stop
+  common=$(common_dir) || common=
+  lock=${common:+$common/always-on.lock}
+  self="$$ $(start_of $$)"
+  lock_held=0
+  child=
+  work=
+  bad=0
+  miss() { echo "always-on: cannot run: $*" >&2; bad=1; }
+
+  limit=
+  if ! "$here/settings" is always-on >/dev/null 2>&1; then
+    miss "always-on is off: bin/settings is always-on is not 0"
+  else
+    limit=$(feature_limit) || { limit=; miss "bin/settings get feature.always-on.limit has no valid always-on limit"; }
+    case $limit in ''|*[!0-9]*|0) limit=;; *) limit=$((10#$limit));; esac
+  fi
+
+  local check_out
+  if ! check_out=$("$here/check-doc" goals "$root/GOALS.md" 2>&1); then
+    miss "GOALS.md fails bin/check-doc goals"
+    printf '%s\n' "$check_out" | while IFS= read -r line; do [ -z "$line" ] || printf '  %s\n' "$line" >&2; done
+  fi
+
+  task=${DEVKIT_TASK:-}
+  taskdir=
+  planf=
+  if [ -z "$task" ]; then
+    miss "no DEVKIT_TASK"
+    miss "task has no plan.json (no task set)"
+  else
+    case $task in
+      .|..|*/*) miss "bad DEVKIT_TASK '$task'"; miss "task has no plan.json";;
+      *)
+        taskdir=$base/tasks/$task
+        if [ ! -d "$taskdir" ]; then
+          miss "unknown task '$task' (DEVKIT_TASK)"
+          miss "task has no plan.json ($taskdir/plan.json)"
+        else
+          planf=$taskdir/plan.json
+          if [ ! -f "$planf" ]; then
+            miss "task $task has no plan.json ($planf)"
+          elif ! check_out=$("$here/check-doc" plan "$planf" 2>&1); then
+            miss "plan.json fails bin/check-doc plan"
+            printf '%s\n' "$check_out" | while IFS= read -r line; do [ -z "$line" ] || printf '  %s\n' "$line" >&2; done
+          fi
+        fi;;
+    esac
+  fi
+
+  local br st
+  br=$(git symbolic-ref --quiet --short HEAD 2>/dev/null) || br=
+  if [ -z "$br" ]; then
+    miss "HEAD is detached; check out a work branch"
+  elif [ "$br" = main ] || [ "$br" = master ]; then
+    miss "refusing to run on branch $br: never touch main or master"
+  fi
+  st=$(git status --porcelain 2>/dev/null) || { st=; miss "cannot read worktree status"; }
+  [ -z "$st" ] || miss "worktree is dirty; commit or stash first"
+  if [ -n "$lock" ] && lock_live "$lock"; then
+    miss "another runner is live in this repo (always-on lock $lock)"
+  fi
+  if [ -e "$stopf" ] || [ -L "$stopf" ]; then
+    miss "stop requested: $stopf exists; clear it with: rm $stopf"
+  fi
+  [ "$bad" -eq 0 ] || exit 2
+
+  if [ -z "$lock" ] || ! take_lock "$lock" "$self"; then
+    die "another runner is live in this repo (always-on lock ${lock:-unknown})"
+  fi
+  lock_held=1
+
+  countf=$taskdir/always-on.count
+  donef=$taskdir/always-on.done
+  briefdir=$taskdir/briefs
+  work=$(mktemp -d "${TMPDIR:-/tmp}/always-on.XXXXXX") || { release_lock; die "cannot create a temp dir"; }
+  : > "$work/failed"
+  : > "$work/reported"
+
+  cleanup() {
+    local rc=$?
+    trap - EXIT
+    trap '' INT TERM HUP
+    stop_child
+    [ -z "${work:-}" ] || rm -rf "$work"
+    release_lock
+    exit "$rc"
+  }
+  on_signal() {
+    local sig=$1
+    trap '' INT TERM HUP
+    stop_child
+    if [ -n "${task:-}" ] && [ -d "${taskdir:-}" ] && [ "${next_written:-0}" = 0 ]; then
+      "$here/ledger" -t "$task" next "bin/always-on run" "interrupted by signal $sig" "$planf" "interrupted" >/dev/null 2>&1 || true
+    fi
+    exit "$sig"
+  }
+  trap cleanup EXIT
+  trap 'on_signal 130' INT
+  trap 'on_signal 143' TERM
+  trap 'on_signal 129' HUP
+
+  if [ -f "$countf" ]; then
+    read_count >/dev/null || die "invalid run count in $countf"
+  fi
+
+  spawn_cmd=${DEVKIT_ALWAYS_ON_SPAWN:-$here/spawn}
+  landed=0; failed=0; consec=0; stop_reason=; next_written=0
+
+  while [ -z "$stop_reason" ]; do
+    if [ -e "$stopf" ] || [ -L "$stopf" ]; then
+      stop_reason="stop requested ($stopf exists)"
+      break
+    fi
+    sel=$(select_state) || die "cannot read plan.json ($planf)"
+    pick=; alldone=0
+    while IFS=$'\t' read -r kind val; do
+      case $kind in
+        ALLDONE) alldone=1;;
+        NEEDBRIEF)
+          if ! grep -Fxq -- "$val" "$work/reported" 2>/dev/null; then
+            printf '%s\n' "$val" >> "$work/reported"
+            echo "always-on: slice '$val' needs a brief ($briefdir/$val.md); skipping" >&2
+          fi;;
+        PICK) pick=$val;;
+        *) :;;
+      esac
+    done <<< "$sel"
+    if [ "$alldone" = 1 ]; then stop_reason="all slices are done"; break; fi
+    if [ -z "$pick" ]; then stop_reason="nothing is ready"; break; fi
+    used=$(read_count) || die "invalid run count in $countf"
+    if [ "$used" -ge "$limit" ]; then stop_reason="limit reached ($used of $limit runs)"; break; fi
+    used=$((10#$used + 1))
+    if ! write_count "$used"; then
+      echo "always-on: cannot save run count to $countf" >&2
+      exit 2
+    fi
+    id=$pick
+    briefp=$briefdir/$id.md
+    echo "always-on: run $id ($used of $limit)" >&2
+    run_child "$spawn_cmd" --shape ship --worktree "$id" @build "$briefp" > "$work/spawn.log" 2>&1
+    src=$?
+    if [ "$src" -ne 0 ]; then
+      if [ -s "$work/spawn.log" ]; then
+        tail -n 5 "$work/spawn.log" | clean_line | sed 's/^/  /' >&2 || true
+      fi
+      fail_slice "$id" "spawn failed (exit $src)"
+      continue
+    fi
+    old_tip=$(git rev-parse HEAD 2>/dev/null) || old_tip=
+    if [ -z "$old_tip" ]; then
+      fail_slice "$id" "cannot read HEAD tip before landing"
+      continue
+    fi
+    run_child "$here/land" --check "$check" "devkit/$task-$id" > "$work/land.log" 2>&1
+    lrc=$?
+    if [ "$lrc" -ne 0 ]; then
+      lsum=$(tail -n 1 "$work/land.log" 2>/dev/null | tr -d '\r' | clean_line)
+      [ -n "$lsum" ] || lsum="land exited $lrc"
+      if [ -s "$work/land.log" ]; then
+        tail -n 5 "$work/land.log" | clean_line | sed 's/^/  /' >&2 || true
+      fi
+      fail_slice "$id" "land failed (exit $lrc): $lsum"
+      continue
+    fi
+    if ! append_done "$id"; then
+      echo "always-on: cannot write $donef" >&2
+      exit 2
+    fi
+    mrc=0
+    run_child "$here/mutate" --base "$old_tip" --max 10 > "$work/mutate.log" 2>&1 || mrc=$?
+    m_sum=
+    if [ -s "$work/mutate.log" ]; then
+      m_sum=$(tail -n 1 "$work/mutate.log" 2>/dev/null | tr -d '\r' | clean_line)
+    fi
+    survived=0
+    case $m_sum in
+      *" planted, "*" survived"*) survived=$(printf '%s\n' "$m_sum" | awk '{print $(NF-1)}');;
+    esac
+    case $survived in ''|*[!0-9]*) survived=0;; esac
+    mutation_note=
+    if [ "$mrc" -ne 0 ]; then
+      echo "always-on: WARN $id: mutate exited $mrc${m_sum:+: $m_sum}" >&2
+      mutation_note="; mutate failed (exit $mrc)"
+    elif [ "$survived" -gt 0 ]; then
+      echo "always-on: WARN $id: mutation survivors ($m_sum)" >&2
+      awk '!/^[0-9]+ planted, [0-9]+ survived$/{print}' "$work/mutate.log" | clean_line | sed 's/^/  /' >&2 || true
+      mutation_note="; mutation $survived survived"
+    fi
+    row_reason="landed$mutation_note"
+    "$here/ledger" -t "$task" always-on "$id landed" "$row_reason" "devkit/$task-$id" "landed" >/dev/null || echo "always-on: WARN could not write ledger row for $id" >&2
+    landed=$((10#$landed + 1))
+    consec=0
+  done
+
+  case $stop_reason in
+    "all slices are done") next_step="review landed slices and close or extend the plan";;
+    limit\ reached*) next_step="raise the limit (bin/settings set feature.always-on.limit N), then bin/always-on run";;
+    stop\ requested*) next_step="clear $stopf (rm $stopf), then bin/always-on run";;
+    same\ slice\ failed*|two\ slices*) next_step="fix the failed slice (see ledger rows), then bin/always-on run";;
+    nothing\ is\ ready) next_step="add missing briefs or fix plan dependencies, then bin/always-on run";;
+    *) next_step="bin/always-on run";;
+  esac
+  next_written=1
+  "$here/ledger" -t "$task" next "$next_step" "$stop_reason" "$planf" "stopped" >/dev/null || echo "always-on: WARN could not write next ledger row" >&2
+  final_all_done=0
+  if [ "$(select_state 2>/dev/null | head -n 1)" = ALLDONE ]; then final_all_done=1; fi
+  used_final=$(read_count) || used_final=invalid
+  printf 'always-on: landed %s, failed %s, runs %s of %s, stopped: %s\n' "$landed" "$failed" "$used_final" "$limit" "$stop_reason"
+  [ "$final_all_done" = 1 ] && exit 0 || exit 1
+}
+
+fail_slice() { # id reason
+  local id=$1 reason=$2 same_n
+  printf 'always-on: %s failed: %s\n' "$id" "$reason" >&2
+  "$here/ledger" -t "$task" always-on "$id failed" "$reason" "devkit/$task-$id" "failed" >/dev/null || echo "always-on: WARN could not write ledger row for $id" >&2
+  printf '%s\n' "$id" >> "$work/failed"
+  failed=$((10#$failed + 1))
+  consec=$((10#$consec + 1))
+  same_n=$(awk -v x="$id" '$0==x{n++} END{print n+0}' "$work/failed")
+  if [ "$same_n" -ge 2 ]; then
+    stop_reason="same slice failed twice ($id)"
+  elif [ "$consec" -ge 2 ]; then
+    stop_reason="two slices in a row failed ($id)"
+  fi
+}
+
+cmd_status() {
+  local root base fl stopf common lock task taskdir ids used lim
+  root=$(git rev-parse --show-toplevel 2>/dev/null) || die "not inside a git repo"
+  cd "$root" || die "cannot enter $root"
+  base=$(ledger_base)
+  lim=
+  if "$here/settings" is always-on >/dev/null 2>&1; then
+    if lim=$(feature_limit); then printf 'always-on: on (limit %s)\n' "$lim"
+    else lim=; printf 'always-on: on (limit unknown)\n'; fi
+  else
+    printf 'always-on: off\n'
+  fi
+  stopf=$base/always-on.stop
+  if [ -e "$stopf" ] || [ -L "$stopf" ]; then
+    printf 'stop: requested (%s; clear with: rm %s)\n' "$stopf" "$stopf"
+  else
+    printf 'stop: none\n'
+  fi
+  common=$(common_dir) || common=
+  lock=${common:+$common/always-on.lock}
+  if [ -n "$lock" ] && lock_live "$lock"; then
+    printf 'lock: live (%s -> %s)\n' "$lock" "$(lock_owner "$lock")"
+  else
+    printf 'lock: none\n'
+  fi
+  task=${DEVKIT_TASK:-}
+  if [ -z "$task" ]; then
+    printf 'task: none\nruns: -\ndone: -\n'
+  else
+    taskdir=$base/tasks/$task
+    if [ -d "$taskdir" ]; then
+      printf 'task: %s\n' "$task"
+      if used=$(count_of "$taskdir/always-on.count"); then
+        printf 'runs: %s of %s\n' "$used" "${lim:--}"
+      else
+        printf 'runs: invalid (%s)\n' "$taskdir/always-on.count"
+      fi
+      if [ -s "$taskdir/always-on.done" ]; then
+        ids=$(tr '\n' ' ' < "$taskdir/always-on.done" | sed 's/ *$//')
+      else
+        ids=none
+      fi
+      printf 'done: %s\n' "$ids"
+    else
+      printf 'task: %s (unknown)\nruns: -\ndone: -\n' "$task"
+    fi
+  fi
+  exit 0
+}
+
+cmd_stop() {
+  local base stopf
+  base=$(ledger_base)
+  stopf=$base/always-on.stop
+  mkdir -p "$base" 2>/dev/null || die "cannot create $base"
+  printf 'stop requested %s\n' "$(date -u +%FT%TZ)" > "$stopf" 2>/dev/null || die "cannot write $stopf"
+  printf 'always-on: stop requested (%s); clear with: rm %s\n' "$stopf" "$stopf"
+  exit 0
+}
+
+cmd=${1:-}; [ $# -gt 0 ] && shift
+case $cmd in
+  run) cmd_run "$@";;
+  status) [ $# -eq 0 ] || usage; cmd_status;;
+  stop) [ $# -eq 0 ] || usage; cmd_stop;;
+  *) usage;;
+esac

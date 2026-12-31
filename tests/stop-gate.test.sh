@@ -27,6 +27,7 @@ alarm() { grep -Eqi '(^|[^[:alnum:]_])(error|failed)([^[:alnum:]_]|$)'; } # calm
 G=$("$ledger" start gate-task "g"); GD=$("$ledger" -t "$G" path); mkdir -p "$GD/run" "$GD/handoffs"
 CNT=$("$ledger" base)/run/gate-sess-A.count
 echo "running $$ 100" > "$GD/run/w1.status"; echo sess-A > "$GD/run/w1.session"
+mkdir -p "$GD/handoffs"; echo "r, 1 passed" > "$GD/handoffs/w1.md" # accept wants a report with evidence
 G2=$("$ledger" start gate-task-2 "g2"); GD2=$("$ledger" -t "$G2" path); mkdir -p "$GD2/run"
 echo "running $$ 100" > "$GD2/run/w9.status"; echo sess-A > "$GD2/run/w9.session"
 
@@ -184,5 +185,11 @@ big=$(awk 'BEGIN { for (i = 0; i < 40000; i++) printf "e\303\251 line\\n" }')
 big_t0=$SECONDS
 runjson '{"session_id":"sess-A","last_assistant_message":"'"$big"'","background_tasks":[{"id":"w","type":"shell","status":"running","command":"bin/reconcile --wait --session sess-A"}]}'
 ok "a 400 KB payload is parsed within 5 seconds" '[ $((SECONDS-big_t0)) -le 5 ] && [ $HRC -eq 0 ] && [ -z "$HOUT" ]'
+# time must grow with the size, not its square: four times the message under the same limit
+big=$big$big$big$big
+cpu_s() { awk 'NR==2 { for (i = 1; i <= 2; i++) { split($i, a, /[ms]/); s += a[1] * 60 + a[2] } printf "%d", s * 100 }' "$1"; } # `times` output -> work of finished children in 1/100 s, the same however busy the machine is
+times > "$GD/t0"; runjson '{"session_id":"sess-A","last_assistant_message":"'"$big"'","background_tasks":[{"id":"w","type":"shell","status":"running","command":"bin/reconcile --wait --session sess-A"}]}'
+times > "$GD/t1"; big_cpu=$(( $(cpu_s "$GD/t1") - $(cpu_s "$GD/t0") )) # pitfall-ok: decimal-arith awk %d output
+ok "a 1.6 MB payload costs at most 5 seconds of work too" '[ "$big_cpu" -gt 0 ] && [ "$big_cpu" -le 500 ] && [ $HRC -eq 0 ] && [ -z "$HOUT" ]'
 
 echo "$pass passed, $fail failed"; [ $fail -eq 0 ]

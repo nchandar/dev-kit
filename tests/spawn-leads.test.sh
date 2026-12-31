@@ -26,7 +26,7 @@ if [ -n "${FAKE_EDIT_SPAWN:-}" ]; then
   { for i in $(seq 1 200); do echo 'echo EDITED-SPAWN-RAN >&2; exit 77'; done; cat "$FAKE_EDIT_SPAWN"; } > "$FAKE_EDIT_SPAWN.new" && cat "$FAKE_EDIT_SPAWN.new" > "$FAKE_EDIT_SPAWN"
 fi
 [ -z "${FAKE_HOLD:-}" ] || while [ -e "$FAKE_HOLD" ]; do sleep 0.1; done # sleep-ok: bounded by the test, which removes the hold file
-printf 'ok cwd=%s\n\n## Checklist\n- [x] done\n' "$PWD" > "$2"
+printf 'ok cwd=%s, 1 passed\n\n## Checklist\n- [x] done\n' "$PWD" > "$2"
 F
 chmod +x "$t/fake"; export DEVKIT_FAKE="$t/fake"
 echo "do the thing" > "$t/brief.md"

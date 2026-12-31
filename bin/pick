@@ -1,0 +1,218 @@
+#!/usr/bin/env bash
+# Pick the better of two branches by evidence: own check, cross tests, mutants, size.
+#   pick --base REF --check CMD [--max N] BRANCH_A BRANCH_B
+# Exits 0 with a winner, 1 when both fail own, 3 when a judge is needed, 2 when it could not run.
+# DEVKIT_PICK_TIMEOUT is the per-run time limit in seconds (default 600).
+# DEVKIT_PICK_MUTATE replaces the planted-bug tool (default: mutate beside this script).
+set -u
+here=$(cd "$(dirname "$0")" && pwd)
+mutate=${DEVKIT_PICK_MUTATE:-$here/mutate} # never the candidate's copy: it could grade itself
+die() { echo "pick: $*" >&2; exit 2; }
+usage() { die "usage: bin/pick --base REF --check CMD [--max N] BRANCH_A BRANCH_B"; }
+
+base= check_cmd= max=10
+while [ $# -gt 0 ]; do
+  case $1 in
+    --base) [ $# -ge 2 ] || usage; base=$2; shift 2;;
+    --check) [ $# -ge 2 ] || usage; check_cmd=$2; shift 2;;
+    --max) [ $# -ge 2 ] || usage; max=$2; shift 2;;
+    -h|--help) usage;;
+    --*) usage;;
+    -*) usage;;
+    *) break;;
+  esac
+done
+[ $# -eq 2 ] || usage
+[ -n "$base" ] || usage
+[ -n "$check_cmd" ] || usage
+branch_a=$1; branch_b=$2
+case $max in ''|*[!0-9]*) die "--max needs a non-negative integer";; esac
+max=$((10#$max))
+timeout=${DEVKIT_PICK_TIMEOUT:-600}
+case $timeout in ''|*[!0-9]*|0) die "DEVKIT_PICK_TIMEOUT must be a positive integer";; esac
+timeout=$((10#$timeout))
+tick=0.05
+
+root=$(git rev-parse --show-toplevel 2>/dev/null) || die "not inside a git repo"
+cd "$root" || die "cannot enter $root"
+base_sha=$(git rev-parse -q --verify "$base^{commit}" 2>/dev/null) || die "unknown base ref: $base"
+sha_a=$(git rev-parse -q --verify "$branch_a^{commit}" 2>/dev/null) || die "unknown branch: $branch_a"
+sha_b=$(git rev-parse -q --verify "$branch_b^{commit}" 2>/dev/null) || die "unknown branch: $branch_b"
+
+# A filtered copy of the environment: no caller task, session or view variables leak into runs.
+unset_list=
+for v in $(compgen -e 2>/dev/null); do
+  case $v in DEVKIT_*|CLAUDE*|REX*|HERDR*) unset_list="$unset_list $v";; esac
+done
+
+work=$(mktemp -d) || die "cannot create temp dir"
+mkdir -p "$work/clone" "$work/log" "$work/res" "$work/pg" "$work/wd" "$work/stop" "$work/fired" "$work/hm" "$work/crosstests"
+pids_file="$work/pids"; : > "$pids_file"
+cleanup() {
+  local f p
+  if [ -f "$pids_file" ]; then
+    while IFS= read -r p; do [ -n "$p" ] && kill -KILL "$p" 2>/dev/null; done < "$pids_file"
+  fi
+  for f in "$work"/pg/*; do [ -f "$f" ] || continue; p=$(cat "$f" 2>/dev/null); [ -n "$p" ] && kill -KILL -- "-$p" 2>/dev/null; done
+  for f in "$work"/wd/*; do [ -f "$f" ] || continue; p=$(cat "$f" 2>/dev/null); [ -n "$p" ] && kill -KILL "$p" 2>/dev/null; done
+  rm -rf "$work"
+}
+interrupted() { trap '' INT TERM; trap - EXIT; cleanup; exit "$1"; }
+trap cleanup EXIT
+trap 'interrupted 143' TERM
+trap 'interrupted 130' INT
+
+make_clone() { # dest sha
+  local dest=$1 sha=$2 refs ref b
+  git clone -q --no-hardlinks "$root" "$dest" >/dev/null 2>&1 || return 1
+  # Carry source branch names so --base REF resolves the same way after the remote is removed.
+  refs=$(git -C "$root" for-each-ref --format='%(refname)' refs/heads/ 2>/dev/null)
+  while IFS= read -r ref; do
+    [ -n "$ref" ] || continue
+    b=${ref#refs/heads/}
+    [ "$b" = "$ref" ] && continue
+    git -C "$dest" update-ref "refs/heads/$b" "$(git -C "$root" rev-parse -q --verify "$ref")" || return 1
+  done <<EOF
+$refs
+EOF
+  git -C "$dest" remote remove origin >/dev/null 2>&1 || true
+  git -C "$dest" checkout -q --detach "$sha" >/dev/null 2>&1 || return 1
+}
+
+run_proc() { # clone tag args... -> exit code (124 on timeout), output in $work/log/$tag
+  local cl=$1 tag=$2; shift 2
+  local stop="$work/stop/$tag" fired="$work/fired/$tag" pgf="$work/pg/$tag" wdf="$work/wd/$tag"
+  local home child w rc ticks timed=0
+  rm -f "$stop" "$fired" "$pgf" "$wdf"
+  home=$(mktemp -d "$work/hm/h.XXXXXX") || return 125
+  printf '[user]\n\tname = t\n\temail = t@example.com\n' > "$home/.gitconfig"
+  (
+    cd "$cl" || exit 127
+    [ -z "$unset_list" ] || unset $unset_list
+    export HOME="$home"
+    exec perl -e 'setpgrp(0,0); exec @ARGV or exit 127' -- "$@"
+  ) > "$work/log/$tag" 2>&1 &
+  child=$!
+  printf '%s\n' "$child" > "$pgf"
+  ticks=$((10#$timeout * 20))
+  (
+    n=0
+    while [ ! -f "$stop" ] && [ "$n" -lt "$ticks" ]; do sleep "$tick"; n=$((10#$n + 1)); done
+    [ -f "$stop" ] && exit 0
+    : > "$fired"
+    kill -TERM -- "-$child" 2>/dev/null
+    sleep 1 # sleep-ok: grace before the group kill
+    kill -KILL -- "-$child" 2>/dev/null
+  ) >/dev/null 2>&1 &
+  w=$!
+  printf '%s\n' "$w" > "$wdf"
+  wait "$child" 2>/dev/null; rc=$?
+  : > "$stop"
+  wait "$w" 2>/dev/null
+  kill -KILL -- "-$child" 2>/dev/null || true
+  [ -f "$fired" ] && timed=1
+  rm -f "$pgf" "$wdf" "$stop" "$fired"
+  rm -rf "$home"
+  [ "$timed" -eq 1 ] && return 124
+  return "$rc"
+}
+
+changed_lines() { # sha -> added and deleted lines against base, tests excluded
+  git -C "$root" diff --numstat --no-renames "$base_sha" "$1" -- . ':(exclude)tests' | awk '
+    { if ($1 ~ /^[0-9]+$/) s += $1; if ($2 ~ /^[0-9]+$/) s += $2 }
+    END { print s + 0 }'
+}
+
+for tag in A B; do
+  if [ "$tag" = A ]; then branch=$branch_a; sha=$sha_a; other_sha=$sha_b; else branch=$branch_b; sha=$sha_b; other_sha=$sha_a; fi
+
+  cl="$work/clone/own.$tag"
+  make_clone "$cl" "$sha" || die "cannot clone $branch"
+  run_proc "$cl" "own.$tag" bash -c "$check_cmd"
+  if [ "$?" -eq 0 ]; then echo pass > "$work/res/own.$tag"; else echo fail > "$work/res/own.$tag"; fi
+
+  cl="$work/clone/cross.$tag"
+  make_clone "$cl" "$sha" || die "cannot clone $branch"
+  git -C "$root" diff --name-only -z --diff-filter=AM --no-renames "$base_sha" "$other_sha" -- tests/ > "$work/crosstests/$tag"
+  if [ -s "$work/crosstests/$tag" ]; then
+    xargs -0 git -C "$cl" checkout -q "$other_sha" -- < "$work/crosstests/$tag" >/dev/null 2>&1 || die "cannot copy cross tests for $branch"
+  fi
+  for tsrc in "$other_sha" "$base_sha"; do
+    git -C "$root" ls-tree -r --name-only -z "$tsrc" -- tests/ > "$work/crosstests/names.$tag" || die "cannot list cross tests for $branch"
+    while IFS= read -r -d '' tpath; do
+      if [ ! -e "$cl/$tpath" ] && [ ! -L "$cl/$tpath" ]; then
+        git -C "$cl" checkout -q "$tsrc" -- "$tpath" >/dev/null 2>&1 || die "cannot restore cross test for $branch"
+      fi
+    done < "$work/crosstests/names.$tag"
+  done
+  run_proc "$cl" "cross.$tag" bash -c "$check_cmd"
+  if [ "$?" -eq 0 ]; then echo pass > "$work/res/cross.$tag"; else echo fail > "$work/res/cross.$tag"; fi
+
+  echo "$(changed_lines "$sha")" > "$work/res/size.$tag"
+
+  cl="$work/clone/mut.$tag"
+  make_clone "$cl" "$sha" || die "cannot clone $branch"
+  if [ -f "$mutate" ]; then
+    mbase=$base
+    [ "$(git -C "$cl" rev-parse -q --verify "$base^{commit}" 2>/dev/null)" = "$base_sha" ] || mbase=$base_sha
+    run_proc "$cl" "mut.$tag" bash "$mutate" --base "$mbase" --max "$max"
+    mrc=$?
+    mp= ms=
+    if [ "$mrc" -eq 0 ]; then
+      awk '/^[0-9]+ planted, [0-9]+ survived$/ { p=$1; s=$3 } END { if (p != "") print p, s }' "$work/log/mut.$tag" > "$work/res/mut.$tag.sum"
+      if read -r mp ms < "$work/res/mut.$tag.sum"; then
+        echo "$mp $ms" > "$work/res/mut.$tag"
+      else
+        echo unknown > "$work/res/mut.$tag"
+      fi
+    else
+      echo unknown > "$work/res/mut.$tag"
+    fi
+  else
+    echo unknown > "$work/res/mut.$tag"
+  fi
+done
+
+mut_bad=0
+for tag in A B; do [ "$(cat "$work/res/mut.$tag")" = unknown ] && mut_bad=1; done
+if [ "$mut_bad" -eq 1 ]; then printf 'unknown\n' > "$work/res/mut.A"; printf 'unknown\n' > "$work/res/mut.B"; fi
+
+printf '%-20s %-5s %-5s %-10s %s\n' branch own cross planted size
+print_row() { # branch tag
+  local branch=$1 tag=$2 own cross mut planted size p1 p2
+  own=$(cat "$work/res/own.$tag"); cross=$(cat "$work/res/cross.$tag"); mut=$(cat "$work/res/mut.$tag"); size=$(cat "$work/res/size.$tag")
+  planted=unknown
+  if [ "$mut" != unknown ]; then p1=${mut%% *}; p2=${mut#* }; planted="$p2/$p1"; fi
+  printf '%-20s %-5s %-5s %-10s %s\n' "$branch" "$own" "$cross" "$planted" "$size"
+}
+print_row "$branch_a" A
+print_row "$branch_b" B
+
+own_a=$(cat "$work/res/own.A"); own_b=$(cat "$work/res/own.B")
+cross_a=$(cat "$work/res/cross.A"); cross_b=$(cat "$work/res/cross.B")
+mut_a=$(cat "$work/res/mut.A"); mut_b=$(cat "$work/res/mut.B")
+size_a=$(cat "$work/res/size.A"); size_b=$(cat "$work/res/size.B")
+
+if [ "$own_a" = fail ] && [ "$own_b" = fail ]; then
+  echo "both failed own"; exit 1
+fi
+if [ "$own_a" = pass ] && [ "$own_b" = fail ]; then echo "winner: $branch_a because own passes"; exit 0; fi
+if [ "$own_b" = pass ] && [ "$own_a" = fail ]; then echo "winner: $branch_b because own passes"; exit 0; fi
+if [ "$cross_a" = pass ] && [ "$cross_b" = fail ]; then echo "winner: $branch_a because cross passes"; exit 0; fi
+if [ "$cross_b" = pass ] && [ "$cross_a" = fail ]; then echo "winner: $branch_b because cross passes"; exit 0; fi
+if [ "$cross_a" = fail ] && [ "$cross_b" = fail ]; then echo "judge needed"; exit 3; fi
+
+if [ "$mut_a" != unknown ] && [ "$mut_b" != unknown ]; then
+  pa=${mut_a%% *}; ka=${mut_a#* }
+  pb=${mut_b%% *}; kb=${mut_b#* }
+  # A zero planted count has nothing surviving, so its share is zero.
+  [ "$pa" -eq 0 ] && pa=1 && ka=0
+  [ "$pb" -eq 0 ] && pb=1 && kb=0
+  lhs=$((10#$ka * 10#$pb)); rhs=$((10#$kb * 10#$pa))
+  if [ "$lhs" -lt "$rhs" ]; then echo "winner: $branch_a because lower survived share"; exit 0; fi
+  if [ "$rhs" -lt "$lhs" ]; then echo "winner: $branch_b because lower survived share"; exit 0; fi
+fi
+if [ "$size_a" -lt "$size_b" ]; then echo "winner: $branch_a because fewer changed lines"; exit 0; fi
+if [ "$size_b" -lt "$size_a" ]; then echo "winner: $branch_b because fewer changed lines"; exit 0; fi
+echo "judge needed"
+exit 3

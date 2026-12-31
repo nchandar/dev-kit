@@ -3,7 +3,7 @@
 #   ledger start <slug> [note]                          create a task (ledger + state.md), keep .devkit out of git, print its id; refused inside a worker (exit 3)
 #   ledger current                                      print this session's open task, else exit 1 (uses $CLAUDE_CODE_SESSION_ID)
 #   ledger [-t id] <phase> <decision> <reason> [evidence] [result]   (phases path, done, base, start, current, verify-gate are reserved)
-#   ledger [-t id] accept "<id> accepted" <reason>      for a --lead worker, refused (exit 5) when its branch is not built on the default branch tip, a rejection skips that check; a worker may accept only an id it spawned (run/<id>.parent written by spawn); its own id, a sibling or its parent exits 3
+#   ledger [-t id] accept "<id> accepted" <reason>      for a --lead worker, refused (exit 5) when its branch is not built on the default branch tip, and for any spawned worker whose handoff is missing or shows no evidence; a rejection skips both checks; a worker may accept only an id it spawned (run/<id>.parent written by spawn); its own id, a sibling or its parent exits 3
 #   ledger [-t id] done [--waive "<reason>"] [summary]  mark the task finished; needs a passing verify-gate row for the current tree, or a waive reason of 20+ chars; refused inside a worker (exit 3)
 #   ledger [-t id] path | ledger base                   print task dir | .devkit dir
 #   ledger [-t id] gate-row <tier> <reason> <evidence> <result>   append the verify-gate row (bin/verify only, with the token it exports)
@@ -175,6 +175,15 @@ lead_base_check() { local id=$1 br=devkit/$task-$1 def tip n d c
   d=${def#refs/heads/}; d=${d#refs/remotes/}
   echo "ledger: lead $id is not built on the current $d: $br is $n commit(s) behind it. Rebase it (git -C $D/wt/$id rebase $d), rerun the checks, then accept again. A rejection skips this check." >&2
   return 1; }
+# an accept without evidence turns "it says it works" into a pass: a spawned worker's report must show a command, a file:line or a link outside its checklist
+evidence_check() { local id=$1 h
+  case $id in ''|.|..|*/*) return 0;; esac
+  [ -f "$D/run/$id.status" ] || return 0 # not a spawned worker
+  h=$D/handoffs/$id.md
+  [ -s "$h" ] || { echo "ledger: $id left no handoff at $h; reject it, or get the report first" >&2; return 1; }
+  awk '/^##+ *Checklist/{exit} {print}' "$h" | grep -qE '`[^`]+`|[A-Za-z0-9_./-]+:[0-9]+|https?://[^ ]+|(exit|rc)[ =:]*[0-9]+|[0-9]+ (passed|failed)' && return 0
+  echo "ledger: $id shows no evidence in $h (a command in backticks, file:line, exit code, test count or link, outside the checklist). Reject it and respawn once, or check the claim yourself and record that as a review row." >&2
+  return 1; }
 if [ "${1:-}" = accept ]; then
   read -r aid averdict _ <<< "${2:-}"
   # a worker signs off its children, never its own work or a peer's: the stop gate must stay a parent decision
@@ -194,7 +203,7 @@ if [ "${1:-}" = accept ]; then
       exit 3
     fi
   fi
-  if [ "${averdict:-}" = accepted ]; then lead_base_check "$aid" || exit 5; fi
+  if [ "${averdict:-}" = accepted ]; then evidence_check "$aid" || exit 5; lead_base_check "$aid" || exit 5; fi
 fi
 [ $# -ge 3 ] || die "usage: ledger [-t id] phase decision reason [evidence] [result] (phases path, done, base, start, current, verify-gate are reserved)"
 [ "${1:-}" = verify-gate ] && die "phase 'verify-gate' is reserved: bin/verify writes it through ledger gate-row"

@@ -13,6 +13,8 @@
 # TERM, INT or HUP stop the run and its watchdog, record not-run "interrupted" and exit 143, 130 or 129.
 # A pass is recorded only if the tree id is unchanged after the run; a mid-run edit is not-run "tree changed during the run".
 # A failing suite is rerun once on its own; a pass on rerun is still a fail ("flaky: <suite>"). Seconds are checked against $VERIFY_BUDGET (default bin/verify.budget).
+# Last, bin/mutate beside this script plants a few bugs in the changed bash lines, for $VERIFY_MUTATE_LIMIT seconds (default 90, 0 skips).
+# It only warns: survivors go to stderr and the count into the row; the result never changes because of it.
 # Exit 0 pass, 1 fail, 2 could not run (missing tool, crash, unparsable output; recorded not-run). Row: phase verify-gate, decision tier, reason "tree <id> <secs>s[; why]", evidence log, result.
 set -u
 here=$(cd "$(dirname "$0")" && pwd); ledger="$here/ledger"; run="$here/run"
@@ -64,7 +66,7 @@ esac
 "$ledger" -t "$task" path >/dev/null 2>&1 || die "task $task is closed or gone"
 export DEVKIT_TASK=$task
 
-tier=-; tree=?; evidence=; run_pid=; watch_pid=; base_kind=
+tier=-; tree=?; evidence=; run_pid=; watch_pid=; mut_pid=; planted=; base_kind=
 finish() { # result exit-code why
   local why=${3:-} reason; reason="tree $tree $SECONDS""s"; [ -z "$base_kind" ] || reason="$reason; base $base_kind"
   [ -z "$why" ] || reason="$reason; $why"
@@ -74,10 +76,11 @@ finish() { # result exit-code why
 cant() { finish not-run 2 "$*"; }
 # A pass covers the tree the run started on: a mid-run edit must not be recorded against the old id.
 pass_if_unchanged() { local now; now=$(tree_id) || cant "cannot recompute the tree id"
-  [ "$now" = "$tree" ] || cant "tree changed during the run"; finish pass 0; }
+  [ "$now" = "$tree" ] || cant "tree changed during the run"; finish pass 0 "$planted"; }
 # A signal must not leave the run or the watchdog alive: stop both, record not-run, then exit by signal code.
 interrupted() { # signal exit-code
   trap '' TERM INT HUP
+  [ -z "$mut_pid" ] || { kill -TERM "$mut_pid" 2>/dev/null; wait "$mut_pid" 2>/dev/null; } # it stops its own jobs
   [ -z "$run_pid" ] || kill -TERM -- "-$run_pid" 2>/dev/null
   if [ -n "$watch_pid" ]; then pkill -TERM -P "$watch_pid" 2>/dev/null; kill -TERM "$watch_pid" 2>/dev/null; fi
   # KILL before waiting: a run that ignores TERM must not keep the handler blocked
@@ -164,6 +167,19 @@ if [ $rc -ne 0 ]; then
   finish fail 1 "flaky:${flaky}"
 fi
 
+# Green tests that miss a planted bug prove little: say so, without failing the gate
+planted_bugs() { local lim=${VERIFY_MUTATE_LIMIT:-90} out rc last
+  case $lim in *[!0-9]*) lim=90;; esac
+  [ "$((10#$lim))" -gt 0 ] && [ -x "$here/mutate" ] || return 0
+  out="$rundir/mutate"
+  "$here/mutate" --base "$base" --no-baseline --max 6 --limit "$lim" > "$out" 2>&1 & mut_pid=$!
+  wait "$mut_pid"; rc=$?; mut_pid=
+  last=$(tail -n 1 "$out")
+  if [ $rc -ne 0 ]; then planted="planted bugs: could not run"; echo "verify: WARN planted-bug check could not run: $last" >&2; return 0; fi
+  case $last in *planted*) planted="planted bugs: $last";; *) return 0;; esac
+  if grep -q "$(printf '\t')- " "$out"; then echo "verify: WARN no test notices these planted bugs:" >&2; sed '$d' "$out" >&2; fi
+  return 0; }
+
 # The base commit's scanner is the one that counts: a neutered working copy must not pass itself.
 # s5a adds `verify base-commit` (the task-start base); this falls back to the old merge-base rule when it is absent.
 scan_commit() { "$here/verify" base-commit 2>/dev/null || git merge-base HEAD origin/main 2>/dev/null || git merge-base HEAD main 2>/dev/null || git merge-base HEAD origin/master 2>/dev/null || git merge-base HEAD master 2>/dev/null; }
@@ -192,4 +208,5 @@ if [ -f "$budget" ]; then
   if [ -n "$wall" ]; then [ "$wall" -le "$total_max" ] || finish fail 1 "slow: wall ${wall}s > ${total_max}s"
   else [ "$total" -le "$total_max" ] || finish fail 1 "slow: total ${total}s > ${total_max}s"; fi
 else echo "verify: no budget file at $budget, slow check skipped" >&2; fi
+planted_bugs
 pass_if_unchanged

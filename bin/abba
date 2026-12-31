@@ -1,0 +1,186 @@
+#!/usr/bin/env bash
+# Compare command speed fairly: side A at --base REF, side B with the current working tree.
+# Usage: bin/abba [--pairs N] [--max-slowdown PCT] --base REF -- CMD...
+#   Defaults: 6 pairs (N timed runs per side), 10 percent. Alternating order ABBA spreads noise.
+#   Exit 1 only when B is slower by more than PCT and the slower lower quartile is above the
+#   faster upper quartile (needs 3 pairs or more); 0 otherwise; 2 on usage error or a failed run.
+#   Hidden for tests: --stats-file FILE reads "A seconds" / "B seconds" lines instead of running.
+set -u
+pairs=6; limit=10; base=; stats_file=
+
+die() { echo "abba: $*" >&2; exit 2; }
+
+while [ $# -gt 0 ]; do
+  case $1 in
+    --pairs) [ $# -ge 2 ] || die "--pairs needs a value"; pairs=$2; shift 2;;
+    --max-slowdown) [ $# -ge 2 ] || die "--max-slowdown needs a value"; limit=$2; shift 2;;
+    --base) [ $# -ge 2 ] || die "--base needs a value"; base=$2; shift 2;;
+    --stats-file) [ $# -ge 2 ] || die "--stats-file needs a value"; stats_file=$2; shift 2;;
+    --) shift; break;;
+    *) die "usage: bin/abba [--pairs N] [--max-slowdown PCT] --base REF -- CMD...";;
+  esac
+done
+
+perl -e 'exit($ARGV[0] =~ /^[1-9][0-9]*$/ ? 0 : 1)' "$pairs" || die "--pairs wants a positive integer"
+perl -e 'exit($ARGV[0] =~ /^(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)$/ ? 0 : 1)' "$limit" || die "--max-slowdown wants a non-negative number"
+
+load_average() {
+  if [ -r /proc/loadavg ]; then
+    awk '{print $1, $2, $3}' /proc/loadavg
+  else
+    sysctl -n vm.loadavg 2>/dev/null | tr -d '{}' | awk '{print $1, $2, $3}'
+  fi
+}
+
+report_stats() { # stats_file max_slowdown_pct
+  perl -e '
+    use strict; use warnings;
+    my ($file, $limit, $load) = @ARGV;
+    $load = "unavailable" if !defined($load) || $load =~ /^\s*$/;
+    open my $fh, "<", $file or do { print STDERR "abba: cannot read $file: $!\n"; exit 2 };
+    my (@A, @B);
+    while (my $ln = <$fh>) {
+      $ln =~ s/\s+$//;
+      next if $ln eq "" || $ln =~ /^#/;
+      my ($side, $val) = split /\s+/, $ln;
+      if (!defined($val) || ($side ne "A" && $side ne "B") || $val !~ /^(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)$/) {
+        print STDERR "abba: bad stats line: $ln\n";
+        exit 2;
+      }
+      push @{ $side eq "A" ? \@A : \@B }, $val + 0;
+    }
+    close $fh;
+    if (!@A || !@B || scalar @A != scalar @B) {
+      print STDERR "abba: stats file needs equal non-empty A and B runs\n";
+      exit 2;
+    }
+    my $median = sub {
+      my @x = sort { $a <=> $b } @_;
+      my $n = scalar @x;
+      return $n % 2 ? $x[int($n / 2)] : ($x[$n / 2 - 1] + $x[$n / 2]) / 2;
+    };
+    my $quartiles = sub { # Tukey hinges
+      my @x = sort { $a <=> $b } @_;
+      my $n = scalar @x;
+      my @lo = @x[0 .. int(($n - 1) / 2)];
+      my @hi = @x[int($n / 2) .. $n - 1];
+      return ($median->(@lo), $median->(@hi));
+    };
+    my @sa = sort { $a <=> $b } @A;
+    my @sb = sort { $a <=> $b } @B;
+    my ($ma, $mb) = ($median->(@A), $median->(@B));
+    my ($qa1, $qa3) = $quartiles->(@A);
+    my ($qb1, $qb3) = $quartiles->(@B);
+    my $slower = "";
+    if (@A < 3) {} # one or two runs have no spread to compare against
+    elsif ($mb > $ma) { $slower = "B" if $qb1 > $qa3; }
+    elsif ($ma > $mb) { $slower = "A" if $qa1 > $qb3; }
+    my $verdict = $slower eq "" ? "no measurable difference" : $slower eq "B" ? "slower" : "faster";
+    my $pct = $ma == 0 ? 0 : 100 * ($mb - $ma) / $ma;
+    printf "A median %.6f min %.6f max %.6f runs %d\n", $ma, $sa[0], $sa[-1], scalar @A;
+    printf "B median %.6f min %.6f max %.6f runs %d\n", $mb, $sb[0], $sb[-1], scalar @B;
+    printf "median change B vs A: %+.2f%%\n", $pct;
+    print "load average: $load\n";
+    print "verdict: $verdict\n";
+    exit($slower eq "B" && $pct > $limit + 1e-9 ? 1 : 0);
+  ' "$1" "$2" "$(load_average)"
+}
+
+if [ -n "$stats_file" ]; then
+  [ -r "$stats_file" ] || die "cannot read stats file: $stats_file"
+  report_stats "$stats_file" "$limit"
+  exit $?
+fi
+
+[ -n "$base" ] || die "--base REF is required"
+[ $# -ge 1 ] || die "no command after --"
+root=$(git rev-parse --show-toplevel 2>/dev/null) || die "not inside a git checkout"
+base_commit=$(git -C "$root" rev-parse --verify -q "$base^{commit}") || die "bad --base ref: $base"
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/abba.XXXXXX") || die "cannot create temp dir"
+keep=0; child=
+stop_child() {
+  [ -n "$child" ] || return 0
+  kill -TERM -- "-$child" 2>/dev/null || kill -TERM "$child" 2>/dev/null
+  wait "$child" 2>/dev/null
+  kill -KILL -- "-$child" 2>/dev/null || true
+  child=
+}
+cleanup() {
+  stop_child
+  if [ "$keep" = 1 ]; then
+    rm -rf "$work/A" "$work/B" "$work/home-A" "$work/home-B" "$work/b.patch"
+  else
+    rm -rf "$work"
+  fi
+}
+on_signal() { trap - EXIT; cleanup; exit "$1"; }
+trap cleanup EXIT
+trap 'on_signal 130' INT
+trap 'on_signal 143' TERM
+
+mkdir -p "$work/logs" "$work/home-A" "$work/home-B"
+prefix=$(git rev-parse --show-prefix) # CMD starts where the caller stands
+head=$(git -C "$root" rev-parse HEAD) || die "cannot resolve HEAD"
+git clone -q --no-checkout "$root" "$work/A" || die "cannot clone side A"
+git -C "$work/A" remote remove origin || die "cannot remove side A remote"
+git -C "$work/A" -c advice.detachedHead=false checkout -q "$base_commit" || die "cannot check out $base_commit in side A"
+git clone -q --no-checkout "$root" "$work/B" || die "cannot clone side B"
+git -C "$work/B" remote remove origin || die "cannot remove side B remote"
+git -C "$work/B" -c advice.detachedHead=false checkout -q "$head" || die "cannot check out HEAD in side B"
+git -C "$root" diff HEAD --binary > "$work/b.patch" || die "cannot read working-tree changes"
+if [ -s "$work/b.patch" ]; then
+  git -C "$work/B" apply "$work/b.patch" || die "cannot apply working-tree changes to side B"
+fi
+( git -C "$root" ls-files --others --exclude-standard -z ) | while IFS= read -r -d '' f; do
+  mkdir -p "$work/B/$(dirname -- "$f")" || exit 1
+  cp -P "$root/$f" "$work/B/$f" || exit 1
+done || die "cannot copy untracked files to side B"
+
+run_one() { # side tag cmd...
+  local side=$1 tag=$2
+  shift 2
+  local log="$work/logs/$side-$tag.log" tf="$work/logs/$side-$tag.time" rc
+  HOME="$work/home-$side" perl -MPOSIX=setsid -MTime::HiRes=time -e '
+    use strict; use warnings;
+    my ($dir, $out) = (shift, shift);
+    chdir $dir or do { print STDERR "abba: chdir $dir: $!\n"; exit 127 };
+    setsid();
+    my $t0 = time;
+    my $st = system { $ARGV[0] } @ARGV;
+    my $t1 = time;
+    my $code = $st == -1 ? 127 : ($st & 127) ? 128 + ($st & 127) : $st >> 8;
+    open my $fh, ">", $out or do { print STDERR "abba: cannot write $out: $!\n"; exit 127 };
+    printf $fh "%.6f\n", $t1 - $t0;
+    close $fh;
+    exit $code;
+  ' "$work/$side/$prefix" "$tf" "$@" > "$log" 2>&1 < /dev/null &
+  child=$!
+  wait "$child"; rc=$?; child=
+  if [ "$rc" -ne 0 ]; then
+    echo "abba: side $side exited $rc, log: $log" >&2
+    keep=1
+    exit 2
+  fi
+}
+
+append_time() { # side tag
+  printf '%s %s\n' "$1" "$(cat "$work/logs/$1-$2.time")" >> "$work/times"
+}
+
+run_one A warm "$@"
+run_one B warm "$@"
+: > "$work/times"
+i=1
+while [ "$i" -le "$pairs" ]; do
+  if [ "$((10#$i % 2))" -eq 1 ]; then
+    run_one A "$i" "$@"; append_time A "$i"
+    run_one B "$i" "$@"; append_time B "$i"
+  else
+    run_one B "$i" "$@"; append_time B "$i"
+    run_one A "$i" "$@"; append_time A "$i"
+  fi
+  i=$((10#$i + 1))
+done
+report_stats "$work/times" "$limit"
+exit $?

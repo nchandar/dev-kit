@@ -4,12 +4,21 @@
 # their logs merge in a fixed order below, so the output and the passed/failed count stay deterministic.
 # Usage: tests/spawn-interactive.test.sh
 set -u
-unset DEVKIT_DEPTH DEVKIT_MODEL DEVKIT_SAFE DEVKIT_DRYRUN DEVKIT_MAX_WORKERS DEVKIT_MAX_DEPTH DEVKIT_CHILD_WAIT DEVKIT_TIMEOUT DEVKIT_VIEW DEVKIT_VIEW_KEEP DEVKIT_VIEW_NOTIFY DEVKIT_MODE DEVKIT_POLL DEVKIT_GRACE DEVKIT_IDLE_WAIT GIT_CONFIG_COUNT
+unset DEVKIT_DEPTH DEVKIT_MODEL DEVKIT_SAFE DEVKIT_DRYRUN DEVKIT_MAX_WORKERS DEVKIT_MAX_DEPTH DEVKIT_CHILD_WAIT DEVKIT_TIMEOUT DEVKIT_VIEW DEVKIT_VIEW_KEEP DEVKIT_VIEW_NOTIFY DEVKIT_MODE DEVKIT_POLL DEVKIT_GRACE DEVKIT_IDLE_WAIT DEVKIT_SETTINGS GIT_CONFIG_COUNT
 unset CLAUDE_CODE_SESSION_ID  # a developer's real session pointer must not leak into scratch repos
 for i in 0 1 2 3 4 5 6 7 8 9; do unset "GIT_CONFIG_KEY_$i" "GIT_CONFIG_VALUE_$i"; done
 here=$(cd "$(dirname "$0")/.." && pwd); spawn="$here/bin/spawn"
 pass=0; fail=0
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+cat > "$t/kit.conf" <<'K'
+feature.always-on = off
+feature.always-on.limit = 0
+feature.speed-gate = off
+feature.lean = off
+view = herdr
+K
+export DEVKIT_SETTINGS="$t/kit.conf"
+export HOME="$t/home"; mkdir -p "$HOME"
 export DEVKIT_VIEW_CLOSE_DELAY=0 DEVKIT_POLL=1 DEVKIT_GRACE=0
 echo "do the thing" > "$t/brief.md"
 # one prebuilt scratch repo: each section copies it, so no section builds or mutates a repo the others use
@@ -44,7 +53,9 @@ case "$1 $2" in
       # STUB_LATE counts from stub start (not from the drop), so keep it above STUB_DROP
       # the default handoff is final (ends with its checklist); STUB_DRAFT or STUB_LATE makes it the early partial one
       hbody='stub handoff\n## Checklist\n- [x] 1. done\n'; [ -z "${STUB_DRAFT:-}${STUB_LATE:-}" ] || hbody='stub handoff\n'
-      if [ "$STUB_DROP" = 0 ]; then printf "$hbody" > "$hf"
+      if [ -n "${STUB_DROP_SEEN:-}" ]; then # drop STUB_DROP seconds after this text shows up in a file, however slow the machine is
+        ( i=0; while [ $i -lt 600 ] && ! grep -qF "$STUB_DROP_SEEN" "$STUB_DROP_IN" 2>/dev/null; do sleep 0.05; i=$((i+1)); done; sleep "$STUB_DROP"; printf "$hbody" > "$hf" ) >/dev/null 2>&1 & # sleep-ok: bounded poll for the event under test
+      elif [ "$STUB_DROP" = 0 ]; then printf "$hbody" > "$hf"
       else ( sleep "$STUB_DROP"; printf "$hbody" > "$hf" ) >/dev/null 2>&1 & fi
       [ -z "${STUB_LATE:-}" ] || ( sleep "$STUB_LATE"; printf '\n## Checklist\n- [x] 1. done\n' >> "$hf" ) >/dev/null 2>&1 &
     fi;;
@@ -75,6 +86,8 @@ irun2() { ( export PATH="$hs:$PATH"; "$@" ); }
 tailargs() { grep '^agent start' "$HERDR_LOG" | sed 's/^.* -- //'; }
 # bounded polls replace fixed sleeps: they end as soon as the thing happens, so the wait is a guard, not a cost
 waitlog() { local n=0; while [ $n -lt 200 ] && ! grep -q "$1" "${2:-$HERDR_LOG}" 2>/dev/null; do sleep 0.05; n=$((n+1)); done; } # sleep-ok: bounded poll (200 tries) for a herdr log line
+# bash drops about 1 in 150 INTs that reach only the script while it runs a short command (TERM is never lost), so press it again until it stops
+int_until_gone() { local n=0; while [ $n -lt 400 ] && kill -0 "$1" 2>/dev/null; do [ $((n % 20)) -ne 0 ] || kill -INT "$1" 2>/dev/null; sleep 0.05; n=$((n+1)); done; } # sleep-ok: bounded poll for the spawn to exit
 # a launch line is waited for while its spawn lives: a loaded machine can take longer than a fixed window, and
 # killing before the launch reports an INT against a run that never started (no tab to close, no killed row)
 waitlive() { local n=0; while [ $n -lt 600 ] && ! grep -q "$1" "${2:-$HERDR_LOG}" 2>/dev/null && kill -0 "$3" 2>/dev/null; do sleep 0.05; n=$((n+1)); done; grep -q "$1" "${2:-$HERDR_LOG}" 2>/dev/null; } # sleep-ok: bounded poll (600 tries) for a launch line while its spawn lives
@@ -400,7 +413,7 @@ ok "interrupted interactive spawn closes its tab, records killed and frees its s
 : > "$HERDR_LOG"
 # a plain async job ignores SIGINT; perl restores the default so spawn's INT trap can fire
 ( export PATH="$hs:$PATH"; exec perl -e '$SIG{INT}="DEFAULT"; exec @ARGV' "$spawn" i2 claude "$t/brief.md" ) 2>/dev/null &
-sp=$!; waitlive "^agent prompt i2 " "$HERDR_LOG" "$sp"; kill -INT $sp; wait $sp 2>/dev/null; waitlog "tab close X:t9" # poll until the tab exists and the cleanup closed it
+sp=$!; waitlive "^agent prompt i2 " "$HERDR_LOG" "$sp"; int_until_gone $sp; wait $sp 2>/dev/null; waitlog "tab close X:t9" # poll until the tab exists and the cleanup closed it
 ok "INT (cancelled): tab closed, killed recorded, slot freed" 'grep -q "tab close X:t9" "$HERDR_LOG" && grep -q "^killed" $TD/run/i2.status && [ -z "$(ls -d $DEVKIT_DIR/run/slot.* 2>/dev/null)" ]'
 grep -q "tab close X:t9" "$HERDR_LOG" && grep -q "^killed" $TD/run/i2.status && [ -z "$(ls -d $DEVKIT_DIR/run/slot.* 2>/dev/null)" ] || echo "diag INT: tab_close=$(grep -c "tab close X:t9" "$HERDR_LOG") status=$(cat $TD/run/i2.status 2>/dev/null) run=$(ls $DEVKIT_DIR/run 2>/dev/null | tr "\n" " ") log=$(tail -n 5 "$HERDR_LOG" | tr "\n" "|")" # failure evidence only: CI flaked here once without a cause
 : > "$HERDR_LOG"
@@ -425,6 +438,16 @@ STUB_DROP=0 irun "$spawn" ha1 claude "$t/brief.md"
 ok "select: the default (auto) with herdr up is interactive" 'grep -q "^agent start ha1 " "$HERDR_LOG"'
 rm -f "$HERDR_LOG.cli"; STUB_START_RC=1 irun "$spawn" hs1 claude "$t/brief.md" 2>/dev/null; rc=$?
 ok "select: a launch failure with herdr up never falls back to headless" '[ $rc -ne 0 ] && [ ! -e "$HERDR_LOG.cli" ] && grep -q "^failed" $TD/run/hs1.status'
+
+# --- settings view: DEVKIT_VIEW unset takes view from settings; set, the variable wins
+printf 'view = off\n' > "$DEVKIT_DIR/settings.conf"
+rm -f "$HERDR_LOG.cli"; ( unset DEVKIT_VIEW; STUB_DROP=0 irun "$spawn" sv1 claude "$t/brief.md" ) 2>/dev/null; rc=$?
+ok "select: unset DEVKIT_VIEW takes view=off from the project settings" '[ $rc -eq 0 ] && ! grep -q "^agent \|^tab create" "$HERDR_LOG" && grep -q "^claude " "$HERDR_LOG.cli"'
+rm -f "$HERDR_LOG.cli"; DEVKIT_VIEW=herdr STUB_DROP=0 irun "$spawn" sv2 claude "$t/brief.md" 2>/dev/null; rc=$?
+ok "select: DEVKIT_VIEW set wins over the settings view" '[ $rc -eq 0 ] && grep -q "^agent start sv2 " "$HERDR_LOG"'
+rm -f "$HERDR_LOG.cli"; DEVKIT_VIEW= STUB_DROP=0 irun "$spawn" sv3 claude "$t/brief.md" 2>/dev/null; rc=$?
+ok "select: empty DEVKIT_VIEW counts as unset and takes view=off from settings" '[ $rc -eq 0 ] && ! grep -q "^agent \|^tab create" "$HERDR_LOG" && grep -q "^claude " "$HERDR_LOG.cli"'
+rm -f "$DEVKIT_DIR/settings.conf"
 }
 
 # --- E: the checklist instruction rides in the short prompt line, and a missing task list gets one nudge
@@ -433,11 +456,12 @@ STUB_DROP=0 irun "$spawn" p1 claude "$t/brief.md"
 pl=$(grep '^agent prompt p1' "$HERDR_LOG")
 ok "prompt line: names the file, 'before any other tool call' and every todo tool" 'echo "$pl" | grep -q "Read $TD/briefs/p1.prompt and follow it" && echo "$pl" | grep -q "before any other tool call" && for w in TaskCreate TodoWrite update_plan todowrite; do echo "$pl" | grep -q "$w" || exit 1; done'
 ok "prompt line: still one line" '[ $(echo "$pl" | wc -l) -eq 1 ]'
-STUB_DROP=3 DEVKIT_NUDGE_WAIT=1 irun "$spawn" nu1 claude "$t/brief.md"
+# one more second after the nudge: a second one would show
+STUB_DROP_SEEN="nu1 nudge" STUB_DROP_IN="$TD/ledger.tsv" STUB_DROP=1 DEVKIT_NUDGE_WAIT=1 irun "$spawn" nu1 claude "$t/brief.md"
 ok "nudge: no task list on screen -> the instruction is re-sent exactly once" '[ $(grep -c "^agent prompt nu1 " "$HERDR_LOG") -eq 2 ] && grep "^agent prompt nu1 " "$HERDR_LOG" | tail -1 | grep -q "TodoWrite"'
 ok "nudge: ledgered" 'grep -q "nu1 nudge" $TD/ledger.tsv'
 ok "nudge: the pane was read before nudging" 'grep -q "^pane read" "$HERDR_LOG"'
-STUB_DROP=2 DEVKIT_NUDGE_WAIT=1 STUB_PANE="☐ 1. Skim library" irun "$spawn" nu2 claude "$t/brief.md"
+STUB_DROP_SEEN="pane read" STUB_DROP_IN="$HERDR_LOG" STUB_DROP=1 DEVKIT_NUDGE_WAIT=1 STUB_PANE="☐ 1. Skim library" irun "$spawn" nu2 claude "$t/brief.md"
 ok "nudge: a task list on screen -> no nudge" '[ $(grep -c "^agent prompt nu2 " "$HERDR_LOG") -eq 1 ] && ! grep -q "nu2 nudge" $TD/ledger.tsv'
 STUB_DROP=0 DEVKIT_NUDGE_WAIT=0 irun "$spawn" nu3 claude "$t/brief.md"
 ok "nudge: DEVKIT_NUDGE_WAIT=0 turns it off" '[ $(grep -c "^agent prompt nu3 " "$HERDR_LOG") -eq 1 ]'
@@ -449,18 +473,19 @@ printf 'quote " and \x27 and `tick` and $dollar\nsecond line\n\xc3\xa9\xe2\x82\x
 STUB_DROP=0 irun "$spawn" ed1 claude "$base/odd.md"; rc=$?
 ok "edge: quotes, newlines, unicode and backslashes reach the prompt file byte for byte" '[ $rc -eq 0 ] && tail -n 3 $TD/briefs/ed1.prompt | cmp -s - "$base/odd.md" && ! tailargs | grep -q "second line"'
 ok "edge: the herdr prompt line stays a single line for an odd brief" '[ $(grep -c "^agent prompt ed1 " "$HERDR_LOG") -eq 1 ] && ! grep "^agent prompt ed1" "$HERDR_LOG" | grep -q "second line"'
-head -c 300000 /dev/zero | tr '\0' 'x' | fold -w 100 > "$base/long.md"
+head -c 300000 /dev/zero | tr '\0' 'x' | fold -w 7500 > "$base/long.md"
 STUB_DROP=0 irun "$spawn" ed2 claude "$base/long.md"; rc=$?
 ok "edge: a 300 KB brief runs; the prompt file holds it all; argv and the prompt line stay short" '[ $rc -eq 0 ] && [ $(wc -c < $TD/briefs/ed2.prompt) -gt 300000 ] && [ $(grep "^agent prompt ed2 " "$HERDR_LOG" | wc -c) -lt 1200 ] && [ $(grep "^agent start ed2 " "$HERDR_LOG" | wc -c) -lt 1500 ]'
 for bad in "a b" "a/b" "a;b" 'a$b' "../x" "-x y"; do
   irun "$spawn" "$bad" claude "$t/brief.md" 2>/dev/null; rc=$?
   ok "edge: worker id '$bad' is rejected (exit 2), no herdr call" '[ $rc -eq 2 ] && [ ! -s "$HERDR_LOG" ]'
 done
-STUB_DROP=1 irun "$spawn" lv1 claude "$t/brief.md" >/dev/null 2>&1 &
+lv="$base/lv1.go" # the first spawn ends only after the second has been refused
+STUB_DROP_SEEN=go STUB_DROP_IN="$lv" STUB_DROP=0 irun "$spawn" lv1 claude "$t/brief.md" >/dev/null 2>&1 &
 lp=$!; waitlog "^agent prompt lv1 " # poll until the first spawn holds the id instead of a fixed 2 s
 irun2 "$spawn" lv1 claude "$t/brief.md" 2>"$base/lv1.err"; rc=$?
 ok "edge: a second live spawn of the same id exits 2 and does not touch herdr" '[ $rc -eq 2 ] && grep -q "already running" "$base/lv1.err" && [ $(grep -c "^tab create" "$HERDR_LOG") -eq 1 ]'
-wait $lp
+echo go > "$lv"; wait $lp
 ok "edge: the first spawn of that id still finished" 'grep -q "^done" $TD/run/lv1.status'
 STUB_DROP=0 DEVKIT_DEPTH=1 irun "$spawn" nd1 claude "$t/brief.md"
 ok "edge: a nested spawn from a worker (depth 1) puts depth 2 in its tab env" 'grep "^tab create" "$HERDR_LOG" | grep -q -- "--env DEVKIT_DEPTH=2" && grep -q "at depth 2 of 3" $TD/briefs/nd1.prompt'

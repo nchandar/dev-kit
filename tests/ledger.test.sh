@@ -452,4 +452,23 @@ QID2=$(cd "$Q2" && DEVKIT_DEPTH=0 "$Q2/bin/ledger" start done-nolearn "x")
 err=$(cd "$Q2" && DEVKIT_DEPTH=0 "$Q2/bin/ledger" -t "$QID2" done "closing" 2>&1 >/dev/null); rc=$?
 ok "done still closes (and warns) when bin/learn is missing" '[ $rc -eq 0 ] && tail -1 "$Q2/.devkit/tasks/$QID2/ledger.tsv" | cut -f2 | grep -q done && printf "%s" "$err" | grep -q "learn"'
 
+# --- accept reads the report: a spawned worker is accepted only on a handoff that shows evidence
+EV=$("$ledger" start accept-evidence "x"); ED=.devkit/tasks/$EV; mkdir -p "$ED/run" "$ED/handoffs"
+for w in e1 e2 e3 e4 e5; do echo "done 1 1" > "$ED/run/$w.status"; done
+acc() { "$ledger" -t "$EV" accept "$1 ${2:-accepted}" "reviewed" 2>"$t/ev.err"; }
+acc e1; rc=$?
+ok "accept refuses a spawned worker with no handoff" '[ $rc -eq 5 ] && grep -q "no handoff" "$t/ev.err" && ! grep -q "e1 accepted" "$ED/ledger.tsv"'
+printf 'All done, works great.\n\n## Checklist\n- [x] 1. ran `make test`, see a.sh:3\n' > "$ED/handoffs/e2.md"; acc e2; rc=$?
+ok "accept refuses a handoff whose only evidence is its checklist" '[ $rc -eq 5 ] && grep -q "no evidence" "$t/ev.err" && ! grep -q "e2 accepted" "$ED/ledger.tsv"'
+acc e2 rejected; rc=$?
+ok "a rejection needs no evidence" '[ $rc -eq 0 ] && grep -q "e2 rejected" "$ED/ledger.tsv"'
+printf 'PASS\nRan `tests/a.test.sh`.\n## Checklist\n- [x] 1\n' > "$ED/handoffs/e3.md"; acc e3; rc=$?
+ok "a command counts as evidence" '[ $rc -eq 0 ]'
+printf 'ISSUES\nbug at bin/x:12\n' > "$ED/handoffs/e4.md"; acc e4; rc=$?
+ok "a file and line counts as evidence" '[ $rc -eq 0 ]'
+printf 'Answer: yes, see https://example.com/doc\n' > "$ED/handoffs/e5.md"; acc e5; rc=$?
+ok "a source link counts as evidence" '[ $rc -eq 0 ]'
+acc never-spawned; rc=$?
+ok "an id with no run record keeps the old rule" '[ $rc -eq 0 ]'
+
 echo "$pass passed, $fail failed"; [ $fail -eq 0 ]

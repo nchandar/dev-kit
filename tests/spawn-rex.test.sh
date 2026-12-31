@@ -5,7 +5,7 @@
 # merge in a fixed order so the output and the passed/failed count stay deterministic.
 # Usage: tests/spawn-rex.test.sh
 set -u
-unset DEVKIT_DEPTH DEVKIT_MODEL DEVKIT_SAFE DEVKIT_DRYRUN DEVKIT_MAX_WORKERS DEVKIT_MAX_DEPTH DEVKIT_CHILD_WAIT DEVKIT_TIMEOUT DEVKIT_VIEW DEVKIT_VIEW_KEEP DEVKIT_VIEW_NOTIFY DEVKIT_MODE DEVKIT_POLL DEVKIT_GRACE DEVKIT_IDLE_WAIT DEVKIT_NUDGE_WAIT DEVKIT_VIEW_READY REX_SESSION VIEW_RUN_DIR
+unset DEVKIT_DEPTH DEVKIT_MODEL DEVKIT_SAFE DEVKIT_DRYRUN DEVKIT_MAX_WORKERS DEVKIT_MAX_DEPTH DEVKIT_CHILD_WAIT DEVKIT_TIMEOUT DEVKIT_VIEW DEVKIT_VIEW_KEEP DEVKIT_VIEW_NOTIFY DEVKIT_MODE DEVKIT_POLL DEVKIT_GRACE DEVKIT_IDLE_WAIT DEVKIT_NUDGE_WAIT DEVKIT_VIEW_READY REX_SESSION VIEW_RUN_DIR DEVKIT_SETTINGS
 unset CLAUDE_CODE_SESSION_ID # a developer's real session pointer must not leak into scratch repos
 unset REX_BLOCK # a developer's own Rex pane would make the selection probe list sessions
 unset GIT_CONFIG_COUNT # a worker env carries the push guard: a scratch git repo must not inherit it
@@ -15,6 +15,15 @@ export WID=window:01a2247b-1c90-7ca6-8258-713f6cf52bdf # the stub's Rex window i
 here=$(cd "$(dirname "$0")/.." && pwd); spawn="$here/bin/spawn"
 pass=0; fail=0
 t=$(mktemp -d); trap 'pkill -f "$t/stub/claude" 2>/dev/null; rm -rf "$t"' EXIT
+cat > "$t/kit.conf" <<'K'
+feature.always-on = off
+feature.always-on.limit = 0
+feature.speed-gate = off
+feature.lean = off
+view = herdr
+K
+export DEVKIT_SETTINGS="$t/kit.conf"
+export HOME="$t/home"; mkdir -p "$HOME"
 export DEVKIT_VIEW_CLOSE_DELAY=0 DEVKIT_POLL=1 DEVKIT_GRACE=0 DEVKIT_VIEW_READY=2 # a stuck readiness case waits 2 s, not the 60 s default
 echo "do the thing" > "$t/brief.md"
 # one prebuilt scratch repo: each section copies it, so no section builds or mutates a repo the others use
@@ -96,7 +105,9 @@ case "${1:-}" in
     if [ -n "${STUB_DROP:-}" ] && [ -f "$pf" ]; then
       hf=$(sed -n 's/.*to this absolute path: \(.*\)$/\1/p' "$pf" | head -1)
       hbody='stub handoff\n## Checklist\n- [x] 1. done\n'; [ -z "${STUB_DRAFT:-}${STUB_LATE:-}" ] || hbody='stub handoff\n'
-      if [ "$STUB_DROP" = 0 ]; then printf "$hbody" > "$hf"
+      if [ -n "${STUB_DROP_SEEN:-}" ]; then # drop once the run has logged this state, however slow the machine is
+        ( i=0; while [ $i -lt 600 ] && ! grep -qF "$STUB_DROP_SEEN" "$STUB_VIEW_LOG" 2>/dev/null; do sleep 0.05; i=$((i+1)); done; printf "$hbody" > "$hf" ) >/dev/null 2>&1 & # sleep-ok: bounded poll for the run's own view.log line
+      elif [ "$STUB_DROP" = 0 ]; then printf "$hbody" > "$hf"
       else ( sleep "$STUB_DROP"; printf "$hbody" > "$hf" ) >/dev/null 2>&1 & fi
       [ -z "${STUB_LATE:-}" ] || ( sleep "$STUB_LATE"; printf '\n## Checklist\n- [x] 1. done\n' >> "$hf" ) >/dev/null 2>&1 &
     fi;;
@@ -304,6 +315,13 @@ STUB_REX_DOWN=1 DEVKIT_VIEW=rex irun "$spawn" s4 claude "$t/brief.md" 2>/dev/nul
 ok "select: a forced rex with no server exits 2, never falls back" '[ $rc -eq 2 ] && [ ! -e $TD/run/s4.status ]'
 DEVKIT_VIEW=off DEVKIT_MODE=interactive irun "$spawn" s5 claude "$t/brief.md" 2>/dev/null; rc=$?
 ok "select: DEVKIT_MODE=interactive with no backend exits 2" '[ $rc -eq 2 ]'
+printf 'view = rex\n' > "$base/kit-rex.conf"
+( unset DEVKIT_VIEW; DEVKIT_SETTINGS="$base/kit-rex.conf" STUB_DROP=0 irun "$spawn" s6 claude "$t/brief.md" ) 2>/dev/null; rc=$?
+ok "select: unset DEVKIT_VIEW takes view=rex from the kit settings" '[ $rc -eq 0 ] && grep -q "^window new" "$REX_LOG" && grep -q "^done" $TD/run/s6.status'
+printf 'view = off\n' > "$DEVKIT_DIR/settings.conf"
+( DEVKIT_VIEW=rex STUB_DROP=0 irun "$spawn" s7 claude "$t/brief.md" ) 2>/dev/null; rc=$?
+ok "select: DEVKIT_VIEW set wins over the settings view" '[ $rc -eq 0 ] && grep -q "^window new" "$REX_LOG" && grep -q "^done" $TD/run/s7.status'
+rm -f "$DEVKIT_DIR/settings.conf"
 }
 
 # --- interactive prompts carry paths: a control character would type into the TUI, so refuse it first
@@ -317,14 +335,15 @@ ok "interactive: a newline in DEVKIT_DIR is refused before a window or a send" '
 
 # --- signals: one view.log line per decision point, read from the run's own task dir
 sec_signals() {
-STUB_AGENT_STATUS=idle STUB_DROP=1 irun "$spawn" v1 claude "$t/brief.md"; rc=$?
+local tab=$'\t'
+STUB_VIEW_LOG="$TD/view.log" STUB_DROP_SEEN="v1$tab"view-state STUB_AGENT_STATUS=idle STUB_DROP=1 irun "$spawn" v1 claude "$t/brief.md"; rc=$?
 ok "signals: a done run opens with backend, window, block and label" 'vhas v1 view-open "view=rex window=$WID block=blk1 label=v1 · claude · ship"'
 ok "signals: the first observed state is a change from unknown" 'vhas v1 view-state "from=unknown to=idle via=rex"'
 ok "signals: a done run closes with how=done" 'vhas v1 view-close "window=$WID how=done"'
 ok "signals: no row carries brief text" '! grep -q "do the thing" $TD/ledger.tsv && ! grep -q "do the thing" $TD/view.log'
 echo working > "$base/v2.status"
 ( waitlog "from=unknown to=working via=rex" "$TD/view.log"; echo idle > "$base/v2.status.new"; mv "$base/v2.status.new" "$base/v2.status" ) >/dev/null 2>&1 & # sleep-ok: bounded wait on the run's own view.log line
-STUB_STATUS_FILE="$base/v2.status" STUB_DROP=3 DEVKIT_TIMEOUT=20 irun "$spawn" v2 claude "$t/brief.md"; rc=$?
+STUB_VIEW_LOG="$TD/view.log" STUB_DROP_SEEN="from=working to=idle" STUB_STATUS_FILE="$base/v2.status" STUB_DROP=1 DEVKIT_TIMEOUT=20 irun "$spawn" v2 claude "$t/brief.md"; rc=$?
 ok "signals: a state change logs from=working to=idle via=rex" 'vhas v2 view-state "from=unknown to=working via=rex" && vhas v2 view-state "from=working to=idle via=rex"'
 ok "signals: the state-change run still ends done on the handoff" '[ $rc -eq 0 ] && grep -q "^done" $TD/run/v2.status'
 STUB_STATUS_FAIL=1 DEVKIT_VIEW_READY=1 irun "$spawn" v3 claude "$t/brief.md" 2>/dev/null; rc=$?

@@ -83,11 +83,33 @@ repo_id() { # the git common dir, so a linked worktree and the main checkout mat
     case $g in /*) ;; *) g=./$g;; esac
     cd "$g" 2>/dev/null && pwd -P )
 }
+kit_id=$(repo_id "$here") || kit_id=
+rid= rid_dir= rid_last=
+repo_id_of() { # dir -> rid. Skills links mostly share one folder: a git call for each one made a check slow
+  local d; rid=
+  d=$(cd "$1" 2>/dev/null && pwd -P) || return 1
+  if [ -e "$d/.git" ] || [ -e "$d/HEAD" ]; then rid=$(repo_id "$d"); return; fi # a repo of its own
+  if [ "${d%/*}" != "$rid_dir" ]; then rid_dir=${d%/*}; rid_last=$(repo_id "$d") || rid_last=; fi
+  rid=$rid_last; [ -n "$rid" ]
+}
 same_repo_dir() { # a symlink to a dir in this repo, worktrees included
   [ -L "$1" ] && [ -d "$1" ] || return 1
-  a=$(repo_id "$1") || return 1
-  b=$(repo_id "$here") || return 1
-  [ -n "$a" ] && [ "$a" = "$b" ]
+  repo_id_of "$1" && [ "$rid" = "$kit_id" ]
+}
+command_link_state() { # dest src -> linked | real | missing; real files are never touched
+  local a b
+  if [ -e "$1" ] && [ ! -L "$1" ]; then printf 'real\n'; return 0; fi
+  if [ -L "$1" ] && [ -f "$1" ]; then
+    a=$(resolve_path "$1"); b=$(resolve_path "$2")
+    if [ -n "$a" ] && [ "$a" = "$b" ]; then printf 'linked\n'; return 0; fi
+    # the same file name in another worktree of this repo is ours too, as same_repo_dir has it for skills
+    if [ "${a##*/}" = "${b##*/}" ]; then
+      a=$(repo_id "${a%/*}")
+      if [ -n "$a" ] && [ "$a" = "$kit_id" ]; then printf 'linked\n'; return 0; fi
+    fi
+  fi
+  printf 'missing\n'
+  return 1
 }
 
 # --- repo sync: dev-kit itself, skills repos behind the skills links, config repos report-only ---
@@ -141,7 +163,7 @@ discover_sync() { # one walk per run: --check, --apply and its final check reuse
   sync_discovered=1
   [ -z "${DEVKIT_SETUP_DISCOVER_LOG:-}" ] || printf 'discover\n' >>"$DEVKIT_SETUP_DISCOVER_LOG" # test hook: counts real walks
   SYNC_REPOS=""
-  devkit_id=$(repo_id "$here" 2>/dev/null) || devkit_id=
+  devkit_id=$kit_id
   [ -z "$devkit_id" ] || add_repo dev-kit "$here"
   for dir in "$HOME/.claude/skills" "$HOME/.codex/skills" "$HOME/.agents/skills"; do
     [ -d "$dir" ] || continue
@@ -149,8 +171,9 @@ discover_sync() { # one walk per run: --check, --apply and its final check reuse
       [ -L "$p" ] || continue
       tgt=$(resolve_path "$p" 2>/dev/null) || continue
       [ -n "$tgt" ] || continue
-      id=$(repo_id "$(path_dir "$tgt")" 2>/dev/null) || continue
-      [ -n "$devkit_id" ] && [ "$id" = "$devkit_id" ] && continue
+      repo_id_of "$(path_dir "$tgt")" || continue
+      [ -n "$devkit_id" ] && [ "$rid" = "$devkit_id" ] && continue
+      repo_known "$rid" && continue
       add_repo skills "$tgt"
     done
   done
@@ -245,6 +268,11 @@ agents=""
 for c in claude codex opencode; do have "$c" && agents="$agents $c"; done
 agents=${agents# }
 if [ -n "$agents" ]; then ok_line cli "$agents"; else missing_line cli "none of claude codex opencode"; fi
+if [ -f "$HOME/.config/dev-kit/settings.conf" ] && [ -x "$here/bin/settings" ] && "$here/bin/settings" check >/dev/null 2>&1; then
+  ok_line settings configured
+else
+  missing_line settings "run /dev-setup"
+fi
 
 section tools
 opt() { if have "$1"; then ok_line "$1" found; else say optional "$1" "not found"; fi; }
@@ -279,6 +307,12 @@ else
   if [ "$total" -gt 0 ] && [ "$linked" -eq "$total" ]; then ok_line skills "$linked linked"
   else missing_line skills "$linked of $total linked"; f_links=1; fi
   if same_repo_dir "$HOME/.agents/dev-kit"; then ok_line home linked; else missing_line home "not linked"; f_links=1; fi
+  st=$(command_link_state "$HOME/.claude/commands/dev-setup.md" "$here/opencode/commands/dev-setup.md")
+  case $st in
+    missing) missing_line commands "dev-setup.md not linked"; f_links=1;;
+    real) ok_line commands "dev-setup.md present (left alone)";;
+    *) ok_line commands "dev-setup.md linked";;
+  esac
   if stop_gate_configured "$HOME/.claude/settings.json"; then ok_line stop-gate configured
   else missing_line stop-gate "not configured"; fi
   rows=0
@@ -326,6 +360,14 @@ else
   done
   if [ "$total" -gt 0 ] && [ "$linked" -eq "$total" ]; then ok_line skills "$linked linked"
   else missing_line skills "$linked of $total linked"; f_links=1; fi
+  miss=; cmdreal=0
+  st=$(command_link_state "$HOME/.config/opencode/commands/dev-mode.md" "$here/opencode/commands/dev-mode.md")
+  case $st in missing) miss="dev-mode.md";; real) cmdreal=1;; esac
+  st=$(command_link_state "$HOME/.config/opencode/commands/dev-setup.md" "$here/opencode/commands/dev-setup.md")
+  case $st in missing) miss="${miss:+$miss }dev-setup.md";; real) cmdreal=1;; esac
+  if [ -n "$miss" ]; then missing_line commands "$miss not linked"; f_links=1
+  elif [ "$cmdreal" = 1 ]; then ok_line commands "dev-mode.md dev-setup.md present or linked"
+  else ok_line commands "dev-mode.md dev-setup.md linked"; fi
   oc="$HOME/.config/opencode/opencode.jsonc"; [ -e "$oc" ] || oc="$HOME/.config/opencode/opencode.json"
   if grep -Eq '"todo"[[:space:]]*:[[:space:]]*true' "$oc" 2>/dev/null; then ok_line todo enabled
   else say optional todo "off (set experimental.todo true, then opencode service restart)"; fi

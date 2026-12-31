@@ -94,7 +94,7 @@ ok "gate: no workers is clear (exit 0)"               '[ $rc -eq 0 ] && [ -z "$o
 echo "running $$ 100" > "$GD/run/w1.status"
 out=$("$rec" --gate); rc=$?
 ok "gate: a live running worker blocks (exit 1)"      '[ $rc -eq 1 ] && echo "$out" | grep -q "w1 running"'
-echo "done 0 100" > "$GD/run/w1.status"; echo r > "$GD/handoffs/w1.md"; "$ledger" -t "$G" spawn "w1 done" cli=fake "" done
+echo "done 0 100" > "$GD/run/w1.status"; echo "r, 1 passed" > "$GD/handoffs/w1.md"; "$ledger" -t "$G" spawn "w1 done" cli=fake "" done
 out=$("$rec" --gate); rc=$?
 ok "gate: finished but unaccepted blocks"             '[ $rc -eq 1 ] && echo "$out" | grep -q "w1 done, unaccepted"'
 "$ledger" -t "$G" accept "w1 accepted" "evidence checked" "" pass
@@ -142,7 +142,7 @@ ok "gate: a live detached worker does not block"       '[ $rc -eq 0 ] && [ -z "$
 ok "gate: a detached live worker is still listed in the task detail" '"$rec" "$G" | grep -q "wd .*running"'
 echo "running 999999 100" > "$GD/run/wd.status"
 ok "gate: a detached worker that died blocks until decided" '"$rec" --gate -t "$G" | grep -q "wd killed, unaccepted"'
-echo "done 0 100" > "$GD/run/wd.status"; echo r > "$GD/handoffs/wd.md"; "$ledger" -t "$G" spawn "wd done" cli=fake "" done
+echo "done 0 100" > "$GD/run/wd.status"; echo "r, 1 passed" > "$GD/handoffs/wd.md"; "$ledger" -t "$G" spawn "wd done" cli=fake "" done
 ok "gate: a finished detached worker blocks until accepted" '"$rec" --gate -t "$G" | grep -q "wd done, unaccepted"'
 "$ledger" -t "$G" accept "wd accepted" "evidence checked" "" pass
 ok "gate: accept clears a detached worker"             '"$rec" --gate -t "$G" >/dev/null'
@@ -155,7 +155,7 @@ export DEVKIT_TASK=$G DEVKIT_GATE_POLL=1
 # SECONDS has 1 s granularity: a fast call straddling a boundary reads 1 under load; the hang case is the 100 s cap
 SECONDS=0; out=$("$rec" --wait); rc=$?
 ok "wait: returns at once when clear"                 '[ $rc -eq 0 ] && [ -z "$out" ] && [ $SECONDS -lt 2 ]'
-"$ledger" -t "$G" spawn "w4 done" cli=fake "" done; "$ledger" -t "$G" accept "w4 accepted" ok "" pass
+"$ledger" -t "$G" spawn "w4 done" cli=fake "" done; echo "r, 1 passed" > "$GD/handoffs/w4.md"; "$ledger" -t "$G" accept "w4 accepted" ok "" pass
 echo "running $$ 100" > "$GD/run/w4.status"
 (sleep 2; echo "done 0 100" > "$GD/run/w4.status") & # sleep-ok: flips after --wait's first gate check even on a slow box; the 1s poll makes the call block >=1s
 SECONDS=0; out=$("$rec" --wait); rc=$?; el=$SECONDS
@@ -200,7 +200,7 @@ for m in --gate --wait; do
   "$rec" $m --session "" >/dev/null 2>&1; rc=$?
   ok "$m: --session with an empty argument is exit 2" '[ $rc -eq 2 ]'
 done
-: > "$GD/run/half.status"; "$ledger" -t "$G" accept "wt accepted" ok "" pass
+: > "$GD/run/half.status"; echo "r, 1 passed" > "$GD/handoffs/wt.md"; "$ledger" -t "$G" accept "wt accepted" ok "" pass
 out=$("$rec" --gate -t "$G"); rc=$?
 ok "gate: an empty (half-written) status file is skipped" '[ $rc -eq 0 ] && [ -z "$out" ]'
 rm -f "$GD"/run/*

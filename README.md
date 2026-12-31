@@ -90,24 +90,34 @@ Tools live in `~/.agents/dev-kit/bin/`.
 | see what is queued to learn | `learn list`, then ask for `dev-learn` |
 | wait for my workers before ending a turn | `reconcile --wait` (the Stop hook `stop-gate` blocks until each is accepted; see ARCHITECTURE.md 3.9) |
 | run tests without the noise | `run <cmd>` |
+| see which planted bugs no test notices | `mutate [--base REF] [--strict] [--limit SECS]` |
+| rerun bug hunters' findings and merge their reports | `prove REPORT.md...` |
+| pick the better of two blind builds | `pick --base REF --check CMD A B` |
+| land finished branches locally, tested as merged | `land BRANCH...` |
+| check a plan, spec, report, goals file or commit message | `check-doc plan\|spec\|report\|goals\|commit FILE` |
+| see switches and models, change one, or read its notes | `settings show`, `settings set [--computer] KEY VALUE`, `settings explain KEY` |
+| set up this computer's CLIs and models, new or again | `/dev-setup` |
+| let agents work through an approved plan alone, bounded and local (off by default) | `always-on run\|status\|stop` |
+| compare speed before and after on a busy machine | `abba --base REF -- CMD` |
 | hand a task to another agent | `spawn --prompt "..." <id> codex` |
 | check and fix my setup | `setup`, then `setup --apply` |
 | render a Mermaid chart | `chart-svg SRC.mmd OUT.svg` |
 | make an animated architecture diagram | `diagram [--gsap] SPEC.json OUT.html` (`diagram --example` prints a sample spec; `--gsap` only after the user approves a CDN) |
 
 ## Settings
+Switches and role models live in project, per-computer and kit `settings.conf` files; `settings show` says what is in force and which file set it. Full guide: `docs/settings.md`.
 Workers skip permission prompts. Push URLs are disabled to stop accidents; that is a guardrail, not a sandbox, so a worker with network access can still push by other routes.
 
 | Variable | Effect |
 |---|---|
-| `DEVKIT_VIEW` | where workers show: `herdr` (default), `rex`, `auto` or `off`; see Workers in a tab |
+| `DEVKIT_VIEW` | where workers show: `herdr` (default), `rex`, `auto` or `off`; when unset, `view` from `settings.conf` wins; see Workers in a tab |
 | `DEVKIT_MODE` | `auto` runs claude, codex and opencode as their interactive TUI in a Rex window or herdr tab when a view is up; `headless` forces `-p`; `interactive` fails (exit 2) without a view |
 | `DEVKIT_VIEW_KEEP=1` | keep a finished worker's tab or window; `spawn --close-views` closes it with the right backend |
 | `DEVKIT_VIEW_READY` | seconds the Rex prompt gate waits for a working, idle or done agent before refusing the prompt (60); a blocked or still-starting agent never gets a keystroke |
 | `DEVKIT_POLL`, `DEVKIT_GRACE` | seconds between handoff checks in interactive mode (2); seconds a worker may keep writing after its handoff appears (10) |
 | `DEVKIT_NUDGE_WAIT` | seconds after launch an interactive worker may go without a task list on screen before spawn re-sends the checklist instruction once (20); 0 disables |
 | `DEVKIT_IDLE_WAIT` | seconds an interactive worker may sit idle with no final handoff before spawn nudges it once; idle that long again fails the run; 0 disables |
-| `DEVKIT_MODEL` | model name for workers (cheaper runs) |
+| `DEVKIT_MODEL` | model name for workers (cheaper runs); a role's model in `settings.conf` wins |
 | `DEVKIT_SAFE=1` | restricted worker permissions |
 | `DEVKIT_TIMEOUT`, `DEVKIT_MAX_WORKERS`, `DEVKIT_MAX_LEADS`, `DEVKIT_MAX_DEPTH`, `DEVKIT_CHILD_WAIT`, `DEVKIT_STOP_TIMEOUT` | hung-worker timeout, live workers, live leads, nesting depth, nested slot wait, cap on the opencode session delete; defaults are in the ARCHITECTURE.md env table |
 
