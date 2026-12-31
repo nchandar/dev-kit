@@ -117,6 +117,8 @@ waitfile() { local n=0; while [ ! -s "$1" ] && [ $n -lt 100 ]; do sleep 0.05; n=
 waitguard() { local n=0 c; while [ $n -lt 200 ]; do
     for c in $(pgrep -P "$1" 2>/dev/null); do pgrep -P "$c" -f '^sleep [12]$' >/dev/null 2>&1 && return 0; done
     sleep 0.05; n=$((n+1)); done; echo "no guard under $1" >&2; return 1; } # sleep-ok: bounded poll for the guard's own sleep
+# bash drops about 1 in 150 INTs that reach only the script while it runs a short command (TERM is never lost), so press it again until cleanup starts
+int_until() { local n=0; while [ $n -lt 200 ] && [ ! -s "$2" ] && kill -0 "$1" 2>/dev/null; do [ $((n % 20)) -ne 0 ] || kill -INT "$1" 2>/dev/null; sleep 0.05; n=$((n+1)); done; } # sleep-ok: bounded poll for the cleanup marker
 waitpidgone() { local n=0; while kill -0 "$1" 2>/dev/null && [ $n -lt 100 ]; do sleep 0.1; n=$((n+1)); done; } # sleep-ok: bounded poll for a process to exit
 # only this scratch run's frozen spawn copies: each test gets its own TMPDIR under $t, so the pattern cannot match another session or test
 frozen_left() { ps -eo pid=,command= 2>/dev/null | grep -F "$t/tmp" | grep -v grep; }
@@ -241,7 +243,7 @@ mktmp tmp9; g9="$t/gate9"; : > "$g9"
 ( export TMPDIR="$t/tmp9" PATH="$sgate:$PATH" REAL_SLEEP="$realsleep" SLEEP_GATE="$g9" FAKE_ID=i9 DEVKIT_TIMEOUT=0 DEVKIT_FAKE="$t/ignore-fake"
   exec perl -e '$SIG{INT}="DEFAULT"; exec @ARGV' "$spawn" i9 fake "$t/brief.md" ) >/dev/null 2>&1 & sp=$!
 waitfile "$DEVKIT_DIR/fakepid-i9"; w9=$(cat "$DEVKIT_DIR/fakepid-i9" 2>/dev/null)
-kill -INT "$sp" 2>/dev/null; waitfile "$g9.hit"; kill -TERM "$sp" 2>/dev/null; rm -f "$g9"
+int_until "$sp" "$g9.hit"; kill -TERM "$sp" 2>/dev/null; rm -f "$g9"
 wait "$sp"; rc9=$?
 ok "a second TERM during cleanup keeps the first INT code 130 and cleans up" '[ "$rc9" -eq 130 ] && [ -n "$w9" ] && ! kill -0 "$w9" 2>/dev/null && [ ! -d "$TD/run/i9.claim" ] && [ -z "$(ls -d "$DEVKIT_DIR/run"/slot.* 2>/dev/null)" ]'
 }

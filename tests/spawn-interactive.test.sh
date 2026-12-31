@@ -86,6 +86,8 @@ irun2() { ( export PATH="$hs:$PATH"; "$@" ); }
 tailargs() { grep '^agent start' "$HERDR_LOG" | sed 's/^.* -- //'; }
 # bounded polls replace fixed sleeps: they end as soon as the thing happens, so the wait is a guard, not a cost
 waitlog() { local n=0; while [ $n -lt 200 ] && ! grep -q "$1" "${2:-$HERDR_LOG}" 2>/dev/null; do sleep 0.05; n=$((n+1)); done; } # sleep-ok: bounded poll (200 tries) for a herdr log line
+# bash drops about 1 in 150 INTs that reach only the script while it runs a short command (TERM is never lost), so press it again until it stops
+int_until_gone() { local n=0; while [ $n -lt 400 ] && kill -0 "$1" 2>/dev/null; do [ $((n % 20)) -ne 0 ] || kill -INT "$1" 2>/dev/null; sleep 0.05; n=$((n+1)); done; } # sleep-ok: bounded poll for the spawn to exit
 # a launch line is waited for while its spawn lives: a loaded machine can take longer than a fixed window, and
 # killing before the launch reports an INT against a run that never started (no tab to close, no killed row)
 waitlive() { local n=0; while [ $n -lt 600 ] && ! grep -q "$1" "${2:-$HERDR_LOG}" 2>/dev/null && kill -0 "$3" 2>/dev/null; do sleep 0.05; n=$((n+1)); done; grep -q "$1" "${2:-$HERDR_LOG}" 2>/dev/null; } # sleep-ok: bounded poll (600 tries) for a launch line while its spawn lives
@@ -411,7 +413,7 @@ ok "interrupted interactive spawn closes its tab, records killed and frees its s
 : > "$HERDR_LOG"
 # a plain async job ignores SIGINT; perl restores the default so spawn's INT trap can fire
 ( export PATH="$hs:$PATH"; exec perl -e '$SIG{INT}="DEFAULT"; exec @ARGV' "$spawn" i2 claude "$t/brief.md" ) 2>/dev/null &
-sp=$!; waitlive "^agent prompt i2 " "$HERDR_LOG" "$sp"; kill -INT $sp; wait $sp 2>/dev/null; waitlog "tab close X:t9" # poll until the tab exists and the cleanup closed it
+sp=$!; waitlive "^agent prompt i2 " "$HERDR_LOG" "$sp"; int_until_gone $sp; wait $sp 2>/dev/null; waitlog "tab close X:t9" # poll until the tab exists and the cleanup closed it
 ok "INT (cancelled): tab closed, killed recorded, slot freed" 'grep -q "tab close X:t9" "$HERDR_LOG" && grep -q "^killed" $TD/run/i2.status && [ -z "$(ls -d $DEVKIT_DIR/run/slot.* 2>/dev/null)" ]'
 grep -q "tab close X:t9" "$HERDR_LOG" && grep -q "^killed" $TD/run/i2.status && [ -z "$(ls -d $DEVKIT_DIR/run/slot.* 2>/dev/null)" ] || echo "diag INT: tab_close=$(grep -c "tab close X:t9" "$HERDR_LOG") status=$(cat $TD/run/i2.status 2>/dev/null) run=$(ls $DEVKIT_DIR/run 2>/dev/null | tr "\n" " ") log=$(tail -n 5 "$HERDR_LOG" | tr "\n" "|")" # failure evidence only: CI flaked here once without a cause
 : > "$HERDR_LOG"
