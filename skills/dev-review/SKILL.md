@@ -27,7 +27,7 @@ Open the host todo list (todowrite, TodoWrite or TaskCreate, whichever exists; e
   - Standards: repo conventions, then smells (duplication, mystery names, speculative generality, feature envy, shotgun changes). Repo rules override smells. Skip what tooling enforces. Also library/simplify, and library/security or library/performance when the diff touches those.
   - Spec: per requirement, met / partly / missing / extra, with file:line.
 - [ ] 4. Run both via dev-spawn (scout shape) in parallel and wait for both reports. Every scout gets `--reviews <author id or cli[:model]>`: spawn refuses the author's own model.
-- [ ] 4a. Code change? Add 2 to 4 cheap bug hunters, one lens each (edge input, signals and concurrency, data loss, callers). They report blocks of `finding:`, `where:`, `cmd:`, `shows:` lines; `bin/prove <reports>` reruns each one. Read only its merged output.
+- [ ] 4a. Code change? Add 2 to 4 bug hunters on opencode, never on claude or codex, each with `--model` naming a cheap model other than the author's (`opencode models` lists them) and one lens (edge input, signals and concurrency, data loss, callers). They report blocks of `finding:`, `where:`, `cmd:`, `shows:` lines; `bin/prove <reports>` reruns each one. Read only its merged output.
 - [ ] 5. Blast radius: follow library/deep/blast-radius for each changed contract.
 - [ ] 6. Merge: dedupe, order by severity (bug, regression, standards, nit), drop anything without file:line. Only a shown failure (`bin/prove`, a failing test) or a missed spec requirement blocks; the rest is a nit. At most 2 fix rounds, then decide and ledger why.
 - [ ] 6a. Runtime path touched? a changed or added signal has a test asserting it (library/observability).
