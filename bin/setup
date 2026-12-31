@@ -95,6 +95,11 @@ command_link_state() { # dest src -> linked | real | missing; real files are nev
   if [ -L "$1" ] && [ -f "$1" ]; then
     a=$(resolve_path "$1"); b=$(resolve_path "$2")
     if [ -n "$a" ] && [ "$a" = "$b" ]; then printf 'linked\n'; return 0; fi
+    # the same file name in another worktree of this repo is ours too, as same_repo_dir has it for skills
+    if [ "${a##*/}" = "${b##*/}" ]; then
+      a=$(repo_id "${a%/*}"); b=$(repo_id "${b%/*}")
+      if [ -n "$a" ] && [ "$a" = "$b" ]; then printf 'linked\n'; return 0; fi
+    fi
   fi
   printf 'missing\n'
   return 1

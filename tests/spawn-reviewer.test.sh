@@ -196,14 +196,7 @@ FAKE_ID=pl "$spawn" --model m-one --prompt "do it" pl fake >"$t/out/pl.out" 2>"$
 ok "spawn without --reviews stays allowed on the same cli and model" '[ $rc -eq 0 ] && [ "$(starts pl)" -eq 1 ] && [ "$(cat "$TD/run/pl.model" 2>/dev/null)" = "$(printf "fake\tm-one")" ]'
 
 
-# --- role cli: --reviews, recorded model and dry run see the resolved cli and model
-before=$(rows)
-DEVKIT_MODEL=env-model DEVKIT_DRYRUN=1 "$spawn" --reviews opencode:scratch/build-model --prompt "do it" rr1 @build >"$t/out/rr1.out" 2>"$t/out/rr1.err"; rc=$?
-ok "role author resolves before --reviews and the role model beats DEVKIT_MODEL" '[ $rc -eq 2 ] && grep -q "scratch/build-model" "$t/out/rr1.err" && grep -q "opencode" "$t/out/rr1.err" && grep -q "rr1" "$t/out/rr1.err" && unchanged rr1 "$before"'
-before=$(rows)
-DEVKIT_DRYRUN=1 "$spawn" --model other-model --reviews opencode:scratch/build-model --prompt "do it" rr2 @build >"$t/out/rr2.out" 2>"$t/out/rr2.err"; rc=$?
-ok "role author with --model override allows a different model reviewer" '[ $rc -eq 0 ] && grep -q "cli=opencode model=other-model" "$t/out/rr2.out" && unchanged rr2 "$before"'
-
+# a fake opencode: CI has none installed
 oc="$t/oc-role"; mkdir -p "$oc"
 cat > "$oc/opencode" <<'S'
 #!/usr/bin/env bash
@@ -213,10 +206,18 @@ hf=$(printf '%s\n' "$p" | sed -n 's/.*to this absolute path: \(.*\)$/\1/p' | hea
 printf 'ok %s\n\n## Checklist\n- [x] 1. done\n' "${FAKE_ID:-x}" > "$hf"
 S
 chmod +x "$oc/opencode"
+# --- role cli: --reviews, recorded model and dry run see the resolved cli and model
+before=$(rows)
+PATH="$oc:$PATH" DEVKIT_MODEL=env-model DEVKIT_DRYRUN=1 "$spawn" --reviews opencode:scratch/build-model --prompt "do it" rr1 @build >"$t/out/rr1.out" 2>"$t/out/rr1.err"; rc=$?
+ok "role author resolves before --reviews and the role model beats DEVKIT_MODEL" '[ $rc -eq 2 ] && grep -q "scratch/build-model" "$t/out/rr1.err" && grep -q "opencode" "$t/out/rr1.err" && grep -q "rr1" "$t/out/rr1.err" && unchanged rr1 "$before"'
+before=$(rows)
+PATH="$oc:$PATH" DEVKIT_DRYRUN=1 "$spawn" --model other-model --reviews opencode:scratch/build-model --prompt "do it" rr2 @build >"$t/out/rr2.out" 2>"$t/out/rr2.err"; rc=$?
+ok "role author with --model override allows a different model reviewer" '[ $rc -eq 0 ] && grep -q "cli=opencode model=other-model" "$t/out/rr2.out" && unchanged rr2 "$before"'
+
 PATH="$oc:$PATH" CL_LOG="$t/out/oc-role.log" "$spawn" --prompt "do it" rolew @build >"$t/out/rolew.out" 2>"$t/out/rolew.err"; rc=$?
 ok "role run records the resolved cli and model in run/<id>.model" '[ $rc -eq 0 ] && [ "$(cat "$TD/run/rolew.model" 2>/dev/null)" = "$(printf "opencode\tscratch/build-model")" ]'
 before=$(rows)
-DEVKIT_DRYRUN=1 "$spawn" --reviews rolew --prompt "do it" rr3 @build >"$t/out/rr3.out" 2>"$t/out/rr3.err"; rc=$?
+PATH="$oc:$PATH" DEVKIT_DRYRUN=1 "$spawn" --reviews rolew --prompt "do it" rr3 @build >"$t/out/rr3.out" 2>"$t/out/rr3.err"; rc=$?
 ok "the recorded role model drives --reviews refusal" '[ $rc -eq 2 ] && grep -q "rolew" "$t/out/rr3.err" && grep -q "scratch/build-model" "$t/out/rr3.err" && unchanged rr3 "$before"'
 
 ok "no call escaped to the tripwire herdr" '[ ! -s "$HERDR_TRIPWIRE_LOG" ]'

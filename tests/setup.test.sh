@@ -374,4 +374,12 @@ leak="$t/leaked-setup"; cp "$kit/bin/setup" "$leak"; chmod +x "$leak"
 HOME="$H" PATH="$fb:$base_path" DEVKIT_SETUP_FROZEN="$leak" DEVKIT_SETUP_HOME="$kit" /bin/bash "$leak" --check > "$t/leak.out" 2>&1
 ok "frozen: a non-mktemp path is not deleted" '[ -f "$leak" ]'
 
+# --- a command linked from another worktree of the same repo is linked, as skills are
+git clone -q "$src" "$t/k1" 2>/dev/null; cp "$src/bin/setup" "$t/k1/bin/setup"; git -C "$t/k1" worktree add -q --detach "$t/k2" 2>/dev/null; cp "$src/bin/setup" "$t/k2/bin/setup"
+mkdir -p "$t/wh/.claude/commands" "$t/wbin"; printf '#!/bin/sh\necho claude 1\n' > "$t/wbin/claude"; chmod +x "$t/wbin/claude"; ln -s "$t/k1/opencode/commands/dev-setup.md" "$t/wh/.claude/commands/dev-setup.md"
+wout=$(HOME="$t/wh" PATH="$t/wbin:/usr/bin:/bin" "$t/k2/bin/setup" --check 2>&1)
+ok "a command link into another worktree of this repo counts as linked" 'printf "%s\n" "$wout" | grep -q "^ok  commands"'
+rm "$t/wh/.claude/commands/dev-setup.md"; ln -s /tmp/elsewhere.md "$t/wh/.claude/commands/dev-setup.md"
+wout=$(HOME="$t/wh" PATH="$t/wbin:/usr/bin:/bin" "$t/k2/bin/setup" --check 2>&1)
+ok "a command link to somewhere else is still missing" 'printf "%s\n" "$wout" | grep -q "^missing  commands"'
 echo "$pass passed, $fail failed"; [ $fail -eq 0 ]

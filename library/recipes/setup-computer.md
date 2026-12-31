@@ -21,6 +21,6 @@
 - Only one CLI installed: every job uses it. Say that reviews then need a second model of that CLI.
 
 ## Verified
-Not run end to end yet; the first run on a real computer fills this in.
+2026-12-30, macOS: detect found 3 CLIs, test passed 5 real models in 16 s and refused a made-up one, set, check and show worked. The talk with the user (steps 3 to 5) was done by hand, not through the command.
 
 Source: user request 2026-12-30, different computers have different models
