@@ -345,6 +345,9 @@ print_goals_template() {
 2. Second priority
    measure: how you know it holds
 
+## Subsystems
+- Optional: one part of the project and its own goal (measure: how you know it holds)
+
 ## Not goals
 - something you will not do
 EOF
