@@ -19,7 +19,7 @@ Requirements: bash 3.2 or newer, git 2.31 or newer, perl. `bin/setup` also uses 
 | `library/*.md` | Core how-to files, read when a checklist step names them |
 | `library/deep/` | Long tail, loaded only when a trigger matches |
 | `library/recipes/` | Repeatable procedures with commands, plus `index.md` |
-| `bin/` | Tools: ledger, reconcile, spawn, state, learn, run, lint-budget, stop-gate, mutate, prove, pick, land, check-doc, feature, abba, always-on |
+| `bin/` | Tools: ledger, reconcile, spawn, state, learn, run, lint-budget, stop-gate, mutate, prove, pick, land, check-doc, settings, abba, always-on |
 | `tests/` | One script suite per tool, plus `run-all.sh` |
 | `evals/` | Real-agent end-to-end checks (cost tokens) |
 | `docs/` | `flow.svg` (README hero), `architecture.svg` (detailed, animated) and `architecture.html` (interactive walkthrough) |

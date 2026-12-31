@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Plant one bug at a time in changed bash lines and report the bugs no test notices.
-#   mutate [--base REF] [--max N] [--seed N] [--jobs N] [--full] [--strict]
+#   mutate [--base REF] [--max N] [--seed N] [--jobs N] [--full] [--strict] [--no-baseline] [--limit SECS]
+# --no-baseline skips the green check first (bin/verify has just run it). --limit stops after SECS and reports what finished.
 # Base defaults to `bin/verify base-commit`. Changed lines include uncommitted and untracked files.
 # Mutates bash files (.sh or bash/sh shebang) outside tests/. A red baseline exits 2.
 # Output: one survivor line per uncaught mutant (file:line, before, after), then "N planted, K survived".
@@ -9,15 +10,17 @@
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 die() { echo "mutate: $*" >&2; exit 2; }
-usage() { die "usage: bin/mutate [--base REF] [--max N] [--seed N] [--jobs N] [--full] [--strict]"; }
+usage() { die "usage: bin/mutate [--base REF] [--max N] [--seed N] [--jobs N] [--full] [--strict] [--no-baseline] [--limit SECS]"; }
 
-base= max=20 seed=0 jobs=3 full=0 strict=0
+base= max=20 seed=0 jobs=3 full=0 strict=0 baseline=1 limit=0
 while [ $# -gt 0 ]; do
   case $1 in
     --base) [ $# -ge 2 ] || usage; base=$2; shift 2;;
     --max) [ $# -ge 2 ] || usage; max=$2; shift 2;;
     --seed) [ $# -ge 2 ] || usage; seed=$2; shift 2;;
     --jobs) [ $# -ge 2 ] || usage; jobs=$2; shift 2;;
+    --limit) [ $# -ge 2 ] || usage; limit=$2; shift 2;;
+    --no-baseline) baseline=0; shift;;
     --full) full=1; shift;;
     --strict) strict=1; shift;;
     -h|--help) usage;;
@@ -27,6 +30,8 @@ done
 case $max in ''|*[!0-9]*) die "--max needs a non-negative integer";; esac
 case $seed in ''|*[!0-9]*) die "--seed needs a non-negative integer";; esac
 case $jobs in ''|*[!0-9]*|0) die "--jobs needs a positive integer";; esac
+case $limit in ''|*[!0-9]*) die "--limit needs whole seconds";; esac
+limit=$((10#$limit)); limited=0; began=$SECONDS
 max=$((10#$max)); seed=$((10#$seed)); jobs=$((10#$jobs))
 [ "$jobs" -gt 0 ] || die "--jobs needs a positive integer" # 00 is zero too, and zero jobs would loop forever
 timeout=${DEVKIT_MUTATE_TIMEOUT:-240}
@@ -52,7 +57,7 @@ done
 work=$(mktemp -d) || die "cannot create temp dir"
 mkdir -p "$work/meta" "$work/res" "$work/pg" "$work/wd" "$work/stop" "$work/fired" "$work/log" "$work/clones" "$work/hm"
 pids_file="$work/pids"; : > "$pids_file"
-cleanup() {
+kill_jobs() { # every mutant job, its suite group and its watchdog
   local f p
   if [ -f "$pids_file" ]; then
     while IFS= read -r p; do
@@ -63,8 +68,8 @@ cleanup() {
   fi
   for f in "$work"/pg/*; do [ -f "$f" ] || continue; p=$(cat "$f" 2>/dev/null); [ -n "$p" ] && kill -KILL -- "-$p" 2>/dev/null; done
   for f in "$work"/wd/*; do [ -f "$f" ] || continue; p=$(cat "$f" 2>/dev/null); [ -n "$p" ] && kill -KILL "$p" 2>/dev/null; done
-  rm -rf "$work"
 }
+cleanup() { kill_jobs; rm -rf "$work"; }
 interrupted() { trap '' INT TERM; trap - EXIT; cleanup; exit "$1"; }
 trap cleanup EXIT
 trap 'interrupted 143' TERM
@@ -252,7 +257,7 @@ while IFS= read -r rel; do
 done < "$work/shellfiles"
 if [ "$full" -eq 1 ] && [ -f "$root/tests/run-all.sh" ]; then printf 'tests/run-all.sh\n' >> "$work/bsuites"; fi
 sort -u "$work/bsuites" > "$work/bsuites.sorted"
-if [ -s "$work/bsuites.sorted" ]; then
+if [ "$baseline" -eq 1 ] && [ -s "$work/bsuites.sorted" ]; then
   make_clone "$work/clones/base" || die "cannot clone working tree for baseline"
   seq=0
   while IFS= read -r s; do
@@ -301,7 +306,7 @@ run_mutant() { # idx
 
 i=0
 set -m # each job gets its own process group so INT/TERM stop its children too
-while [ "$i" -lt "$count" ]; do
+while [ "$i" -lt "$count" ] && [ "$limited" -eq 0 ]; do
   : > "$pids_file"
   j=0
   while [ "$j" -lt "$jobs" ] && [ "$i" -lt "$count" ]; do
@@ -309,12 +314,20 @@ while [ "$i" -lt "$count" ]; do
     printf '%s\n' "$!" >> "$pids_file"
     i=$((10#$i + 1)); j=$((10#$j + 1))
   done
-  wait
+  exec 3>&2 2>/dev/null # bash reports each job it had to kill
+  if [ "$limit" -gt 0 ]; then
+    while [ -n "$(jobs -rp)" ]; do
+      if [ $((SECONDS - began)) -ge "$limit" ]; then limited=1; kill_jobs; break; fi # pitfall-ok: decimal-arith SECONDS is decimal
+      sleep "$tick"
+    done
+  fi
+  wait; jobs >/dev/null # reading the list here keeps the late "Killed" notice off stderr
+  exec 2>&3 3>&-
   : > "$pids_file"
 done
 set +m
 
-planted=0; survived=0; i=0
+planted=0; survived=0; unfinished=0; i=0
 while [ "$i" -lt "$count" ]; do
   st=$(cat "$work/res/$i" 2>/dev/null || true)
   case $st in
@@ -331,10 +344,12 @@ while [ "$i" -lt "$count" ]; do
         printf '%s:%s\t- %s\t+ %s\n' "$cpath" "$cline" "$dold" "$dnew"
       fi
       ;;
+    '') [ "$limited" -eq 1 ] || die "mutant $i did not finish (no result)"; unfinished=$((10#$unfinished + 1));;
     *) die "mutant $i did not finish (${st:-no result})";;
   esac
   i=$((10#$i + 1))
 done
-printf '%s planted, %s survived\n' "$planted" "$survived"
+if [ "$limited" -eq 1 ]; then printf '%s planted, %s survived, %s not finished in %ss\n' "$planted" "$survived" "$unfinished" "$limit"
+else printf '%s planted, %s survived\n' "$planted" "$survived"; fi
 if [ "$strict" -eq 1 ] && [ "$survived" -gt 0 ]; then exit 1; fi
 exit 0

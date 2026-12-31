@@ -296,6 +296,28 @@ echo ok
 run_mut "$d" --base HEAD
 ok "exit 127 is never turned into exit 027" '! printf "%s\n" "$out" | grep -q "exit 027"'
 
+# --- --no-baseline: the caller has just run the suites; --limit: stop on time and say what is missing
+d="$t/nobase"; mkcalc "$d" '#!/usr/bin/env bash
+if [ "$1" -eq 0 ]; then echo zero; fi
+' '#!/usr/bin/env bash
+echo ran >> "$RAN"
+[ "$("$PWD/bin/calc" 0)" = zero ]
+'
+export RAN="$t/ran"; : > "$RAN"; run_mut "$d" --base HEAD; both=$(wc -l < "$RAN")
+: > "$RAN"; run_mut "$d" --base HEAD --no-baseline; one=$(wc -l < "$RAN")
+ok "--no-baseline runs each suite once less and still catches the bug" '[ $rc -eq 0 ] && [ "$both" -eq 2 ] && [ "$one" -eq 1 ] && [ "$out" = "1 planted, 0 survived" ]'
+d="$t/limit"; mkcalc "$d" '#!/usr/bin/env bash
+if [ "$1" -eq 0 ]; then echo zero; fi
+' '#!/usr/bin/env bash
+echo $$ > "$HANG"
+sleep 60 # sleep-ok: a hung suite, killed at --limit
+'
+export HANG="$t/hang"; run_mut "$d" --base HEAD --no-baseline --limit 2
+ok "--limit stops a hung suite, exits 0 and counts what did not finish" '[ $rc -eq 0 ] && [ "$out" = "0 planted, 0 survived, 1 not finished in 2s" ]'
+ok "--limit leaves no suite behind" '[ -s "$HANG" ] && ! kill -0 "$(cat "$HANG")" 2>/dev/null'
+run_mut "$d" --base HEAD --limit x
+ok "--limit wants whole seconds" '[ $rc -eq 2 ]'
+
 # --- zero jobs in any spelling is refused, never an endless loop
 d="$t/jobs00"; mkcalc "$d" '#!/usr/bin/env bash
 if [ "$1" -eq 0 ]; then echo zero; fi

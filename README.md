@@ -90,7 +90,7 @@ Tools live in `~/.agents/dev-kit/bin/`.
 | see what is queued to learn | `learn list`, then ask for `dev-learn` |
 | wait for my workers before ending a turn | `reconcile --wait` (the Stop hook `stop-gate` blocks until each is accepted; see ARCHITECTURE.md 3.9) |
 | run tests without the noise | `run <cmd>` |
-| see which planted bugs no test notices | `mutate [--base REF] [--strict]` |
+| see which planted bugs no test notices | `mutate [--base REF] [--strict] [--limit SECS]` |
 | rerun bug hunters' findings and merge their reports | `prove REPORT.md...` |
 | pick the better of two blind builds | `pick --base REF --check CMD A B` |
 | land finished branches locally, tested as merged | `land BRANCH...` |
