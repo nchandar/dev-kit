@@ -201,7 +201,7 @@ echo done'
 export LAND_MARK="$root/late-mark" LAND_RELEASE="$root/late-release"
 rm -f "$LAND_MARK" "$LAND_RELEASE"
 "$land" --check "$root/late.sh" ed >"$root/late.out" 2>"$root/late.err" & bgp=$!
-n=0; while [ ! -s "$LAND_MARK" ] && [ "$n" -lt 200 ]; do sleep 0.05; n=$((n+1)); done # sleep-ok: bounded poll until the fake check starts
+n=0; while [ ! -e "$LAND_MARK" ] && [ "$n" -lt 200 ]; do sleep 0.05; n=$((n+1)); done # sleep-ok: bounded poll until the fake check starts
 printf 'user edit\n' >> file.txt
 : > "$LAND_RELEASE"
 wait "$bgp"; lrc=$?; bgp=
@@ -214,7 +214,7 @@ newbr un un.txt one
 export LAND_MARK="$root/un-mark" LAND_RELEASE="$root/un-release"
 rm -f "$LAND_MARK" "$LAND_RELEASE"
 "$land" --check "$root/late.sh" un >"$root/un.out" 2>"$root/un.err" & bgp=$!
-n=0; while [ ! -s "$LAND_MARK" ] && [ "$n" -lt 200 ]; do sleep 0.05; n=$((n+1)); done # sleep-ok: bounded poll until the fake check starts
+n=0; while [ ! -e "$LAND_MARK" ] && [ "$n" -lt 200 ]; do sleep 0.05; n=$((n+1)); done # sleep-ok: bounded poll until the fake check starts
 : > stray.txt
 : > "$LAND_RELEASE"
 wait "$bgp"; urc=$?; bgp=
@@ -226,7 +226,7 @@ newbr hd hd.txt moved
 export LAND_MARK="$root/hd-mark" LAND_RELEASE="$root/hd-release"
 rm -f "$LAND_MARK" "$LAND_RELEASE"
 "$land" --check "$root/late.sh" hd >"$root/hd.out" 2>"$root/hd.err" & bgp=$!
-n=0; while [ ! -s "$LAND_MARK" ] && [ "$n" -lt 200 ]; do sleep 0.05; n=$((n+1)); done # sleep-ok: bounded poll until the fake check starts
+n=0; while [ ! -e "$LAND_MARK" ] && [ "$n" -lt 200 ]; do sleep 0.05; n=$((n+1)); done # sleep-ok: bounded poll until the fake check starts
 git checkout -q -b outsider
 : > "$LAND_RELEASE"
 wait "$bgp"; hrc=$?; bgp=
@@ -247,7 +247,7 @@ echo done'
 export LAND_MARK="$root/batch-mark" LAND_RELEASE="$root/batch-release"
 rm -f "$LAND_MARK" "$LAND_RELEASE"
 "$land" --batch 1 --check "$root/latebatch.sh" la1 lb1 >"$root/batch.out" 2>"$root/batch.err" & bgp=$!
-n=0; while [ ! -s "$LAND_MARK" ] && [ "$n" -lt 200 ]; do sleep 0.05; n=$((n+1)); done # sleep-ok: bounded poll until the fake check starts
+n=0; while [ ! -e "$LAND_MARK" ] && [ "$n" -lt 200 ]; do sleep 0.05; n=$((n+1)); done # sleep-ok: bounded poll until the fake check starts
 printf 'user edit\n' >> file.txt
 : > "$LAND_RELEASE"
 wait "$bgp"; brc=$?; bgp=
