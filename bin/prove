@@ -1,0 +1,229 @@
+#!/usr/bin/env bash
+# Rerun bug-hunter findings in throwaway clones and print one merged report.
+# Usage: bin/prove [--ref REF] [--timeout SECS] [--out FILE] REPORT.md...
+# Exit 0 no proven findings, 1 at least one proven, 2 could not run.
+set -u
+
+# A background launch starts with SIGINT ignored, which bash cannot trap; reset it.
+if [ "${_PROVE_SIGRESET:-}" != 1 ]; then
+  _PROVE_SIGRESET=1
+  export _PROVE_SIGRESET
+  exec perl -e '$SIG{INT}="DEFAULT"; $SIG{QUIT}="DEFAULT"; $SIG{TERM}="DEFAULT"; exec @ARGV or exit 127' -- "${BASH_SOURCE[0]:-$0}" "$@"
+fi
+
+usage() { echo "usage: prove [--ref REF] [--timeout SECS] [--out FILE] REPORT.md..." >&2; exit 2; }
+
+ref=; ref_set=0; timeout=120; outfile=; reports=()
+while [ $# -gt 0 ]; do
+  case $1 in
+    --ref) [ $# -ge 2 ] || usage; ref=$2; ref_set=1; shift 2;;
+    --timeout) [ $# -ge 2 ] || usage; timeout=$2; shift 2;;
+    --out) [ $# -ge 2 ] || usage; outfile=$2; shift 2;;
+    --ref=*) ref=${1#*=}; ref_set=1; shift;;
+    --timeout=*) timeout=${1#*=}; shift;;
+    --out=*) outfile=${1#*=}; shift;;
+    --) shift; while [ $# -gt 0 ]; do reports+=("$1"); shift; done;;
+    -*) echo "prove: unknown option $1" >&2; usage;;
+    *) reports+=("$1"); shift;;
+  esac
+done
+[ "${#reports[@]}" -gt 0 ] || usage
+case $timeout in ''|*[!0-9]*) echo "prove: --timeout must be a positive integer" >&2; exit 2;; esac
+[ "$timeout" -gt 0 ] || { echo "prove: --timeout must be a positive integer" >&2; exit 2; }
+for r in "${reports[@]}"; do
+  [ -f "$r" ] && [ -r "$r" ] || { echo "prove: cannot read report $r" >&2; exit 2; }
+done
+
+root=$(git rev-parse --show-toplevel 2>/dev/null) || root=
+[ -n "$root" ] || { echo "prove: not inside a git repository" >&2; exit 2; }
+if [ "$ref_set" = 1 ]; then
+  rev=$(git -C "$root" rev-parse --verify --quiet "$ref^{commit}" 2>/dev/null) || rev=
+  [ -n "$rev" ] || { echo "prove: ref $ref does not resolve to a commit" >&2; exit 2; }
+  overlay=0
+else
+  rev=$(git -C "$root" rev-parse --verify --quiet "HEAD^{commit}" 2>/dev/null) || rev=
+  [ -n "$rev" ] || { echo "prove: repository has no HEAD commit" >&2; exit 2; }
+  overlay=1
+fi
+
+work=$(mktemp -d) || { echo "prove: cannot create a temp dir" >&2; exit 2; }
+cur_pid=; cur_wpid=
+cleanup() {
+  trap - TERM INT EXIT
+  local p=${cur_pid:-} w=${cur_wpid:-}
+  if [ -n "$p" ]; then
+    kill -TERM -- "-$p" 2>/dev/null; kill -TERM "$p" 2>/dev/null
+    if [ -n "$w" ]; then pkill -TERM -P "$w" 2>/dev/null; kill -TERM "$w" 2>/dev/null; fi
+    kill -KILL -- "-$p" 2>/dev/null; kill -KILL "$p" 2>/dev/null; wait "$p" 2>/dev/null
+    if [ -n "$w" ]; then kill -KILL "$w" 2>/dev/null; wait "$w" 2>/dev/null; fi
+  elif [ -n "$w" ]; then
+    pkill -TERM -P "$w" 2>/dev/null; kill -TERM "$w" 2>/dev/null
+    kill -KILL "$w" 2>/dev/null; wait "$w" 2>/dev/null
+  fi
+  rm -rf "$work"
+}
+on_signal() { cleanup; exit "$1"; }
+trap 'on_signal 130' INT
+trap 'on_signal 143' TERM
+trap cleanup EXIT
+
+us=$(printf '\037')
+cand="$work/cand"; bad="$work/bad"; : > "$cand"; : > "$bad"
+awk -v cfile="$cand" -v bfile="$bad" -v us="$us" '
+function trim(s) { sub(/^[ \t\r]+/, "", s); sub(/[ \t\r]+$/, "", s); return s }
+function flush(   k, g) {
+  if (!active) return
+  if (title == "" || where == "" || cmd == "" || shows == "" || index(cmd, shows) > 0) {
+    print (title == "" ? "(untitled)" : title) > bfile
+  } else {
+    k = where us shows
+    if (!(k in gid)) { n++; gid[k] = n; gt[n] = title; gw[n] = where; gs[n] = shows; gn[n] = 0; nc[n] = 0 }
+    g = gid[k]
+    if (!((k us rep) in seen)) { seen[k us rep] = 1; gn[g]++ }
+    if (!((k us cmd) in cmdk)) { cmdk[k us cmd] = 1; nc[g]++; gc[g, nc[g]] = cmd }
+  }
+  active = 0; title = where = cmd = shows = ""
+}
+FNR == 1 { flush(); infence = 0; rep++ }
+{
+  sub(/\r$/, "", $0)
+  if ($0 ~ /^[ \t]*(```|~~~)/) { infence = !infence; next }
+  if (infence) next
+  if ($0 ~ /^[ \t]*$/) { flush(); next }
+  if (index($0, "finding:") == 1) { flush(); active = 1; title = trim(substr($0, 9)); next }
+  if (!active) next
+  if (index($0, "where:") == 1) where = trim(substr($0, 7))
+  else if (index($0, "cmd:") == 1) cmd = trim(substr($0, 5))
+  else if (index($0, "shows:") == 1) shows = trim(substr($0, 7))
+}
+END {
+  flush()
+  for (i = 1; i <= n; i++) {
+    line = gw[i] us gs[i] us gt[i] us gn[i]
+    for (j = 1; j <= nc[i]; j++) line = line us gc[i, j]
+    print line > cfile
+  }
+}
+' "${reports[@]}" || { echo "prove: cannot parse reports" >&2; exit 2; }
+
+tick=0.2
+ticks=$(awk -v t="$timeout" -v k="$tick" 'BEGIN { n = int(t / k); if (n * k < t) n++; if (n < 1) n = 1; printf "%d", n }')
+
+make_clone() { # dest
+  local dest=$1 p
+  git clone -q --no-hardlinks --no-checkout "$root" "$dest" >/dev/null 2>&1 || return 1
+  git -C "$dest" remote remove origin >/dev/null 2>&1 || return 1
+  if ! git -C "$dest" checkout -q "$rev" >/dev/null 2>&1; then
+    git -C "$dest" fetch -q "$root" "$rev" >/dev/null 2>&1 || return 1
+    git -C "$dest" checkout -q FETCH_HEAD >/dev/null 2>&1 || return 1
+  fi
+  [ "$overlay" = 0 ] && return 0
+  while IFS= read -r -d '' p; do
+    if [ -e "$root/$p" ] || [ -L "$root/$p" ]; then
+      rm -rf "$dest/$p"
+      mkdir -p "$dest/$(dirname "$p")" || return 1
+      cp -pPR "$root/$p" "$dest/$p" || return 1
+    else
+      rm -f "$dest/$p"
+    fi
+  done < <( { git -C "$root" diff --name-only --no-renames -z "$rev"; git -C "$root" ls-files -z --others --exclude-standard; } )
+}
+
+run_one() { # clone outfile cmd; returns 1 when the time limit fired
+  local clone=$1 outf=$2 cmd=$3 stop="$work/stop" fired="$work/fired" n v
+  rm -f "$stop" "$fired"; : > "$outf"
+  (
+    cd "$clone" || exit 127
+    for v in $(compgen -e); do
+      case $v in DEVKIT_*|CLAUDE*|REX*|HERDR*|_PROVE_SIGRESET) unset "$v";; esac
+    done
+    export HOME="$home"
+    exec perl -e 'setpgrp(0,0); exec @ARGV or exit 127' -- bash -c "$cmd"
+  ) >"$outf" 2>&1 </dev/null &
+  cur_pid=$!
+  (
+    n=0
+    while [ ! -e "$stop" ] && [ "$n" -lt "$ticks" ]; do
+      sleep "$tick"
+      n=$((n+1)) # pitfall-ok: decimal-arith tick counter, always decimal
+    done
+    [ -e "$stop" ] && exit 0
+    : > "$fired"
+    kill -TERM -- "-$cur_pid" 2>/dev/null; kill -TERM "$cur_pid" 2>/dev/null
+    sleep 1 # sleep-ok: TERM grace before KILL
+    kill -KILL -- "-$cur_pid" 2>/dev/null; kill -KILL "$cur_pid" 2>/dev/null
+  ) 2>/dev/null &
+  cur_wpid=$!
+  wait "$cur_pid" 2>/dev/null
+  kill -TERM -- "-$cur_pid" 2>/dev/null; kill -KILL -- "-$cur_pid" 2>/dev/null
+  cur_pid=
+  : > "$stop"
+  pkill -P "$cur_wpid" 2>/dev/null; kill "$cur_wpid" 2>/dev/null; wait "$cur_wpid" 2>/dev/null
+  cur_wpid=
+  [ ! -e "$fired" ]
+}
+
+res="$work/res"; : > "$res"
+proven_n=0; attempt=0
+while IFS="$us" read -r -a f; do
+  where=${f[0]}; shows=${f[1]}; title=${f[2]}; cnt=${f[3]}
+  proven=0
+  for cmd in "${f[@]:4}"; do
+    attempt=$((attempt+1)) # pitfall-ok: decimal-arith internal counter, always decimal
+    clone="$work/clone.$attempt"
+    make_clone "$clone" || { echo "prove: cannot clone $root" >&2; exit 2; }
+    home="$work/home.$attempt"
+    mkdir -p "$home" || { echo "prove: cannot create temp home" >&2; exit 2; }
+    outf="$work/out.$attempt"
+    if run_one "$clone" "$outf" "$cmd" && match=$(grep -F -m 1 -e "$shows" "$outf"); then
+      printf 'P\037%s\037%s\037%s\037%s\037%s\n' "$cnt" "$title" "$where" "$cmd" "$match" >> "$res"
+      proven_n=$((proven_n+1)) # pitfall-ok: decimal-arith internal counter, always decimal
+      proven=1
+      rm -rf "$clone"
+      break
+    fi
+    rm -rf "$clone"
+  done
+  if [ "$proven" = 0 ]; then
+    printf 'U\037%s\n' "$title" >> "$res"
+  fi
+done < "$cand"
+while IFS= read -r title; do printf 'M\037%s\n' "$title" >> "$res"; done < "$bad"
+
+final="$work/final"
+awk -v us="$us" -v max=60 '
+BEGIN { FS = us; np = 0; nu = 0; nm = 0 }
+$1 == "P" { np++; pn[np] = $2 + 0; pt[np] = $3; pw[np] = $4; pc[np] = $5; po[np] = $6 }
+$1 == "U" { nu++; ut[nu] = $2 }
+$1 == "M" { nm++; mt[nm] = $2 }
+END {
+  for (i = 1; i <= np; i++) ord[i] = i
+  for (i = 1; i <= np; i++) {
+    best = i
+    for (j = i + 1; j <= np; j++) {
+      a = ord[j]; b = ord[best]
+      if (pn[a] > pn[b] || (pn[a] == pn[b] && a < b)) best = j
+    }
+    t = ord[i]; ord[i] = ord[best]; ord[best] = t
+  }
+  print "proven: " np
+  budget = max - 3
+  used = 0
+  for (i = 1; i <= np && used < budget; i++) {
+    k = ord[i]
+    lab = (pn[k] == 1) ? "1 report" : pn[k] " reports"
+    print lab "  where: " pw[k] "  cmd: " pc[k] "  out: " po[k] "  title: " pt[k]
+    used++
+  }
+  print "unproven: " nu
+  for (i = 1; i <= nu && used < budget; i++) { print "- " ut[i]; used++ }
+  print "malformed: " nm
+  for (i = 1; i <= nm && used < budget; i++) { print "- " mt[i]; used++ }
+}' "$res" > "$final" || { echo "prove: cannot render report" >&2; exit 2; }
+
+if [ -n "$outfile" ]; then
+  cat "$final" > "$outfile" || { echo "prove: cannot write $outfile" >&2; exit 2; }
+fi
+cat "$final"
+[ "$proven_n" -eq 0 ] && exit 0
+exit 1
