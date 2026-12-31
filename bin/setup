@@ -83,11 +83,18 @@ repo_id() { # the git common dir, so a linked worktree and the main checkout mat
     case $g in /*) ;; *) g=./$g;; esac
     cd "$g" 2>/dev/null && pwd -P )
 }
+kit_id=$(repo_id "$here") || kit_id=
+rid= rid_dir= rid_last=
+repo_id_of() { # dir -> rid. Skills links mostly share one folder: a git call for each one made a check slow
+  local d; rid=
+  d=$(cd "$1" 2>/dev/null && pwd -P) || return 1
+  if [ -e "$d/.git" ] || [ -e "$d/HEAD" ]; then rid=$(repo_id "$d"); return; fi # a repo of its own
+  if [ "${d%/*}" != "$rid_dir" ]; then rid_dir=${d%/*}; rid_last=$(repo_id "$d") || rid_last=; fi
+  rid=$rid_last; [ -n "$rid" ]
+}
 same_repo_dir() { # a symlink to a dir in this repo, worktrees included
   [ -L "$1" ] && [ -d "$1" ] || return 1
-  a=$(repo_id "$1") || return 1
-  b=$(repo_id "$here") || return 1
-  [ -n "$a" ] && [ "$a" = "$b" ]
+  repo_id_of "$1" && [ "$rid" = "$kit_id" ]
 }
 command_link_state() { # dest src -> linked | real | missing; real files are never touched
   local a b
@@ -97,8 +104,8 @@ command_link_state() { # dest src -> linked | real | missing; real files are nev
     if [ -n "$a" ] && [ "$a" = "$b" ]; then printf 'linked\n'; return 0; fi
     # the same file name in another worktree of this repo is ours too, as same_repo_dir has it for skills
     if [ "${a##*/}" = "${b##*/}" ]; then
-      a=$(repo_id "${a%/*}"); b=$(repo_id "${b%/*}")
-      if [ -n "$a" ] && [ "$a" = "$b" ]; then printf 'linked\n'; return 0; fi
+      a=$(repo_id "${a%/*}")
+      if [ -n "$a" ] && [ "$a" = "$kit_id" ]; then printf 'linked\n'; return 0; fi
     fi
   fi
   printf 'missing\n'
@@ -156,7 +163,7 @@ discover_sync() { # one walk per run: --check, --apply and its final check reuse
   sync_discovered=1
   [ -z "${DEVKIT_SETUP_DISCOVER_LOG:-}" ] || printf 'discover\n' >>"$DEVKIT_SETUP_DISCOVER_LOG" # test hook: counts real walks
   SYNC_REPOS=""
-  devkit_id=$(repo_id "$here" 2>/dev/null) || devkit_id=
+  devkit_id=$kit_id
   [ -z "$devkit_id" ] || add_repo dev-kit "$here"
   for dir in "$HOME/.claude/skills" "$HOME/.codex/skills" "$HOME/.agents/skills"; do
     [ -d "$dir" ] || continue
@@ -164,8 +171,9 @@ discover_sync() { # one walk per run: --check, --apply and its final check reuse
       [ -L "$p" ] || continue
       tgt=$(resolve_path "$p" 2>/dev/null) || continue
       [ -n "$tgt" ] || continue
-      id=$(repo_id "$(path_dir "$tgt")" 2>/dev/null) || continue
-      [ -n "$devkit_id" ] && [ "$id" = "$devkit_id" ] && continue
+      repo_id_of "$(path_dir "$tgt")" || continue
+      [ -n "$devkit_id" ] && [ "$rid" = "$devkit_id" ] && continue
+      repo_known "$rid" && continue
       add_repo skills "$tgt"
     done
   done
