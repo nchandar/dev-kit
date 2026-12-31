@@ -13,8 +13,10 @@ ok() { if eval "$2"; then pass=$((pass+1)); echo "ok   $1"; else fail=$((fail+1)
 t=$(mktemp -d)
 trap 'cleanup' EXIT
 cleanup() {
+  rm -f "$t"/gate* 2>/dev/null || true
   pkill -9 -f "$t/tmp" 2>/dev/null || true
   for p in "$DEVKIT_DIR"/fakepid-*; do [ -f "$p" ] && kill -9 "$(cat "$p")" 2>/dev/null; done
+  for f in "$t"/*.pids; do [ -f "$f" ] && for p in $(cat "$f"); do kill -9 "$p" 2>/dev/null; done; done
   [ -s "$DEVKIT_DIR/delpid" ] && kill -9 "$(cat "$DEVKIT_DIR/delpid")" 2>/dev/null
   rm -rf "$t"
 }
@@ -127,6 +129,92 @@ rm -f "$hold4"
 waitpidgone "$dpid"
 waitfrozen "$t/tmp4"
 ok "a killed spawner during session delete leaves no stop watchdog once the delete ends" '[ -n "$dpid" ] && [ -z "$(leftof "$t/tmp4")" ] && ! kill -0 "$dpid" 2>/dev/null'
+
+# --- timeout with a TERM-ignoring descendant: leader exits at once, spawn must wait for the group KILL
+cat > "$t/stubborn-child" <<'F'
+#!/usr/bin/env bash
+trap '' TERM
+echo $$ >> "$STUBBORN_PIDS"
+[ "$1" != 1 ] || "$0" 0 &
+while :; do sleep 0.2; done # sleep-ok: stub ignores TERM until the group is KILLed
+F
+cat > "$t/stubborn-fake" <<'F'
+#!/usr/bin/env bash
+echo $$ > "$DEVKIT_DIR/fakepid-${FAKE_ID:-x}"
+"$STUBBORN_CHILD" "${STUBBORN_LEVEL:-0}" &
+while :; do sleep 0.2; done # sleep-ok: stub leader exits on TERM, unlike its child
+F
+chmod +x "$t/stubborn-child" "$t/stubborn-fake"
+rm -rf "$DEVKIT_DIR"/run/slot.*
+mktmp tmp5; rm -f "$t/pids5"
+TMPDIR="$t/tmp5" STUBBORN_CHILD="$t/stubborn-child" STUBBORN_PIDS="$t/pids5" STUBBORN_LEVEL=1 FAKE_ID=s5 DEVKIT_FAKE="$t/stubborn-fake" DEVKIT_TIMEOUT=1 "$spawn" s5 fake "$t/brief.md" >/dev/null 2>&1; rc5=$?
+pids5=$(tr '\n' ' ' < "$t/pids5" 2>/dev/null || true)
+alive5=0; n5=0; for p in $pids5; do n5=$((n5+1)); kill -0 "$p" 2>/dev/null && alive5=$((alive5+1)); done
+ok "timeout leaves no TERM-ignoring child or grandchild alive after spawn returns" '[ "$rc5" -ne 0 ] && [ "$n5" -eq 2 ] && [ "$alive5" -eq 0 ]'
+ok "timed-out spawn reports timeout and frees its slot and id claim" 'grep -q "^timeout" "$TD/run/s5.status" && [ -z "$(ls -d "$DEVKIT_DIR/run"/slot.* 2>/dev/null)" ] && [ ! -d "$TD/run/s5.claim" ]'
+for p in $pids5; do kill -KILL "$p" 2>/dev/null; done
+
+# --- interrupt with a TERM-ignoring child: the existing single-signal grace then group KILL still clears the tree
+rm -rf "$DEVKIT_DIR"/run/slot.*
+mktmp tmp6; rm -f "$t/pids6"
+TMPDIR="$t/tmp6" STUBBORN_CHILD="$t/stubborn-child" STUBBORN_PIDS="$t/pids6" FAKE_ID=s6 DEVKIT_FAKE="$t/stubborn-fake" DEVKIT_TIMEOUT=0 "$spawn" s6 fake "$t/brief.md" >/dev/null 2>&1 & sp=$!
+waitfile "$DEVKIT_DIR/fakepid-s6"; w6=$(cat "$DEVKIT_DIR/fakepid-s6" 2>/dev/null)
+kill -TERM "$sp" 2>/dev/null; wait "$sp"; rc6=$?
+pids6=$(tr '\n' ' ' < "$t/pids6" 2>/dev/null || true)
+alive6=0; n6=0; for p in $pids6; do n6=$((n6+1)); kill -0 "$p" 2>/dev/null && alive6=$((alive6+1)); done
+ok "interrupt kills a TERM-ignoring child and exits 143" '[ "$rc6" -eq 143 ] && [ "$n6" -eq 1 ] && [ "$alive6" -eq 0 ] && ! kill -0 "$w6" 2>/dev/null'
+for p in $pids6; do kill -KILL "$p" 2>/dev/null; done
+
+# --- a second TERM or INT during cleanup must not abort it; cleanup is held inside its grace by a PATH sleep stub
+sgate="$t/sleepgate"; mkdir -p "$sgate"; realsleep=$(command -v sleep)
+cat > "$sgate/sleep" <<'S'
+#!/usr/bin/env bash
+if [ "$1" = 1 ] && [ -n "${SLEEP_GATE:-}" ] && [ -e "$SLEEP_GATE" ]; then
+  : > "$SLEEP_GATE.hit"
+  n=0
+  while [ -e "$SLEEP_GATE" ] && [ "$n" -lt 200 ]; do "$REAL_SLEEP" 0.05; n=$((n+1)); done # sleep-ok: bounded gate release poll
+  exit 0
+fi
+exec "$REAL_SLEEP" "$@"
+S
+chmod +x "$sgate/sleep"
+cat > "$t/ignore-fake" <<'F'
+#!/usr/bin/env bash
+trap '' TERM
+echo $$ > "$DEVKIT_DIR/fakepid-${FAKE_ID:-x}"
+while :; do sleep 0.2; done # sleep-ok: stub ignores TERM until cleanup KILLs it
+F
+chmod +x "$t/ignore-fake"
+
+# TERM then TERM during cleanup
+rm -rf "$DEVKIT_DIR"/run/slot.*
+mktmp tmp7; g7="$t/gate7"; : > "$g7"
+TMPDIR="$t/tmp7" PATH="$sgate:$PATH" REAL_SLEEP="$realsleep" SLEEP_GATE="$g7" FAKE_ID=i7 DEVKIT_TIMEOUT=0 DEVKIT_FAKE="$t/ignore-fake" "$spawn" i7 fake "$t/brief.md" >/dev/null 2>&1 & sp=$!
+waitfile "$DEVKIT_DIR/fakepid-i7"; w7=$(cat "$DEVKIT_DIR/fakepid-i7" 2>/dev/null)
+kill -TERM "$sp" 2>/dev/null; waitfile "$g7.hit"; kill -TERM "$sp" 2>/dev/null; rm -f "$g7"
+wait "$sp"; rc7=$?
+ok "a second TERM during cleanup is ignored and ends with 143" '[ "$rc7" -eq 143 ]'
+ok "TERM then TERM leaves no worker, id claim or slot" '[ -n "$w7" ] && ! kill -0 "$w7" 2>/dev/null && [ ! -d "$TD/run/i7.claim" ] && [ -z "$(ls -d "$DEVKIT_DIR/run"/slot.* 2>/dev/null)" ] && grep -q "^killed 143" "$TD/run/i7.status"'
+
+# TERM then INT during cleanup
+rm -rf "$DEVKIT_DIR"/run/slot.*
+mktmp tmp8; g8="$t/gate8"; : > "$g8"
+( export TMPDIR="$t/tmp8" PATH="$sgate:$PATH" REAL_SLEEP="$realsleep" SLEEP_GATE="$g8" FAKE_ID=i8 DEVKIT_TIMEOUT=0 DEVKIT_FAKE="$t/ignore-fake"
+  exec perl -e '$SIG{INT}="DEFAULT"; exec @ARGV' "$spawn" i8 fake "$t/brief.md" ) >/dev/null 2>&1 & sp=$!
+waitfile "$DEVKIT_DIR/fakepid-i8"; w8=$(cat "$DEVKIT_DIR/fakepid-i8" 2>/dev/null)
+kill -TERM "$sp" 2>/dev/null; waitfile "$g8.hit"; kill -INT "$sp" 2>/dev/null; rm -f "$g8"
+wait "$sp"; rc8=$?
+ok "a second INT during cleanup keeps the first TERM code 143 and cleans up" '[ "$rc8" -eq 143 ] && [ -n "$w8" ] && ! kill -0 "$w8" 2>/dev/null && [ ! -d "$TD/run/i8.claim" ] && [ -z "$(ls -d "$DEVKIT_DIR/run"/slot.* 2>/dev/null)" ]'
+
+# INT then TERM during cleanup keeps the first INT code 130
+rm -rf "$DEVKIT_DIR"/run/slot.*
+mktmp tmp9; g9="$t/gate9"; : > "$g9"
+( export TMPDIR="$t/tmp9" PATH="$sgate:$PATH" REAL_SLEEP="$realsleep" SLEEP_GATE="$g9" FAKE_ID=i9 DEVKIT_TIMEOUT=0 DEVKIT_FAKE="$t/ignore-fake"
+  exec perl -e '$SIG{INT}="DEFAULT"; exec @ARGV' "$spawn" i9 fake "$t/brief.md" ) >/dev/null 2>&1 & sp=$!
+waitfile "$DEVKIT_DIR/fakepid-i9"; w9=$(cat "$DEVKIT_DIR/fakepid-i9" 2>/dev/null)
+kill -INT "$sp" 2>/dev/null; waitfile "$g9.hit"; kill -TERM "$sp" 2>/dev/null; rm -f "$g9"
+wait "$sp"; rc9=$?
+ok "a second TERM during cleanup keeps the first INT code 130 and cleans up" '[ "$rc9" -eq 130 ] && [ -n "$w9" ] && ! kill -0 "$w9" 2>/dev/null && [ ! -d "$TD/run/i9.claim" ] && [ -z "$(ls -d "$DEVKIT_DIR/run"/slot.* 2>/dev/null)" ]'
 
 # --- the whole scratch run is clean (a leak in any test above fails here too)
 ok "no dk-spawn process of the scratch run remains after the suite" '[ -z "$(frozen_left)" ]'
