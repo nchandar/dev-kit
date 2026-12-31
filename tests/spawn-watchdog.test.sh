@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+# Regression: spawn's timeout and session-delete watchdogs must not outlive a SIGKILLed spawner,
+# must still enforce a real timeout, and must never signal a pid whose start time changed (reused pid).
+# Usage: tests/spawn-watchdog.test.sh  (fake CLI, scratch repo, no network)
+set -u
+unset DEVKIT_DEPTH  # this suite must pass when run from inside a worker too
+unset CLAUDE_CODE_SESSION_ID
+unset DEVKIT_MODEL DEVKIT_SAFE DEVKIT_DRYRUN DEVKIT_MAX_WORKERS DEVKIT_MAX_DEPTH DEVKIT_CHILD_WAIT DEVKIT_TIMEOUT DEVKIT_VIEW DEVKIT_VIEW_KEEP DEVKIT_VIEW_NOTIFY DEVKIT_MODE DEVKIT_POLL DEVKIT_GRACE DEVKIT_IDLE_WAIT DEVKIT_STOP_TIMEOUT GIT_CONFIG_COUNT
+for i in 0 1 2 3 4 5 6 7 8 9; do unset "GIT_CONFIG_KEY_$i" "GIT_CONFIG_VALUE_$i"; done
+here=$(cd "$(dirname "$0")/.." && pwd); spawn="$here/bin/spawn"; ledger="$here/bin/ledger"
+pass=0; fail=0
+ok() { if eval "$2"; then pass=$((pass+1)); echo "ok   $1"; else fail=$((fail+1)); echo "FAIL $1   [$2]"; fi; }
+t=$(mktemp -d)
+trap 'cleanup' EXIT
+cleanup() {
+  pkill -9 -f "$t/tmp" 2>/dev/null || true
+  for p in "$DEVKIT_DIR"/fakepid-*; do [ -f "$p" ] && kill -9 "$(cat "$p")" 2>/dev/null; done
+  [ -s "$DEVKIT_DIR/delpid" ] && kill -9 "$(cat "$DEVKIT_DIR/delpid")" 2>/dev/null
+  rm -rf "$t"
+}
+mkdir -p "$t/home"
+export HOME="$t/home"
+export DEVKIT_MODE=headless DEVKIT_TIMEOUT=0 DEVKIT_VIEW=off DEVKIT_VIEW_CLOSE_DELAY=0
+cd "$t" && git init -q repo && cd repo && echo base > f.txt
+cat > .gitignore <<'I'
+/fake
+/brief*.md
+/*.log
+I
+git add -A && git -c user.name=t -c user.email=t@t commit -qm init
+# tripwire: a PATH-first fake herdr so a real one on the machine is never reached
+tripwire="$t/tripwire"; mkdir -p "$tripwire"
+export HERDR_TRIPWIRE_LOG="$t/herdr-tripwire.log"; : > "$HERDR_TRIPWIRE_LOG"
+printf '#!/usr/bin/env bash\necho "$*" >> "$HERDR_TRIPWIRE_LOG"\nexit 1\n' > "$tripwire/herdr"
+chmod +x "$tripwire/herdr"; export PATH="$tripwire:$PATH"
+export DEVKIT_DIR="$t/.devkit"
+T=$("$ledger" start drop-watchdog x); export DEVKIT_TASK=$T
+TD="$DEVKIT_DIR/tasks/$T"
+cat > "$t/fake" <<'F'
+#!/usr/bin/env bash
+echo $$ > "$DEVKIT_DIR/fakepid-${FAKE_ID:-x}"
+trap 'echo "term ${FAKE_ID:-x}" >> "$DEVKIT_DIR/signals"; exit 143' TERM
+[ -z "${FAKE_HOLD:-}" ] || while [ -e "$FAKE_HOLD" ]; do sleep 0.1; done # sleep-ok: bounded by the test, which removes the hold
+sleep "${FAKE_SLEEP:-0}"
+printf 'ran %s\n\n## Checklist\n- [x] 1. done\n' "${FAKE_ID:-x}" > "$2"
+F
+chmod +x "$t/fake"; export DEVKIT_FAKE="$t/fake"
+echo "do the thing" > "$t/brief.md"
+waitfile() { local n=0; while [ ! -s "$1" ] && [ $n -lt 100 ]; do sleep 0.05; n=$((n+1)); done; } # sleep-ok: bounded poll for a process pid file
+waitpidgone() { local n=0; while kill -0 "$1" 2>/dev/null && [ $n -lt 100 ]; do sleep 0.1; n=$((n+1)); done; } # sleep-ok: bounded poll for a process to exit
+# only this scratch run's frozen spawn copies: each test gets its own TMPDIR under $t, so the pattern cannot match another session or test
+frozen_left() { ps -eo pid=,command= 2>/dev/null | grep -F "$t/tmp" | grep -v grep; }
+leftof() { ps -eo pid=,command= 2>/dev/null | grep -F "$1" | grep -v grep; }
+waitfrozen() { local p=$1 n=0; while [ -n "$(leftof "$p")" ] && [ $n -lt 80 ]; do sleep 0.1; n=$((n+1)); done; } # sleep-ok: bounded poll for one watchdog to exit
+mktmp() { mkdir -p "$t/$1"; }
+
+# --- a SIGKILLed spawner whose worker ends leaves no timeout watchdog behind
+hold1="$t/hold1"; : > "$hold1"; mktmp tmp1
+TMPDIR="$t/tmp1" FAKE_ID=w1 FAKE_HOLD="$hold1" DEVKIT_TIMEOUT=30 "$spawn" w1 fake "$t/brief.md" >/dev/null 2>&1 & sp=$!
+waitfile "$DEVKIT_DIR/fakepid-w1"; w1=$(cat "$DEVKIT_DIR/fakepid-w1")
+kill -KILL "$sp" 2>/dev/null; wait "$sp" 2>/dev/null
+rm -f "$hold1"
+waitpidgone "$w1"
+waitfrozen "$t/tmp1"
+ok "a killed spawner whose worker ends leaves no watchdog within a few seconds" '[ -z "$(leftof "$t/tmp1")" ] && ! kill -0 "$w1" 2>/dev/null'
+
+# --- a live worker is still time-stopped when its spawner was SIGKILLed
+mktmp tmp2
+TMPDIR="$t/tmp2" FAKE_ID=w2 FAKE_SLEEP=30 DEVKIT_TIMEOUT=2 "$spawn" w2 fake "$t/brief.md" >/dev/null 2>&1 & sp=$!
+waitfile "$DEVKIT_DIR/fakepid-w2"; w2=$(cat "$DEVKIT_DIR/fakepid-w2")
+kill -KILL "$sp" 2>/dev/null; wait "$sp" 2>/dev/null
+n=0; while kill -0 "$w2" 2>/dev/null && [ $n -lt 120 ]; do sleep 0.1; n=$((n+1)); done # sleep-ok: bounded poll for the timeout to kill the worker
+waitfrozen "$t/tmp2"
+ok "a real timeout still stops the worker after its spawner was killed" '[ -f "$TD/run/w2.timedout" ] && ! kill -0 "$w2" 2>/dev/null && grep -q "^term w2$" "$DEVKIT_DIR/signals" 2>/dev/null && [ -z "$(leftof "$t/tmp2")" ]'
+
+# --- a pid whose start time changed (reused pid) is never signalled
+pswrap="$t/pswrap"; mkdir -p "$pswrap"; realps=$(command -v ps)
+export WDPIDFILE="$DEVKIT_DIR/fakepid-w3" WDSTATE="$t/pscount"
+cat > "$pswrap/ps" <<W
+#!/usr/bin/env bash
+pid= prev=
+for a in "\$@"; do [ "\$prev" = -p ] && pid=\$a; prev=\$a; done
+case " \$* " in
+  *" lstart="*) if [ -n "\$pid" ] && [ -s "\$WDPIDFILE" ] && [ "\$pid" = "\$(cat "\$WDPIDFILE")" ]; then
+    n=\$(( \$(cat "\$WDSTATE" 2>/dev/null || echo 0) + 1 )); echo "\$n" > "\$WDSTATE"; echo "Thu Jan  1 00:00:0\$n 1970"; exit 0
+  fi;;
+esac
+exec $realps "\$@"
+W
+chmod +x "$pswrap/ps"; mktmp tmp3
+PATH="$pswrap:$PATH" TMPDIR="$t/tmp3" FAKE_ID=w3 FAKE_SLEEP=30 DEVKIT_TIMEOUT=2 "$spawn" w3 fake "$t/brief.md" >/dev/null 2>&1 & sp=$!
+waitfile "$DEVKIT_DIR/fakepid-w3"; w3=$(cat "$DEVKIT_DIR/fakepid-w3")
+kill -KILL "$sp" 2>/dev/null; wait "$sp" 2>/dev/null
+waitfrozen "$t/tmp3"
+ok "a reused pid (start time mismatch) is never signalled" '[ -z "$(leftof "$t/tmp3")" ] && kill -0 "$w3" 2>/dev/null && ! grep -q "^term w3$" "$DEVKIT_DIR/signals" 2>/dev/null'
+kill "$w3" 2>/dev/null; waitpidgone "$w3"
+
+# --- the shorter stop_session watchdog: SIGKILLed spawner during a hung session delete
+hs="$t/hs"; mkdir -p "$hs"
+cat > "$hs/herdr" <<'H'
+#!/usr/bin/env bash
+echo "$*" >> "$HERDR_LOG"
+case "$1 $2" in
+  "tab list") exit 0;;
+  "tab create") echo '{"result":{"root_pane":{"pane_id":"X:p9","tab_id":"X:t9"},"tab":{"tab_id":"X:t9"}}}';;
+  "agent prompt")
+    pf=$(printf '%s' "$4" | sed -n 's/^Read \(.*\) and follow it.*/\1/p')
+    hf=$(sed -n 's/.*to this absolute path: \(.*\)$/\1/p' "$pf" | head -1)
+    printf 'stub handoff\n## Checklist\n- [x] 1. done\n' > "$hf";;
+esac
+exit 0
+H
+cat > "$hs/opencode" <<'O'
+#!/usr/bin/env bash
+if [ "$1 $2" = "session delete" ]; then
+  echo $$ > "$FAKE_DEL_PID"
+  while [ -e "$FAKE_DEL_HOLD" ]; do sleep 0.1; done # sleep-ok: bounded by the test, which removes the hold
+fi
+exit 0
+O
+chmod +x "$hs/herdr" "$hs/opencode"
+hold4="$t/hold4"; : > "$hold4"; mktmp tmp4
+( export PATH="$hs:$PATH" TMPDIR="$t/tmp4" DEVKIT_MODE=auto DEVKIT_VIEW=herdr DEVKIT_POLL=1 DEVKIT_GRACE=0 DEVKIT_STOP_TIMEOUT=30 HERDR_LOG="$t/herdr4.log" FAKE_DEL_HOLD="$hold4" FAKE_DEL_PID="$DEVKIT_DIR/delpid"; exec "$spawn" sd opencode "$t/brief.md" ) >/dev/null 2>&1 & sp=$!
+waitfile "$DEVKIT_DIR/delpid"; dpid=$(cat "$DEVKIT_DIR/delpid" 2>/dev/null || true)
+kill -KILL "$sp" 2>/dev/null; wait "$sp" 2>/dev/null
+rm -f "$hold4"
+waitpidgone "$dpid"
+waitfrozen "$t/tmp4"
+ok "a killed spawner during session delete leaves no stop watchdog once the delete ends" '[ -n "$dpid" ] && [ -z "$(leftof "$t/tmp4")" ] && ! kill -0 "$dpid" 2>/dev/null'
+
+# --- the whole scratch run is clean (a leak in any test above fails here too)
+ok "no dk-spawn process of the scratch run remains after the suite" '[ -z "$(frozen_left)" ]'
+
+echo "$pass passed, $fail failed"
+[ "$fail" -eq 0 ]
