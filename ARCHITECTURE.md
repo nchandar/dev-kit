@@ -24,7 +24,7 @@ One line: skills, small bash tools and a shared library that make any agent CLI 
 | Entry rules | `AGENTS.md` (routes and always-rules, max 6144 B), `CLAUDE.md` | Main agent, every session |
 | Skills | `skills/dev-*/SKILL.md`: twelve skills: an entry point (dev-mode), eight routes, each a checklist, and three formal-verification support skills (dev-formal-verification-skill, dev-create-formal-verification-skill, dev-maintain-formal-verification-skill; explicit-only, not routes) | Main agent, one per task |
 | Library | `library/`: principles, core, deep, recipes | Main agent or workers, on demand |
-| Tools | `bin/`: ledger, state, reconcile, spawn, run, learn, setup, chart-svg, diagram, lint-budget, mutate, prove, pick, land, check-doc, feature, abba | Agents run them; people can too |
+| Tools | `bin/`: ledger, state, reconcile, spawn, run, learn, setup, chart-svg, diagram, lint-budget, mutate, prove, pick, land, check-doc, feature, abba, always-on | Agents run them; people can too |
 | Per-task files | `.devkit/tasks/<id>/` in the project repo, git-ignored | Agents resuming or reviewing a task |
 | Learning inbox | `~/.agents/learnings/` (local, outside any repo) | `learn`, then the dev-learn skill |
 | Install links | `install.sh` symlinks into each CLI's skills folder | The CLIs |
@@ -250,7 +250,9 @@ Cheap workers write most code, so scripts catch their mistakes and the main agen
 | Optional features stay off until this project turns them on | `bin/feature` (state in `.devkit/features`) |
 | A speed claim beats the noise | `bin/abba`: alternating runs, at least three pairs |
 
-- `prove` runs commands written by another model. A clone stops accidents, not malice: the command still runs as you.
+- `prove` runs commands written by another model. A clone stops accidents, not malice: the command still runs as you, and a command can fake its proof, so read each proven finding before you fix it.
+- `land --check` runs with your own HOME, as when you run the tests by hand.
+- `bin/always-on run` works through a task's `plan.json` alone. It refuses unless the project turned `always-on` on with a run limit, `GOALS.md` is valid and the branch is not main. It only commits locally; `always-on stop` ends it after the current slice.
 
 ## 4. Data model
 
