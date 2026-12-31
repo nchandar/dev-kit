@@ -72,11 +72,14 @@ ok "no skill, library file or tool hangs outside the playbooks: ${loose:-none}" 
 prose="skills library AGENTS.md GOALS.md"
 models=$(grep -rniE 'deepseek|kimi|qwen|minimax|sonnet|haiku|\bopus\b|\bfable\b|\bglm-|\bgpt-|cheap (opencode )?default|--model [a-z]' $prose)
 ok "no playbook or library file names a model" '[ -z "$models" ]'
-named=$(grep -rhoE '@(main|build|research|review|judge|hunt[0-9]*)\b' $prose | tr -d '@' | sort -u)
-roles=$(sed -n 's/^role\.\([a-z0-9]*\) *=.*/\1/p' settings.conf | sort -u)
+named=$(grep -rhoE '@(main|build|research|review|judge|hunt)[a-z0-9-]*' $prose | tr -d '@' | sort -u)
+roles=$(sed -n 's/^role\.\([a-z0-9-]*\) *=.*/\1/p' settings.conf | sort -u)
 miss=$(for r in $named; do printf '%s\n' "$roles" | grep -qx "$r" || echo "$r"; done)
 ok "every job a playbook names is in settings.conf: ${miss:-all}" '[ -z "$miss" ]'
 unused=$(for r in $roles; do [ "$r" = hunt2 ] || printf '%s\n' "$named" | grep -qx "$r" || echo "$r"; done) # hunt2 sits in "@hunt1 to @hunt3"
+feats=$(sed -n 's/^feature\.\([a-z-]*\) *=.*/\1/p' settings.conf | sort -u)
+nodoc=$(for f in $feats view; do grep -qx "## $f" docs/settings.md || echo "$f"; done; for r in $roles; do grep -q "\`$r\`" docs/settings.md || echo "$r"; done)
+ok "every switch and job is explained in docs/settings.md: ${nodoc:-all}" '[ -z "$nodoc" ]'
 ok "every job in settings.conf is used by a playbook: ${unused:-all}" '[ -z "$unused" ]'
 ok "lint-budget passes"                           'bin/lint-budget >/dev/null 2>&1'
 echo "$pass passed, $fail failed"; [ $fail -eq 0 ]

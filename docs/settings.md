@@ -1,0 +1,59 @@
+# Settings guide
+All switches and models live in `settings.conf`. Playbooks name a job, such as `@build`; the settings say which CLI and model does it.
+
+| File | Applies to | In git |
+|---|---|---|
+| `<project>/.devkit/settings.conf` | one project | no |
+| `~/.config/dev-kit/settings.conf` | this computer | no |
+| `settings.conf` in dev-kit | everyone, the default | yes |
+
+For each line, the first file in this table that has it wins. A flag (`--model`) or an environment variable (`DEVKIT_VIEW`) beats all three.
+
+| To | Run |
+|---|---|
+| see everything in force and where it was set | `bin/settings` |
+| read what one line does | `bin/settings explain feature.always-on` |
+| change it for this project | `bin/settings set feature.speed-gate on` |
+| change it for this computer | `bin/settings set --computer role.review1 claude` |
+| find mistakes | `bin/settings check` |
+
+## Jobs
+| Job | Does | Called by |
+|---|---|---|
+| `main` | runs a whole build as a lead; last check of an eval winner | dev-spawn, dev-eval |
+| `build` | code, tests, bulk work | dev-feature, dev-spawn, dev-eval |
+| `research` | reads sources, normal questions | dev-research |
+| `research-deep` | reads sources; large, risky or unclear questions | dev-research |
+| `review1` | reviews against the spec; doubts a conclusion | dev-review, library/doubt |
+| `review2` | reviews against the repo's rules and style | dev-review |
+| `hunt1`, `hunt2`, `hunt3` | look for bugs, one angle each | dev-review |
+| `judge` | scores blind outputs | dev-eval |
+
+A reviewer on the author's own model misses its own mistakes, so at least one of `review1` and `review2` must differ from `build`. A second one on the same model is allowed and logged.
+The chat you type in is whatever you opened. No file can change it.
+
+## always-on
+Builds the slices of an approved plan one after another without asking between them.
+- **Use it when** the plan is approved and you will be away. Example: 12 small slices overnight, limit 20.
+- **It will** run one worker per slice, test the merged result, keep only what passes, and write a ledger row each time.
+- **It never** pushes, opens a PR or works on main.
+- **It stops** when the plan is done, the run limit is reached, the same slice or two in a row fail, nothing is ready, or you run `bin/always-on stop`.
+- **Needs** `GOALS.md` and a limit from 1 to 500: set `feature.always-on.limit` first, then `feature.always-on on`.
+- **Code** `bin/always-on`; playbook `library/deep/overnight.md`.
+
+## speed-gate
+Compares speed before and after a change.
+- **Use it when** speed is a promise of the project. Example: a command that must stay under a second.
+- **It will** make agents run `bin/abba --base <base> -- <cmd>` before calling speed work done. Old and new code run in turns, 6 pairs by default, so a busy machine slows both sides alike.
+- **It fails** when the new code is more than 10 percent slower and the difference is larger than the noise.
+- **Costs** no model tokens; the command runs at least 12 times.
+- **Code** `bin/abba`; playbook `library/performance.md`, step 6.
+
+## lean
+Reserved for Lean 4, a language for mathematical proofs about code.
+- **Today** no playbook uses it, so turning it on changes nothing.
+- **Now used instead** TLA+ models, through `dev-formal-verification-skill`.
+- **Needs** the `lean` program; installing it needs the user's approval.
+
+## view
+Where worker tabs open: `herdr`, `rex`, `auto` (Rex inside a Rex pane, else herdr) or `off` (no tab, so you cannot watch).
