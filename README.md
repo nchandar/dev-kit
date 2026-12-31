@@ -91,6 +91,12 @@ Tools live in `~/.agents/dev-kit/bin/`.
 | wait for my workers before ending a turn | `reconcile --wait` (the Stop hook `stop-gate` blocks until each is accepted; see ARCHITECTURE.md 3.9) |
 | run tests without the noise | `run <cmd>` |
 | see which planted bugs no test notices | `mutate [--base REF] [--strict]` |
+| rerun bug hunters' findings and merge their reports | `prove REPORT.md...` |
+| pick the better of two blind builds | `pick --base REF --check CMD A B` |
+| land finished branches locally, tested as merged | `land BRANCH...` |
+| check a plan, spec, report, goals file or commit message | `check-doc plan\|spec\|report\|goals\|commit FILE` |
+| turn an optional feature on for this project (all off by default) | `feature list`, `feature on NAME` |
+| compare speed before and after on a busy machine | `abba --base REF -- CMD` |
 | hand a task to another agent | `spawn --prompt "..." <id> codex` |
 | check and fix my setup | `setup`, then `setup --apply` |
 | render a Mermaid chart | `chart-svg SRC.mmd OUT.svg` |

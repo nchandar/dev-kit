@@ -24,7 +24,7 @@ One line: skills, small bash tools and a shared library that make any agent CLI 
 | Entry rules | `AGENTS.md` (routes and always-rules, max 6144 B), `CLAUDE.md` | Main agent, every session |
 | Skills | `skills/dev-*/SKILL.md`: twelve skills: an entry point (dev-mode), eight routes, each a checklist, and three formal-verification support skills (dev-formal-verification-skill, dev-create-formal-verification-skill, dev-maintain-formal-verification-skill; explicit-only, not routes) | Main agent, one per task |
 | Library | `library/`: principles, core, deep, recipes | Main agent or workers, on demand |
-| Tools | `bin/`: ledger, state, reconcile, spawn, run, learn, setup, chart-svg, diagram, lint-budget, mutate | Agents run them; people can too |
+| Tools | `bin/`: ledger, state, reconcile, spawn, run, learn, setup, chart-svg, diagram, lint-budget, mutate, prove, pick, land, check-doc, feature, abba | Agents run them; people can too |
 | Per-task files | `.devkit/tasks/<id>/` in the project repo, git-ignored | Agents resuming or reviewing a task |
 | Learning inbox | `~/.agents/learnings/` (local, outside any repo) | `learn`, then the dev-learn skill |
 | Install links | `install.sh` symlinks into each CLI's skills folder | The CLIs |
@@ -235,6 +235,23 @@ Defaults live in `bin/defaults` (an env var of the same name overrides it); `tes
 - A dev-kit pull runs `install.sh` once, so a new `skills/dev-*` is linked in the same run. The run uses a frozen copy of `bin/setup`, so a pull that rewrites it cannot break the run; the new code runs next time.
 - `chart-svg SRC.mmd OUT.svg` renders with pele when bun and `~/.agents/dev-kit-tools/node_modules/pele` exist; a missing tool names `bin/setup --apply`, a render error prints plain text, and a failure writes no file.
 
+### 3.14 Swarm checks (`mutate`, `prove`, `pick`, `land`, `check-doc`, `feature`, `abba`)
+Cheap workers write most code, so scripts catch their mistakes and the main agent reads short results. All of them work in throwaway clones or worktrees with a temp HOME; none pushes.
+
+| Rule | Check |
+|---|---|
+| Tests must notice a bug in the changed lines | `bin/mutate` (bash only; warns, `--strict` fails) |
+| A review finding counts only when its command shows the failure | `bin/prove` |
+| A reviewer runs on another model than the author | `bin/spawn --reviews WHO` (override: `--same-model-ok REASON`, logged) |
+| A brief has at most 40 lines, a goal and a done check | `bin/spawn` (length refuses; missing parts warn, `DEVKIT_BRIEF_STRICT=1` refuses) |
+| Two blind builds are judged by evidence | `bin/pick`: own tests, each other's tests, planted bugs, size |
+| Merged branches are tested as merged, never on main | `bin/land` |
+| Plans, specs, reports, goals files and commit messages have the right shape; no AI credit lines | `bin/check-doc` |
+| Optional features stay off until this project turns them on | `bin/feature` (state in `.devkit/features`) |
+| A speed claim beats the noise | `bin/abba`: alternating runs, at least three pairs |
+
+- `prove` runs commands written by another model. A clone stops accidents, not malice: the command still runs as you.
+
 ## 4. Data model
 
 ```
@@ -307,7 +324,7 @@ Each route skill (`dev-feature`, `dev-debug`, `dev-refactor`, `dev-research`, `d
 
 ### dev-spawn
 - Triggers: output over about 50 lines, heavy reading, independent work, a second opinion; phrases like "open a codex instance and run X".
-- Steps: pick shape, write brief (max 40 lines), worktrees for parallel writers, run each worker as its own background command, read only handoffs, accept only evidence-backed reports, handle dropouts, merge ship branches yourself.
+- Steps: pick shape, write brief (max 40 lines), cheap CLI for bulk work, worktrees for parallel writers, run each worker as its own background command, read only handoffs, accept only evidence-backed reports, handle dropouts, merge ship branches yourself.
 - Reads: state. Uses `bin/spawn`, `bin/run`, `bin/reconcile`. Outputs: handoffs and accept/reject ledger rows.
 
 ### dev-eval
