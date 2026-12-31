@@ -27,6 +27,7 @@ alarm() { grep -Eqi '(^|[^[:alnum:]_])(error|failed)([^[:alnum:]_]|$)'; } # calm
 G=$("$ledger" start gate-task "g"); GD=$("$ledger" -t "$G" path); mkdir -p "$GD/run" "$GD/handoffs"
 CNT=$("$ledger" base)/run/gate-sess-A.count
 echo "running $$ 100" > "$GD/run/w1.status"; echo sess-A > "$GD/run/w1.session"
+mkdir -p "$GD/handoffs"; echo "r, exit 0" > "$GD/handoffs/w1.md" # accept wants a report with evidence
 G2=$("$ledger" start gate-task-2 "g2"); GD2=$("$ledger" -t "$G2" path); mkdir -p "$GD2/run"
 echo "running $$ 100" > "$GD2/run/w9.status"; echo sess-A > "$GD2/run/w9.session"
 
