@@ -133,6 +133,7 @@ for my $rel (sort keys %lines) {
       my ($pat, $rep) = @$op;
       my $pos = 0;
       while (($pos = index($code, $pat, $pos)) >= 0) {
+        if ($pat =~ /\d$/ && substr($code, $pos + length($pat), 1) =~ /\d/) { $pos += length($pat); next; } # "exit 1" inside "exit 127"
         my $new = substr($line, 0, $pos) . $rep . substr($line, $pos + length($pat));
         push @cand, { file => $rel, line => $n, old => $line, new => $new };
         $pos += length($pat);

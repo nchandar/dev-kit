@@ -179,4 +179,13 @@ runf "$r2" "$f2" off speed-gate
 ok "off works with no task set" '[ $rc -eq 0 ]'
 ok "no task directory was created without a task" '[ ! -d "$r2/.devkit/tasks" ]'
 
+# --- the asked line: trailing junk is malformed, a blank line is silent
+r3=$(newrepo); f3="$r3/bin/feature"; mkdir -p "$r3/.devkit"
+printf 'asked yes junk\n' > "$r3/.devkit/features"
+runf "$r3" "$f3" asked
+ok "asked with trailing junk is malformed and stays not asked" '[ $rc -eq 1 ] && echo "$err" | grep -qi malformed'
+printf '\nasked yes\n' > "$r3/.devkit/features"
+runf "$r3" "$f3" asked
+ok "a blank line gives no warning" '[ $rc -eq 0 ] && [ -z "$err" ]'
+
 echo "$pass passed, $fail failed"; [ $fail -eq 0 ]

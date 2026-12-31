@@ -252,4 +252,14 @@ int_case TERM term
 ok "TERM stops mutate and removes its clones" '[ $i_started -eq 1 ] && [ $i_rc -eq 143 ] && [ "$i_left" = 0 ]'
 ok "TERM stops the suite and its child" '[ -n "$i_spid" ] && ! kill -0 "$i_spid" 2>/dev/null && [ -n "$i_cpid" ] && ! kill -0 "$i_cpid" 2>/dev/null'
 
+# --- "exit 1" inside "exit 127" is not a planted bug
+d="$t/exit127"; mkcalc "$d" '#!/usr/bin/env bash
+command -v bash >/dev/null || exit 127
+echo ok
+' '#!/usr/bin/env bash
+"$PWD/bin/calc" >/dev/null
+'
+run_mut "$d" --base HEAD
+ok "exit 127 is never turned into exit 027" '! printf "%s\n" "$out" | grep -q "exit 027"'
+
 echo "$pass passed, $fail failed"; [ $fail -eq 0 ]

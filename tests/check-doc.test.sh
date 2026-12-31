@@ -137,6 +137,10 @@ expect "blank answer lines do not count" 0 report "$t/r.md"
 mkreport "$t/r.md" "- line three
 - line four" "- bin/check-doc:12"
 expect_msg "report answer over 3 non-blank lines fails" 1 "answer" report "$t/r.md"
+mkreport "$t/r.md" '```
+code
+```' "- bin/check-doc:12"
+expect_msg "code fence lines count toward the 3 answer lines" 1 "answer" report "$t/r.md"
 mkreport "$t/r.md" "" "- bin/check-doc:12" "## Open Questions"
 expect "report heading case is flexible" 0 report "$t/r.md"
 mkreport "$t/r.md" "" "- bin/check-doc:12"
