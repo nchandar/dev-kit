@@ -22,9 +22,10 @@ fi
 root=$(mktemp -d) || exit 2
 export HOME="$root/home"
 mkdir -p "$HOME" "$root/fakes"
-bgp=; guard=
+bgp=; bgp2=; guard=
 cleanup() {
   [ -z "${bgp:-}" ] || kill -KILL "$bgp" 2>/dev/null
+  [ -z "${bgp2:-}" ] || kill -KILL "$bgp2" 2>/dev/null
   [ -z "${guard:-}" ] || kill -KILL "$guard" 2>/dev/null
   rm -rf "$root"
 }
@@ -441,5 +442,86 @@ signal_case() { # signal name
 }
 signal_case TERM 143
 signal_case INT 130
+
+# --- stale lock takeover is atomic under a racing runner
+setup_valid topic 5
+ln -s "999999 dead" "$repo/.git/always-on.lock"
+mkdir -p "$root/aoracebin"
+printf '#!/usr/bin/env bash\nif ( set -C; : > "%s" ) 2>/dev/null; then\n  : > "%s"\n  sleep 1\nfi\nexec /bin/rm "$@"\n' "$root/aoracewon" "$root/aoracemark" > "$root/aoracebin/rm" # sleep-ok: hold stale takeover open so the second runner attempts it
+chmod +x "$root/aoracebin/rm"
+( cd "$repo" && PATH="$root/aoracebin:$PATH" "$tools/always-on" run ) >"$root/ao1.out" 2>"$root/ao1.err" & bgp=$!
+n=0; while [ ! -e "$root/aoracemark" ] && [ "$n" -lt 200 ]; do sleep 0.05; n=$((10#$n + 1)); done # sleep-ok: bounded poll until first runner enters stale removal
+( cd "$repo" && PATH="$root/aoracebin:$PATH" "$tools/always-on" run ) >"$root/ao2.out" 2>"$root/ao2.err" & bgp2=$!
+wait "$bgp"; r1=$?; bgp=
+wait "$bgp2"; r2=$?; bgp2=
+rcs="$r1$r2"
+ok "lock race: one runner lands, the other refuses with exit 2" '[ "$(cat "$root/ao1.out" "$root/ao2.out" | grep -c "landed 1")" -eq 1 ] && [ "$(cat "$root/ao1.err" "$root/ao2.err" | grep -c "runner is live")" -eq 1 ] && [ "$(wc -l < "$FAKE_ARGS" | tr -d " ")" -eq 1 ] && { [ "$rcs" = 02 ] || [ "$rcs" = 20 ]; }'
+ok "lock race: lock released and slice done" '[ ! -L "$repo/.git/always-on.lock" ] && [ ! -e "$repo/.git/always-on.lock" ] && [ "$(cat "$taskdir/always-on.done")" = s1 ]'
+
+# --- a guard left by a crash is cleaned and the stale lock is taken over
+setup_valid topic 5
+ln -s "999999 dead" "$repo/.git/always-on.lock"
+mkdir -p "$repo/.git/always-on.lock.guard"
+printf '999999 dead\n' > "$repo/.git/always-on.lock.guard/owner"
+run_ao run
+ok "stale guard: crash-left guard is cleared and slice lands" '[ "$rc" -eq 0 ] && out_has "landed 1" && [ ! -d "$repo/.git/always-on.lock.guard" ] && [ ! -L "$repo/.git/always-on.lock" ] && [ ! -e "$repo/.git/always-on.lock" ]'
+
+# --- invalid count file refuses with exit 2 and names the file
+setup_valid topic 2
+printf 'abc\n' > "$taskdir/always-on.count"
+run_ao run
+ok "invalid count: exit 2, names file, no spawn, count kept" '[ "$rc" -eq 2 ] && err_has "always-on.count" && [ ! -s "$FAKE_ARGS" ] && [ "$(cat "$taskdir/always-on.count")" = abc ] && [ ! -e "$taskdir/always-on.done" ] && [ ! -L "$repo/.git/always-on.lock" ] && [ "$(ledger_count next)" = 0 ]'
+run_ao status
+ok "invalid count: status names the file instead of showing zero" '[ "$rc" -eq 0 ] && out_has "invalid" && out_has "always-on.count"'
+setup_valid topic 1
+printf '\n' > "$taskdir/always-on.count"
+run_ao run
+ok "invalid count: empty count file refuses with exit 2" '[ "$rc" -eq 2 ] && err_has "always-on.count" && [ ! -s "$FAKE_ARGS" ]'
+
+# --- a second TERM or INT during cleanup does not abort cleanup
+double_signal_case() { # signal name exit expected
+  local sig=$1 exp=$2 tflag wpid rpid realrm
+  setup_valid topic 5
+  export DEVKIT_ALWAYS_ON_SPAWN="$root/fakes/spawn-block" FAKE_PID="$root/spawn.pid" FAKE_MARKER="$root/spawn.mark" FAKE_RELEASE="$root/spawn.rel"
+  rm -rf "$root/ao-tmp" "$root/aormbin"
+  mkdir -p "$root/ao-tmp" "$root/aormbin"
+  realrm=/bin/rm
+  cat > "$root/aormbin/rm" <<SH
+#!/usr/bin/env bash
+for a in "\$@"; do
+  case "\$a" in
+    "$root/ao-tmp"/always-on.*)
+      printf '%s\n' "\$\$" > "$root/ao-rm-pid"
+      : > "$root/ao-rm-mark"
+      n=0
+      while [ ! -f "$root/ao-rm-release" ] && [ "\$n" -lt 400 ]; do sleep 0.05; n=\$((n+1)); done # sleep-ok: bounded poll for the test release
+      ;;
+  esac
+done
+exec "$realrm" "\$@"
+SH
+  chmod +x "$root/aormbin/rm"
+  rm -f "$FAKE_PID" "$FAKE_MARKER" "$FAKE_RELEASE" "$root/ao-rm-mark" "$root/ao-rm-release" "$root/ao-rm-pid"
+  if [ "$sig" = INT ]; then
+    ( cd "$repo" && TMPDIR="$root/ao-tmp" PATH="$root/aormbin:$PATH" exec perl -e '$SIG{INT}="DEFAULT"; exec @ARGV' -- "$tools/always-on" run ) >"$root/out" 2>"$root/err" & bgp=$!
+  else
+    ( cd "$repo" && TMPDIR="$root/ao-tmp" PATH="$root/aormbin:$PATH" exec "$tools/always-on" run ) >"$root/out" 2>"$root/err" & bgp=$!
+  fi
+  n=0; while [ ! -s "$FAKE_PID" ] && [ "$n" -lt 200 ]; do sleep 0.05; n=$((10#$n + 1)); done # sleep-ok: bounded poll until fake spawn starts
+  wpid=$(cat "$FAKE_PID" 2>/dev/null || true)
+  kill -"$sig" "$bgp" 2>/dev/null
+  n=0; while [ ! -e "$root/ao-rm-mark" ] && [ "$n" -lt 200 ]; do sleep 0.05; n=$((10#$n + 1)); done # sleep-ok: bounded poll until cleanup stalls in rm
+  kill -"$sig" "$bgp" 2>/dev/null
+  sleep 0.1 # sleep-ok: let the second signal land during stalled cleanup
+  : > "$root/ao-rm-release"
+  wait "$bgp"; tflag=$?; bgp=
+  rpid=$(cat "$root/ao-rm-pid" 2>/dev/null || true)
+  [ -z "$rpid" ] || kill -KILL "$rpid" 2>/dev/null
+  ok "$sig x2: exit $exp" '[ "$tflag" -eq '"$exp"' ]'
+  ok "$sig x2: lock released, temp work gone, child stopped" '[ ! -L "$repo/.git/always-on.lock" ] && [ ! -e "$repo/.git/always-on.lock" ] && [ -z "$(ls -A "$root/ao-tmp")" ] && [ -n "$wpid" ] && ! kill -0 "$wpid" 2>/dev/null'
+  ok "$sig x2: no done and one next row" '[ ! -e "$taskdir/always-on.done" ] && [ "$(ledger_count next)" = 1 ]'
+}
+double_signal_case TERM 143
+double_signal_case INT 130
 
 echo "$pass passed, $fail failed"; [ "$fail" -eq 0 ]

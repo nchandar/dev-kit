@@ -40,23 +40,48 @@ lock_live() { # lock path
   owner_live "$own"
 }
 lock_owner() { readlink "$1" 2>/dev/null || true; }
-take_lock() { # path self
-  local path=$1 me=$2 own cur
+take_guard() { # guard path owner "pid lstart"
+  local g=$1 me=$2 tries=0 own
+  while [ "$tries" -lt 40 ]; do
+    tries=$((10#$tries + 1))
+    if mkdir "$g" 2>/dev/null; then
+      printf '%s\n' "$me" > "$g/owner" 2>/dev/null || true
+      return 0
+    fi
+    own=$(cat "$g/owner" 2>/dev/null) || own=
+    if [ -n "$own" ]; then
+      if owner_live "$own"; then return 1; fi
+      rm -rf "$g" 2>/dev/null || true
+    elif [ "$tries" -ge 10 ]; then
+      rm -rf "$g" 2>/dev/null || true
+    else
+      sleep 0.05 # sleep-ok: short grace for a live guard to write its owner
+    fi
+  done
+  return 1
+}
+take_lock() { # path owner "pid lstart"
+  local path=$1 me=$2 own rc=1 guard="$1.guard"
   ln -s "$me" "$path" 2>/dev/null && return 0
+  take_guard "$guard" "$me" || return 1
   own=$(readlink "$path" 2>/dev/null) || own=
   if [ -z "$own" ]; then
-    if [ ! -e "$path" ] && [ ! -L "$path" ]; then return 1; fi
+    if [ -e "$path" ] || [ -L "$path" ]; then
+      if [ -d "$path" ] && [ ! -L "$path" ]; then rm -rf "$path" 2>/dev/null || true
+      else rm -f "$path" 2>/dev/null || true
+      fi
+    fi
+    ln -s "$me" "$path" 2>/dev/null && rc=0
   elif owner_live "$own"; then
-    return 1
-  fi
-  cur=$(readlink "$path" 2>/dev/null) || cur=
-  [ "$cur" = "$own" ] || return 1
-  if [ -z "$own" ] && [ -d "$path" ]; then
-    rm -rf "$path" || return 1
+    rc=1
   else
-    rm -f "$path" || return 1
+    if [ -d "$path" ] && [ ! -L "$path" ]; then rm -rf "$path" 2>/dev/null || true
+    else rm -f "$path" 2>/dev/null || true
+    fi
+    ln -s "$me" "$path" 2>/dev/null && rc=0
   fi
-  ln -s "$me" "$path" 2>/dev/null
+  rm -rf "$guard" 2>/dev/null || true
+  return "$rc"
 }
 release_lock() {
   [ "${lock_held:-0}" = 1 ] || return 0
@@ -74,7 +99,7 @@ count_of() { # count file
   local c=0 line=
   if [ -f "$1" ]; then
     IFS= read -r line < "$1" || line=
-    case $line in ''|*[!0-9]*) c=0;; *) c=$((10#$line));; esac
+    case $line in ''|*[!0-9]*) return 1;; *) c=$((10#$line));; esac
   fi
   printf '%s\n' "$c"
 }
@@ -274,7 +299,8 @@ cmd_run() {
 
   cleanup() {
     local rc=$?
-    trap - EXIT INT TERM HUP
+    trap - EXIT
+    trap '' INT TERM HUP
     stop_child
     [ -z "${work:-}" ] || rm -rf "$work"
     release_lock
@@ -293,6 +319,10 @@ cmd_run() {
   trap 'on_signal 130' INT
   trap 'on_signal 143' TERM
   trap 'on_signal 129' HUP
+
+  if [ -f "$countf" ]; then
+    read_count >/dev/null || die "invalid run count in $countf"
+  fi
 
   spawn_cmd=${DEVKIT_ALWAYS_ON_SPAWN:-$here/spawn}
   landed=0; failed=0; consec=0; stop_reason=; next_written=0
@@ -318,7 +348,7 @@ cmd_run() {
     done <<< "$sel"
     if [ "$alldone" = 1 ]; then stop_reason="all slices are done"; break; fi
     if [ -z "$pick" ]; then stop_reason="nothing is ready"; break; fi
-    used=$(read_count)
+    used=$(read_count) || die "invalid run count in $countf"
     if [ "$used" -ge "$limit" ]; then stop_reason="limit reached ($used of $limit runs)"; break; fi
     used=$((10#$used + 1))
     if ! write_count "$used"; then
@@ -395,7 +425,7 @@ cmd_run() {
   "$here/ledger" -t "$task" next "$next_step" "$stop_reason" "$planf" "stopped" >/dev/null || echo "always-on: WARN could not write next ledger row" >&2
   final_all_done=0
   if [ "$(select_state 2>/dev/null | head -n 1)" = ALLDONE ]; then final_all_done=1; fi
-  used_final=$(read_count)
+  used_final=$(read_count) || used_final=invalid
   printf 'always-on: landed %s, failed %s, runs %s of %s, stopped: %s\n' "$landed" "$failed" "$used_final" "$limit" "$stop_reason"
   [ "$final_all_done" = 1 ] && exit 0 || exit 1
 }
@@ -447,8 +477,11 @@ cmd_status() {
     taskdir=$base/tasks/$task
     if [ -d "$taskdir" ]; then
       printf 'task: %s\n' "$task"
-      used=$(count_of "$taskdir/always-on.count")
-      printf 'runs: %s of %s\n' "$used" "${lim:--}"
+      if used=$(count_of "$taskdir/always-on.count"); then
+        printf 'runs: %s of %s\n' "$used" "${lim:--}"
+      else
+        printf 'runs: invalid (%s)\n' "$taskdir/always-on.count"
+      fi
       if [ -s "$taskdir/always-on.done" ]; then
         ids=$(tr '\n' ' ' < "$taskdir/always-on.done" | sed 's/ *$//')
       else
