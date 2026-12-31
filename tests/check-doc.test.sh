@@ -200,6 +200,7 @@ ok "commit prints one line per problem" '[ "$rc" -eq 1 ] && [ "$n" -eq 2 ]'
 
 ref=main
 git -C "$here" rev-parse --verify -q "$ref" >/dev/null || ref=origin/main
+git -C "$here" rev-parse --verify -q "$ref" >/dev/null || ref=HEAD # a clone without remotes has neither
 badsub=""; n=0
 while IFS= read -r s; do
   [ -n "$s" ] || continue
