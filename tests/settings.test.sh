@@ -83,6 +83,12 @@ runf() { # dir args...: run in dir, capture rc, out, err
 }
 rows() { awk -F'\t' -v p="$1" 'NR>1 && $2==p{n++} END{print n+0}' "$2"; }
 
+# the full lock wait takes 10s, so it runs beside the other tests; its asserts are in the lock section
+r=$(newrepo); lw="$t/home-lockwait"; lwf="$lw/.config/dev-kit/settings.conf"; mkdir -p "$lw/.config/dev-kit"
+sleep 120 & lwp=$!; lwown="$lwp $(LC_ALL=C TZ=UTC ps -o lstart= -p "$lwp")" # sleep-ok: fake live lock owner, killed at its asserts
+printf 'view = herdr\n' > "$lwf"; ln -s "$lwown" "$lwf.lock"
+( s=$(date +%s); HOME="$lw" "$r/bin/settings" set --computer view rex >/dev/null 2>"$t/lw.err"; echo "$? $(( $(date +%s) - s ))" > "$t/lw.res" ) & lwt=$! # pitfall-ok: decimal-arith epoch seconds
+
 # --- show, defaults, get, role and is
 r=$(newrepo); f="$r/bin/settings"
 runf "$r" "$f" show
@@ -739,11 +745,10 @@ ok "taking over a dead lock removes the lock, guard and temp" '[ ! -e "$cf.lock"
 
 sleep 30 & hp=$!; own="$hp $(LC_ALL=C TZ=UTC ps -o lstart= -p "$hp")" # sleep-ok: fake live lock owner held until the test ends
 printf 'view = herdr\n' > "$cf"; ln -sfn "$own" "$cf.lock"
-start=$(date +%s)
-HOME="$hc6" "$f" set --computer view rex >"$t/out" 2>"$t/err"; rc=$?
-end=$(date +%s)
-ok "a live lock times out after about 10s with exit 2 naming the lock" '[ $rc -eq 2 ] && grep -qF "$cf.lock" "$t/err" && [ $((end - start)) -ge 9 ]'
-ok "a live lock timeout leaves the holder lock and the file unchanged" '[ "$(readlink "$cf.lock")" = "$own" ] && [ "$(cat "$cf")" = "view = herdr" ] && ! ls "$hc6/.config/dev-kit"/settings.conf.tmp.* >/dev/null 2>&1'
+wait "$lwt"; read -r rc took < "$t/lw.res"
+ok "a live lock times out after about 10s with exit 2 naming the lock" '[ $rc -eq 2 ] && grep -qF "$lwf.lock" "$t/lw.err" && [ "$took" -ge 9 ]'
+ok "a live lock timeout leaves the holder lock and the file unchanged" '[ "$(readlink "$lwf.lock")" = "$lwown" ] && [ "$(cat "$lwf")" = "view = herdr" ] && ! ls "$lw/.config/dev-kit"/settings.conf.tmp.* >/dev/null 2>&1'
+kill "$lwp" 2>/dev/null
 
 HOME="$hc6" "$f" set --computer view rex >"$t/out" 2>"$t/err" & sp=$!
 sleep 0.3 # sleep-ok: let the waiter enter its lock wait
