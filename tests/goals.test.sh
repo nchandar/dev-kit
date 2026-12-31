@@ -129,7 +129,7 @@ for term in 'Windows' 'committing straight to main' 'new dependencies'; do
 done
 ok "repo GOALS.md names the three not goals" '[ "$ng_bad" -eq 0 ]'
 ms_bad=0
-for term in 'failing test first' 'tokens per merged slice' 'docs/speed-baseline.md' 'slices merged'; do
+for term in 'failing test first' 'tokens per merged slice' 'bin/verify.budget' 'slices merged'; do
   grep -qiF "$term" "$here/GOALS.md" || ms_bad=1
 done
 ok "repo GOALS.md states the four measures" '[ "$ms_bad" -eq 0 ]'

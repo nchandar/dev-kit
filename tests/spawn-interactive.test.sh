@@ -449,7 +449,7 @@ printf 'quote " and \x27 and `tick` and $dollar\nsecond line\n\xc3\xa9\xe2\x82\x
 STUB_DROP=0 irun "$spawn" ed1 claude "$base/odd.md"; rc=$?
 ok "edge: quotes, newlines, unicode and backslashes reach the prompt file byte for byte" '[ $rc -eq 0 ] && tail -n 3 $TD/briefs/ed1.prompt | cmp -s - "$base/odd.md" && ! tailargs | grep -q "second line"'
 ok "edge: the herdr prompt line stays a single line for an odd brief" '[ $(grep -c "^agent prompt ed1 " "$HERDR_LOG") -eq 1 ] && ! grep "^agent prompt ed1" "$HERDR_LOG" | grep -q "second line"'
-head -c 300000 /dev/zero | tr '\0' 'x' | fold -w 100 > "$base/long.md"
+head -c 300000 /dev/zero | tr '\0' 'x' | fold -w 7500 > "$base/long.md"
 STUB_DROP=0 irun "$spawn" ed2 claude "$base/long.md"; rc=$?
 ok "edge: a 300 KB brief runs; the prompt file holds it all; argv and the prompt line stay short" '[ $rc -eq 0 ] && [ $(wc -c < $TD/briefs/ed2.prompt) -gt 300000 ] && [ $(grep "^agent prompt ed2 " "$HERDR_LOG" | wc -c) -lt 1200 ] && [ $(grep "^agent start ed2 " "$HERDR_LOG" | wc -c) -lt 1500 ]'
 for bad in "a b" "a/b" "a;b" 'a$b' "../x" "-x y"; do
