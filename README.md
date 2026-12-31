@@ -90,6 +90,7 @@ Tools live in `~/.agents/dev-kit/bin/`.
 | see what is queued to learn | `learn list`, then ask for `dev-learn` |
 | wait for my workers before ending a turn | `reconcile --wait` (the Stop hook `stop-gate` blocks until each is accepted; see ARCHITECTURE.md 3.9) |
 | run tests without the noise | `run <cmd>` |
+| see which planted bugs no test notices | `mutate [--base REF] [--strict]` |
 | hand a task to another agent | `spawn --prompt "..." <id> codex` |
 | check and fix my setup | `setup`, then `setup --apply` |
 | render a Mermaid chart | `chart-svg SRC.mmd OUT.svg` |
