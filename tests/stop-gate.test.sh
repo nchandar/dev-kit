@@ -185,5 +185,9 @@ big=$(awk 'BEGIN { for (i = 0; i < 40000; i++) printf "e\303\251 line\\n" }')
 big_t0=$SECONDS
 runjson '{"session_id":"sess-A","last_assistant_message":"'"$big"'","background_tasks":[{"id":"w","type":"shell","status":"running","command":"bin/reconcile --wait --session sess-A"}]}'
 ok "a 400 KB payload is parsed within 5 seconds" '[ $((SECONDS-big_t0)) -le 5 ] && [ $HRC -eq 0 ] && [ -z "$HOUT" ]'
+# time must grow with the size, not its square: four times the message under the same limit
+big=$big$big$big$big; big_t0=$SECONDS
+runjson '{"session_id":"sess-A","last_assistant_message":"'"$big"'","background_tasks":[{"id":"w","type":"shell","status":"running","command":"bin/reconcile --wait --session sess-A"}]}'
+ok "a 1.6 MB payload is parsed within 5 seconds too" '[ $((SECONDS-big_t0)) -le 5 ] && [ $HRC -eq 0 ] && [ -z "$HOUT" ]'
 
 echo "$pass passed, $fail failed"; [ $fail -eq 0 ]

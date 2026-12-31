@@ -21,44 +21,51 @@ cnt=$("$here/ledger" base)/run/gate-$sid.count
 # One small JSON scanner (POSIX awk, no jq/python): strings and escapes first, then fields per object.
 waiter_running() {
   printf '%s\n' "$payload" | LC_ALL=C awk '
+    # read through a small window: awk rescans its whole string on every substr, which is quadratic on a long message
+    function at(p, len,   i) {
+      i = int((p - 1) / C)
+      if (i != wi) { win = part[i] part[i + 1]; wi = i }
+      return substr(win, p - i * C, len)
+    }
     function ws(   c) {
       while (pos <= n) {
-        c = substr(s, pos, 1)
+        c = at(pos, 1)
         if (c == " " || c == "\t" || c == "\n" || c == "\r") pos++
         else break
       }
     }
     function readstr(keep,   c, d, h, w) {
       val = ""
-      if (substr(s, pos, 1) != "\"") { bad = 1; return }
+      if (at(pos, 1) != "\"") { bad = 1; return }
       pos++
       while (pos <= n) {
         # take plain text in runs: one character at a time is quadratic on a long message
-        w = substr(s, pos, 256)
+        w = at(pos, 256)
         if (match(w, /["\\]/) != 1) {
           h = RSTART ? RSTART - 1 : length(w)
           if (keep) val = val substr(w, 1, h)
           pos += h
           continue
         }
-        c = substr(s, pos, 1)
+        c = at(pos, 1)
         if (c == "\"") { pos++; return }
         if (c == "\\") {
           pos++
           if (pos > n) { bad = 1; return }
-          d = substr(s, pos, 1)
+          d = at(pos, 1)
           if (d == "\"" || d == "\\" || d == "/") val = val d
           else if (d == "n") val = val "\n"
           else if (d == "r") val = val "\r"
           else if (d == "t") val = val "\t"
           else if (d == "b" || d == "f") val = val "?"
           else if (d == "u") {
-            h = substr(s, pos + 1, 4)
+            h = at(pos + 1, 4)
             if (h !~ /^[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]$/) { bad = 1; return }
             val = val "?"
             pos += 4
           } else { bad = 1; return }
           pos++
+          if (!keep) val = ""
         }
       }
       bad = 1
@@ -66,16 +73,16 @@ waiter_running() {
     function skipval(   c) {
       if (bad) return
       ws()
-      c = substr(s, pos, 1)
+      c = at(pos, 1)
       if (c == "\"") { readstr(0); return }
       if (c == "{") {
         pos++; ws()
-        if (substr(s, pos, 1) == "}") { pos++; return }
+        if (at(pos, 1) == "}") { pos++; return }
         while (!bad) {
           ws(); readstr(0); ws()
-          if (substr(s, pos, 1) != ":") { bad = 1; return }
+          if (at(pos, 1) != ":") { bad = 1; return }
           pos++; skipval(); ws()
-          c = substr(s, pos, 1)
+          c = at(pos, 1)
           if (c == ",") { pos++; continue }
           if (c == "}") { pos++; return }
           bad = 1; return
@@ -84,10 +91,10 @@ waiter_running() {
       }
       if (c == "[") {
         pos++; ws()
-        if (substr(s, pos, 1) == "]") { pos++; return }
+        if (at(pos, 1) == "]") { pos++; return }
         while (!bad) {
           skipval(); ws()
-          c = substr(s, pos, 1)
+          c = at(pos, 1)
           if (c == ",") { pos++; continue }
           if (c == "]") { pos++; return }
           bad = 1; return
@@ -95,11 +102,11 @@ waiter_running() {
         return
       }
       if (c ~ /[-0-9]/) {
-        while (pos <= n && substr(s, pos, 1) ~ /[-+0-9.eE]/) pos++
+        while (pos <= n && at(pos, 1) ~ /[-+0-9.eE]/) pos++
         return
       }
       if (c == "t" || c == "f" || c == "n") {
-        while (pos <= n && substr(s, pos, 1) ~ /[A-Za-z]/) pos++
+        while (pos <= n && at(pos, 1) ~ /[A-Za-z]/) pos++
         return
       }
       bad = 1
@@ -107,22 +114,22 @@ waiter_running() {
     function task(   c, key, t, st, cmd) {
       t = ""; st = ""; cmd = ""
       pos++; ws()
-      if (substr(s, pos, 1) == "}") { pos++; return }
+      if (at(pos, 1) == "}") { pos++; return }
       while (!bad) {
         ws(); readstr(1)
         key = val
         ws()
-        if (substr(s, pos, 1) != ":") { bad = 1; return }
+        if (at(pos, 1) != ":") { bad = 1; return }
         pos++; ws()
         if (key == "type" || key == "status" || key == "command") {
-          if (substr(s, pos, 1) != "\"") { bad = 1; return }
+          if (at(pos, 1) != "\"") { bad = 1; return }
           readstr(1)
           if (key == "type") t = val
           else if (key == "status") st = val
           else cmd = val
         } else skipval()
         ws()
-        c = substr(s, pos, 1)
+        c = at(pos, 1)
         if (c == ",") { pos++; continue }
         if (c == "}") {
           pos++
@@ -134,12 +141,12 @@ waiter_running() {
     }
     function tasks(   c) {
       pos++; ws()
-      if (substr(s, pos, 1) == "]") { pos++; return }
+      if (at(pos, 1) == "]") { pos++; return }
       while (!bad) {
         ws()
-        if (substr(s, pos, 1) != "{") { bad = 1; return }
+        if (at(pos, 1) != "{") { bad = 1; return }
         task(); ws()
-        c = substr(s, pos, 1)
+        c = at(pos, 1)
         if (c == ",") { pos++; continue }
         if (c == "]") { pos++; return }
         bad = 1; return
@@ -153,25 +160,27 @@ waiter_running() {
     }
     END {
       if (bad) exit 1
+      C = 2048; wi = -1
+      for (i = 0; i * C < n; i++) part[i] = substr(s, i * C + 1, C)
       pos = 1; ws()
       key = ""
-      if (substr(s, pos, 1) != "{") exit 1
+      if (at(pos, 1) != "{") exit 1
       pos++; ws()
       while (!bad) {
         ws()
-        if (substr(s, pos, 1) == "}") { pos++; break }
+        if (at(pos, 1) == "}") { pos++; break }
         readstr(1)
         key = val
         ws()
-        if (substr(s, pos, 1) != ":") { bad = 1; break }
+        if (at(pos, 1) != ":") { bad = 1; break }
         pos++; ws()
         if (key == "background_tasks") {
-          if (seen || substr(s, pos, 1) != "[") { bad = 1; break }
+          if (seen || at(pos, 1) != "[") { bad = 1; break }
           seen = 1
           tasks()
         } else skipval()
         ws()
-        c = substr(s, pos, 1)
+        c = at(pos, 1)
         if (c == ",") { pos++; continue }
         if (c == "}") { pos++; break }
         bad = 1; break
