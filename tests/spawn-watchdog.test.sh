@@ -113,10 +113,10 @@ while :; do sleep 0.2; done # sleep-ok: stub ignores TERM until cleanup KILLs it
 F
 chmod +x "$t/ignore-fake"
 waitfile() { local n=0; while [ ! -s "$1" ] && [ $n -lt 100 ]; do sleep 0.05; n=$((n+1)); done; } # sleep-ok: bounded poll for a process pid file
-# the guard starts a moment after the worker; a kill before that leaves nothing to test. It is the spawner's child that sleeps its poll of at most 2s
-waitguard() { local n=0 c; while [ $n -lt 200 ]; do
-    for c in $(pgrep -P "$1" 2>/dev/null); do pgrep -P "$c" -f '^sleep [12]$' >/dev/null 2>&1 && return 0; done
-    sleep 0.05; n=$((n+1)); done; echo "no guard under $1" >&2; return 1; } # sleep-ok: bounded poll for the guard's own sleep
+# the guard starts a moment after the worker; a kill before that leaves nothing to test. Its first poll sleep leaves a mark, which a slow machine cannot miss
+gsleep="$t/gsleep"; mkdir -p "$gsleep"
+printf '#!/usr/bin/env bash\n[ "$1" != 2 ] || [ -z "${GUARD_MARK:-}" ] || echo up > "$GUARD_MARK"\nexec %s "$@"\n' "$realsleep" > "$gsleep/sleep"; chmod +x "$gsleep/sleep"
+waitguard() { waitfile "$1"; [ -s "$1" ]; }
 # bash drops about 1 in 150 INTs that reach only the script while it runs a short command (TERM is never lost), so press it again until cleanup starts
 int_until() { local n=0; while [ $n -lt 200 ] && [ ! -s "$2" ] && kill -0 "$1" 2>/dev/null; do [ $((n % 20)) -ne 0 ] || kill -INT "$1" 2>/dev/null; sleep 0.05; n=$((n+1)); done; } # sleep-ok: bounded poll for the cleanup marker
 waitpidgone() { local n=0; while kill -0 "$1" 2>/dev/null && [ $n -lt 100 ]; do sleep 0.1; n=$((n+1)); done; } # sleep-ok: bounded poll for a process to exit
@@ -146,9 +146,9 @@ I
 sec_killed() {
 # --- a SIGKILLed spawner whose worker ends leaves no timeout watchdog behind
 hold1="$t/hold1"; : > "$hold1"; mktmp tmp1
-TMPDIR="$t/tmp1" FAKE_ID=w1 FAKE_HOLD="$hold1" DEVKIT_TIMEOUT=30 "$spawn" w1 fake "$t/brief.md" >/dev/null 2>&1 & sp=$!
+PATH="$gsleep:$PATH" GUARD_MARK="$t/guard1" TMPDIR="$t/tmp1" FAKE_ID=w1 FAKE_HOLD="$hold1" DEVKIT_TIMEOUT=30 "$spawn" w1 fake "$t/brief.md" >/dev/null 2>&1 & sp=$!
 waitfile "$DEVKIT_DIR/fakepid-w1"; w1=$(cat "$DEVKIT_DIR/fakepid-w1")
-waitguard "$sp"; g1=$?; kill -KILL "$sp" 2>/dev/null; wait "$sp" 2>/dev/null
+waitguard "$t/guard1"; g1=$?; kill -KILL "$sp" 2>/dev/null; wait "$sp" 2>/dev/null
 rm -f "$hold1"
 waitpidgone "$w1"
 waitfrozen "$t/tmp1"
@@ -158,9 +158,9 @@ ok "a killed spawner whose worker ends leaves no watchdog within a few seconds" 
 sec_live() {
 # --- a live worker is still time-stopped when its spawner was SIGKILLed
 mktmp tmp2
-TMPDIR="$t/tmp2" FAKE_ID=w2 FAKE_SLEEP=30 DEVKIT_TIMEOUT=4 "$spawn" w2 fake "$t/brief.md" >/dev/null 2>&1 & sp=$!
+PATH="$gsleep:$PATH" GUARD_MARK="$t/guard2" TMPDIR="$t/tmp2" FAKE_ID=w2 FAKE_SLEEP=30 DEVKIT_TIMEOUT=4 "$spawn" w2 fake "$t/brief.md" >/dev/null 2>&1 & sp=$!
 waitfile "$DEVKIT_DIR/fakepid-w2"; w2=$(cat "$DEVKIT_DIR/fakepid-w2")
-waitguard "$sp"; g2=$?; kill -KILL "$sp" 2>/dev/null; wait "$sp" 2>/dev/null
+waitguard "$t/guard2"; g2=$?; kill -KILL "$sp" 2>/dev/null; wait "$sp" 2>/dev/null
 n=0; while kill -0 "$w2" 2>/dev/null && [ $n -lt 120 ]; do sleep 0.1; n=$((n+1)); done # sleep-ok: bounded poll for the timeout to kill the worker
 waitfrozen "$t/tmp2"
 ok "a real timeout still stops the worker after its spawner was killed" '[ $g2 -eq 0 ] && [ -f "$TD/run/w2.timedout" ] && ! kill -0 "$w2" 2>/dev/null && grep -q "^term w2$" "$DEVKIT_DIR/signals" 2>/dev/null && [ -z "$(leftof "$t/tmp2")" ]'
@@ -170,9 +170,9 @@ sec_reused() {
 # --- a pid whose start time changed (reused pid) is never signalled
 export WDPIDFILE="$DEVKIT_DIR/fakepid-w3" WDSTATE="$t/pscount"
 mktmp tmp3
-PATH="$pswrap:$PATH" TMPDIR="$t/tmp3" FAKE_ID=w3 FAKE_SLEEP=30 DEVKIT_TIMEOUT=4 "$spawn" w3 fake "$t/brief.md" >/dev/null 2>&1 & sp=$!
+PATH="$gsleep:$pswrap:$PATH" GUARD_MARK="$t/guard3" TMPDIR="$t/tmp3" FAKE_ID=w3 FAKE_SLEEP=120 DEVKIT_TIMEOUT=4 "$spawn" w3 fake "$t/brief.md" >/dev/null 2>&1 & sp=$!
 waitfile "$DEVKIT_DIR/fakepid-w3"; w3=$(cat "$DEVKIT_DIR/fakepid-w3")
-waitguard "$sp"; g3=$?; kill -KILL "$sp" 2>/dev/null; wait "$sp" 2>/dev/null
+waitguard "$t/guard3"; g3=$?; kill -KILL "$sp" 2>/dev/null; wait "$sp" 2>/dev/null
 waitfrozen "$t/tmp3"
 ok "a reused pid (start time mismatch) is never signalled" '[ $g3 -eq 0 ] && [ -z "$(leftof "$t/tmp3")" ] && kill -0 "$w3" 2>/dev/null && ! grep -q "^term w3$" "$DEVKIT_DIR/signals" 2>/dev/null'
 kill -KILL -- "-$w3" 2>/dev/null; waitpidgone "$w3"
