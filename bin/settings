@@ -7,7 +7,9 @@
 #   settings set [--kit|--computer] KEY VALUE  change one line: project (default), computer or kit file
 #   settings asked | mark-asked           whether this project was asked about features; record it
 #   settings explain KEY                  comment block above the key in the kit file
-#   settings check                        unknown key, bad value, duplicate key, same-model reviews, missing blocks
+#   settings check                        unknown key, bad value, duplicate key, same-model reviews, missing blocks, missing CLIs (warn)
+#   settings detect                       CLIs installed, versions, listable models, computer file path (read-only)
+#   settings test [<cli>[:<model>]]       one tiny headless call per choice (no arg: each distinct choice in force once)
 # Precedence per key: project (<ledger base>/settings.conf), computer (~/.config/dev-kit/settings.conf),
 # kit (settings.conf beside bin/; DEVKIT_SETTINGS overrides it for tests). Files are data, never evaluated.
 set -u
@@ -24,7 +26,7 @@ NKEYS=${#KEYS[@]}
 ROLES="main build research research-deep review1 review2 hunt1 hunt2 hunt3 judge"
 FEATURES="always-on speed-gate lean"
 die() { echo "settings: $*" >&2; exit 2; }
-usage() { echo "usage: settings [show] | get KEY | role NAME | is FEATURE | set [--kit|--computer] KEY VALUE | asked | mark-asked | explain KEY | check" >&2; exit 2; }
+usage() { echo "usage: settings [show] | get KEY | role NAME | is FEATURE | set [--kit|--computer] KEY VALUE | asked | mark-asked | explain KEY | check | detect | test [<cli>[:<model>]]" >&2; exit 2; }
 
 trim() { # strip spaces and tabs only, never a second CR
   local s=$1
@@ -317,14 +319,25 @@ logrow() { # decision reason evidence result
   "$here/ledger" feature "$1" "$2" "$3" "$4" >/dev/null 2>&1 || :
 }
 
-write_line() { # file key value: temp file, replace the last matching line or append, keep all other lines
-  local file=$1 key=$2 val=$3 dir tmp line t k ln=0 found=0 total=0 missing=0
-  dir=$(dirname "$file")
+resolve_write_target() { # path -> follow symlinks portably, so a write goes through the link
+  local p=$1 t n=0
+  while [ -L "$p" ] && [ "$n" -lt 10 ]; do
+    t=$(readlink "$p")
+    case $t in /*) p=$t;; *) p=$(dirname "$p")/$t;; esac
+    n=$((10#$n + 1))
+  done
+  printf '%s\n' "$p"
+}
+
+write_line() { # file key value: temp beside the real target, replace the last matching line or append, keep other lines
+  local file=$1 key=$2 val=$3 target dir tmp line t k ln=0 found=0 total=0 missing=0
+  target=$(resolve_write_target "$file")
+  dir=$(dirname "$target")
   mkdir -p "$dir" || return 1
-  tmp="$file.tmp.$$"
-  if [ ! -f "$file" ]; then
+  tmp="$target.tmp.$$"
+  if [ ! -f "$target" ]; then
     printf '%s = %s\n' "$key" "$val" > "$tmp" || { rm -f "$tmp" 2>/dev/null; return 1; }
-    mv -f "$tmp" "$file" || { rm -f "$tmp" 2>/dev/null; return 1; }
+    mv -f "$tmp" "$target" || { rm -f "$tmp" 2>/dev/null; return 1; }
     return 0
   fi
   while IFS= read -r line || [ -n "$line" ]; do
@@ -334,11 +347,12 @@ write_line() { # file key value: temp file, replace the last matching line or ap
     case $t in *=*) ;; *) continue;; esac
     k=$(trim "${t%%=*}")
     if [ "$k" = "$key" ]; then found=$ln; fi
-  done < "$file"
+  done < "$target"
   total=$ln
-  if [ "$total" -gt 0 ] && [ -n "$(tail -c 1 "$file" 2>/dev/null)" ]; then missing=1; fi
+  if [ "$total" -gt 0 ] && [ -n "$(tail -c 1 "$target" 2>/dev/null)" ]; then missing=1; fi
   ln=0
-  : > "$tmp" || return 1
+  cp -p "$target" "$tmp" || { rm -f "$tmp" 2>/dev/null; return 1; } # seed the temp with the target's mode
+  : > "$tmp" || { rm -f "$tmp" 2>/dev/null; return 1; }
   while IFS= read -r line || [ -n "$line" ]; do
     ln=$((10#$ln + 1))
     if [ "$ln" -eq "$found" ]; then
@@ -348,14 +362,14 @@ write_line() { # file key value: temp file, replace the last matching line or ap
     else
       printf '%s\n' "$line" >> "$tmp" || { rm -f "$tmp" 2>/dev/null; return 1; }
     fi
-  done < "$file"
+  done < "$target"
   if [ "$found" -eq 0 ]; then
     if [ "$total" -gt 0 ] && [ "$missing" = 1 ]; then
       printf '\n' >> "$tmp" || { rm -f "$tmp" 2>/dev/null; return 1; }
     fi
     printf '%s = %s\n' "$key" "$val" >> "$tmp" || { rm -f "$tmp" 2>/dev/null; return 1; }
   fi
-  mv -f "$tmp" "$file" || { rm -f "$tmp" 2>/dev/null; return 1; }
+  mv -f "$tmp" "$target" || { rm -f "$tmp" 2>/dev/null; return 1; }
   return 0
 }
 
@@ -432,8 +446,187 @@ cmd_check() {
       ERRS=$((10#$ERRS + 1))
     fi
   fi
+  # a job in force whose CLI is missing here is a warning (exit stays 0): tell the user where it came from
+  local wi=0 wcli wrole
+  while [ "$wi" -lt 10 ]; do
+    if [ "${PRESENT[$wi]}" = 1 ]; then
+      parse_role "${VAL[$wi]}"; wcli=$P_CLI
+      if ! command -v "$wcli" >/dev/null 2>&1; then
+        wrole=${KEYS[$wi]#role.}
+        echo "settings: WARN ${EFILE[$wi]}:${ELINE[$wi]}: role.${wrole} uses '$wcli', which is not installed here; run /dev-setup" >&2
+      fi
+    fi
+    wi=$((10#$wi + 1))
+  done
   [ "$ERRS" -eq 0 ] || exit 1
   return 0
+}
+
+first_line() { # file... -> first non-empty line, control chars stripped, at most 200 chars
+  local f l
+  for f in "$@"; do
+    [ -f "$f" ] || continue
+    l=$(LC_ALL=C tr -d '\000-\010\013-\037\177' < "$f" | awk 'NF { print; exit }')
+    if [ -n "$l" ]; then printf '%s' "$l" | cut -c1-200; return 0; fi
+  done
+  return 1
+}
+
+run_bounded() { # secs out err workdir cmd...: headless call, stdin closed, own process group killed at the limit
+  local secs=$1 out=$2 err=$3 wd=$4 pid start now g rc
+  shift 4
+  set -m
+  ( cd "$wd" && exec "$@" ) </dev/null >"$out" 2>"$err" &
+  pid=$!
+  set +m
+  start=$(date +%s)
+  while kill -0 "$pid" 2>/dev/null; do
+    now=$(date +%s)
+    if [ $((now - start)) -ge "$secs" ]; then # pitfall-ok: decimal-arith epoch seconds are decimal
+      kill -TERM -- "-$pid" 2>/dev/null; kill -TERM "$pid" 2>/dev/null
+      g=0
+      while kill -0 "$pid" 2>/dev/null && [ "$g" -lt 20 ]; do sleep 0.1; g=$((10#$g + 1)); done # sleep-ok: bounded grace after TERM before KILL
+      kill -KILL -- "-$pid" 2>/dev/null; kill -KILL "$pid" 2>/dev/null
+      wait "$pid" 2>/dev/null
+      return 124
+    fi
+    sleep 0.05 # sleep-ok: bounded poll of the temp CLI child
+  done
+  wait "$pid"; rc=$?
+  return "$rc"
+}
+
+cmd_detect() {
+  [ $# -eq 0 ] || usage
+  local cli td wd out err ver rc first line cstart now rem dtimeout
+  dtimeout=${DEVKIT_DETECT_TIMEOUT:-20}
+  case $dtimeout in ''|0|*[!0-9]*) dtimeout=20;; esac
+  td=$(mktemp -d "${TMPDIR:-/tmp}/dk-settings-detect.XXXXXX") || die "cannot create a temp folder"
+  wd=$td/wd; mkdir -p "$wd" || die "cannot create a temp folder"
+  for cli in claude codex opencode; do
+    if ! command -v "$cli" >/dev/null 2>&1; then
+      printf '%s  not installed\n' "$cli"
+      continue
+    fi
+    out=$td/v.out; err=$td/v.err
+    cstart=$(date +%s)
+    run_bounded "$dtimeout" "$out" "$err" "$wd" "$cli" --version; rc=$?
+    if [ "$rc" -eq 124 ]; then
+      printf '%s  installed  version timed out after %ss\n' "$cli" "$dtimeout"
+      printf '  cannot list models; name one and test it\n'
+      continue
+    elif [ "$rc" -ne 0 ]; then
+      first=$(first_line "$err" "$out") || first=
+      ver="version failed: ${first:-exit $rc}"
+    else
+      ver=$(first_line "$out" "$err") || ver=
+      case $ver in "$cli "*) ver=${ver#"$cli "};; esac
+      [ -n "$ver" ] || ver="unknown"
+    fi
+    if [ "$cli" = opencode ]; then
+      now=$(date +%s); rem=$((dtimeout - (now - cstart))) # pitfall-ok: decimal-arith epoch seconds are decimal
+      if [ "$rem" -lt 1 ]; then
+        printf '%s  installed  %s  models timed out after %ss\n' "$cli" "$ver" "$dtimeout"
+        printf '  cannot list models; name one and test it\n'
+        continue
+      fi
+      out=$td/m.out; err=$td/m.err
+      run_bounded "$rem" "$out" "$err" "$wd" "$cli" models; rc=$?
+      if [ "$rc" -eq 124 ]; then
+        printf '%s  installed  %s  models timed out after %ss\n' "$cli" "$ver" "$dtimeout"
+        printf '  cannot list models; name one and test it\n'
+      elif [ "$rc" -ne 0 ]; then
+        first=$(first_line "$err" "$out") || first=
+        printf '%s  installed  %s  models failed: %s\n' "$cli" "$ver" "${first:-exit $rc}"
+        printf '  cannot list models; name one and test it\n'
+      elif [ -n "$(first_line "$out" 2>/dev/null)" ]; then
+        printf '%s  installed  %s\n' "$cli" "$ver"
+        while IFS= read -r line || [ -n "$line" ]; do
+          line=${line%$'\r'}
+          [ -n "$line" ] || continue
+          printf '  %s\n' "$line"
+        done < "$out"
+      else
+        printf '%s  installed  %s\n' "$cli" "$ver"
+        printf '  cannot list models; name one and test it\n'
+      fi
+    else
+      printf '%s  installed  %s\n' "$cli" "$ver"
+      printf '  cannot list models; name one and test it\n'
+    fi
+  done
+  rm -rf "$td"
+  if [ -f "$comp" ]; then printf 'computer file: %s (exists)\n' "$comp"
+  else printf 'computer file: %s (missing)\n' "$comp"; fi
+  return 0
+}
+
+probe_choice() { # cli model -> PR_MSG PR_RC; one tiny headless call from an empty temp folder, stdin closed
+  local cli=$1 model=$2 td wd out err rc first ttimeout
+  local -a args
+  PR_RC=1; PR_MSG=
+  ttimeout=${DEVKIT_TEST_TIMEOUT:-90}
+  case $ttimeout in ''|0|*[!0-9]*) ttimeout=90;; esac
+  td=$(mktemp -d "${TMPDIR:-/tmp}/dk-settings-test.XXXXXX") || { PR_MSG="FAIL cannot create a temp folder"; return 0; }
+  wd=$td/wd; mkdir -p "$wd" || { rm -rf "$td"; PR_MSG="FAIL cannot create a temp folder"; return 0; }
+  out=$td/out; err=$td/err
+  case $cli in
+    claude) args=(claude -p "Reply with the single word ok" --no-session-persistence)
+            [ -z "$model" ] || args+=(--model "$model");;
+    codex)  args=(codex exec -C "$wd" --dangerously-bypass-approvals-and-sandbox --skip-git-repo-check --ephemeral)
+            [ -z "$model" ] || args+=(-m "$model"); args+=("Reply with the single word ok");;
+    opencode) args=(opencode run --auto)
+            [ -z "$model" ] || args+=(-m "$model"); args+=("Reply with the single word ok");;
+  esac
+  run_bounded "$ttimeout" "$out" "$err" "$wd" "${args[@]}"; rc=$?
+  if [ "$rc" -eq 124 ]; then
+    PR_MSG="FAIL timed out after ${ttimeout}s"
+  elif [ "$rc" -eq 0 ] && grep -qi 'ok' "$out" 2>/dev/null; then
+    PR_MSG=ok; PR_RC=0
+  elif [ "$rc" -eq 0 ]; then
+    first=$(first_line "$out" "$err") || first=
+    PR_MSG="FAIL ${first:-no ok in output}"
+  else
+    first=$(first_line "$err" "$out") || first=
+    PR_MSG="FAIL ${first:-exit $rc}"
+  fi
+  rm -rf "$td"
+  return 0
+}
+
+cmd_test() {
+  [ $# -le 1 ] || usage
+  local cli model choice seen=" " key worst=0 i=0
+  if [ $# -eq 1 ]; then
+    parse_role "$1" || { echo "settings: bad test choice '$1' (want <cli>[:<model>], cli claude, codex or opencode)" >&2; exit 2; }
+    cli=$P_CLI; model=$P_MODEL
+    command -v "$cli" >/dev/null 2>&1 || die "$cli is not installed; run /dev-setup"
+    probe_choice "$cli" "$model"
+    printf '%s\n' "$PR_MSG"
+    [ "$PR_RC" -eq 0 ] && exit 0 || exit 1
+  fi
+  load_all warn
+  while [ "$i" -lt 10 ]; do
+    key=${KEYS[$i]}
+    if [ "${PRESENT[$i]}" = 1 ]; then
+      parse_role "${VAL[$i]}" || { i=$((10#$i + 1)); continue; }
+      cli=$P_CLI; model=$P_MODEL
+      if [ -n "$model" ]; then choice="$cli:$model"; else choice=$cli; fi
+      case " $seen " in *" $choice "*) ;; *)
+        seen="$seen $choice"
+        if ! command -v "$cli" >/dev/null 2>&1; then
+          printf '%s: FAIL %s is not installed; run /dev-setup\n' "$choice" "$cli"
+          worst=2
+        else
+          probe_choice "$cli" "$model"
+          printf '%s: %s\n' "$choice" "$PR_MSG"
+          [ "$PR_RC" -eq 0 ] || { [ "$worst" -eq 2 ] || worst=1; }
+        fi;;
+      esac
+    fi
+    i=$((10#$i + 1))
+  done
+  return "$worst"
 }
 
 use_kit=0; use_comp=0
@@ -463,7 +656,7 @@ case $cmd in
     [ "$bad" = 0 ] && [ "$n" -eq 2 ] || usage
     [ "$use_kit" = 0 ] || [ "$use_comp" = 0 ] || die "--kit and --computer cannot be used together"
     cmd_set "$key" "$val" "$use_kit" "$use_comp";;
-  show|get|role|is|explain|check)
+  show|get|role|is|explain|check|detect|test)
     [ "$use_kit" = 0 ] && [ "$use_comp" = 0 ] || die "--kit and --computer are only for set"
     case $cmd in
       show) cmd_show "$@";;
@@ -472,6 +665,8 @@ case $cmd in
       is) cmd_is "$@";;
       explain) cmd_explain "$@";;
       check) cmd_check "$@";;
+      detect) cmd_detect "$@";;
+      test) cmd_test "$@";;
     esac;;
   asked)
     [ "$use_kit" = 0 ] && [ "$use_comp" = 0 ] || die "--kit and --computer are only for set"

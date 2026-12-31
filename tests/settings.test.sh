@@ -17,6 +17,9 @@ RM=$(sysbin rm)
 t=$(mktemp -d); trap '"$RM" -rf "$t"' EXIT
 export HOME="$t/home"; mkdir -p "$HOME"
 tab=$(printf '\t')
+clis3="$t/allclis"; mkdir -p "$clis3"
+for c in claude codex opencode; do printf '#!/bin/sh\n:\n' > "$clis3/$c"; chmod +x "$clis3/$c"; done
+mode_of() { if stat -f %Lp "$1" >/dev/null 2>&1; then stat -f %Lp "$1"; else stat -c %a "$1"; fi; }
 
 if [ ! -x "$here/bin/settings" ]; then
   echo "FAIL bin/settings is missing or not executable"
@@ -383,10 +386,10 @@ ok "no task directory was created without a task" '[ ! -d "$r2/.devkit/tasks" ]'
 
 # --- check accepts the real settings.conf and names file:line for every error
 clean=$(mktemp -d "$t/clean.XXXXXX")
-(cd "$clean" && "$here/bin/settings" check) >"$t/out" 2>"$t/err"; rc=$?
+(cd "$clean" && PATH="$clis3:$PATH" "$here/bin/settings" check) >"$t/out" 2>"$t/err"; rc=$?
 ok "the real settings.conf passes settings check" '[ $rc -eq 0 ] && [ -z "$(cat "$t/err")" ]'
 r=$(newrepo); f="$r/bin/settings"
-runf "$r" "$f" check
+runf "$r" env PATH="$clis3:$PATH" "$f" check
 ok "a valid scratch kit passes check" '[ $rc -eq 0 ] && [ -z "$err" ]'
 mkdir -p "$r/.devkit"; pf="$r/.devkit/settings.conf"
 printf 'bogus.key = x\nfeature.speed-gate = maybe\nfeature.speed-gate = on\n' > "$pf"
@@ -397,10 +400,10 @@ runf "$r" "$f" check
 ok "check reports a malformed line with file:line, exit 1" '[ $rc -eq 1 ] && echo "$err" | grep -q ".devkit/settings.conf:1" && echo "$err" | grep -qi malformed'
 rm -f "$pf"
 runf "$r" "$f" set --kit role.review1 opencode:scratch/build-model
-runf "$r" "$f" check
+runf "$r" env PATH="$clis3:$PATH" "$f" check
 ok "one reviewer on build's model is allowed when the other differs" '[ $rc -eq 0 ] && [ -z "$err" ]'
 runf "$r" "$f" set --kit role.hunt2 opencode:scratch/build-model
-runf "$r" "$f" check
+runf "$r" env PATH="$clis3:$PATH" "$f" check
 ok "a hunter on build's model is allowed" '[ $rc -eq 0 ] && [ -z "$err" ]'
 runf "$r" "$f" set --kit role.review2 opencode:scratch/build-model
 runf "$r" "$f" check
@@ -413,5 +416,163 @@ r=$(newrepo); f="$r/bin/settings"; mkdir -p "$r/.devkit"
 printf 'feature.always-on = on\nfeature.always-on.limit = 0\n' > "$r/.devkit/settings.conf"
 runf "$r" "$f" check
 ok "check rejects always-on on without a valid limit, naming file:line" '[ $rc -eq 1 ] && echo "$err" | grep -qi always-on && echo "$err" | grep -q ".devkit/settings.conf:1"'
+
+# --- detect: one line per CLI, models when listed, computer file path last, read-only
+detbin="$t/detbin"; mkdir -p "$detbin"
+cat > "$detbin/claude" <<'S'
+#!/bin/sh
+case "${1:-}" in --version) echo "claude 2.1.0";; *) exit 1;; esac
+S
+cat > "$detbin/codex" <<'S'
+#!/bin/sh
+case "${1:-}" in --version) echo "codex 0.9.1";; *) exit 1;; esac
+S
+cat > "$detbin/opencode" <<'S'
+#!/bin/sh
+case "${1:-}" in
+  --version) echo "opencode 1.2.3";;
+  models) printf 'opencode-go/model-a\n\nopencode-go/model-b\n';;
+  *) exit 1;;
+esac
+S
+chmod +x "$detbin/claude" "$detbin/codex" "$detbin/opencode"
+r=$(newrepo); f="$r/bin/settings"
+before=$(find "$r" "$HOME" -mindepth 1 2>/dev/null | sort)
+runf "$r" env PATH="$detbin:$PATH" "$f" detect
+ok "detect exits 0" '[ $rc -eq 0 ]'
+ok "detect prints one line per CLI with its version" 'echo "$out" | grep -qx "claude  installed  2.1.0" && echo "$out" | grep -qx "codex  installed  0.9.1" && echo "$out" | grep -qx "opencode  installed  1.2.3"'
+ok "detect lists opencode models one per indented line" 'echo "$out" | grep -qx "  opencode-go/model-a" && echo "$out" | grep -qx "  opencode-go/model-b"'
+ok "detect says cannot list models for claude and codex" '[ "$(echo "$out" | grep -c "^  cannot list models; name one and test it$")" -eq 2 ]'
+ok "detect ends with the computer file path and missing" '[ "$(printf "%s\n" "$out" | tail -1)" = "computer file: $HOME/.config/dev-kit/settings.conf (missing)" ]'
+ok "detect is read-only" '[ "$before" = "$(find "$r" "$HOME" -mindepth 1 2>/dev/null | sort)" ]'
+mkdir -p "$HOME/.config/dev-kit"; printf 'view = off\n' > "$HOME/.config/dev-kit/settings.conf"
+runf "$r" env PATH="$detbin:$PATH" "$f" detect
+ok "detect reports an existing computer file" '[ "$(printf "%s\n" "$out" | tail -1)" = "computer file: $HOME/.config/dev-kit/settings.conf (exists)" ]'
+rm -f "$HOME/.config/dev-kit/settings.conf"; rmdir "$HOME/.config/dev-kit" "$HOME/.config" 2>/dev/null || :
+pbin="$t/partialbin"; mkdir -p "$pbin"
+cat > "$pbin/codex" <<'S'
+#!/bin/sh
+echo "codex exploded" >&2
+exit 3
+S
+cat > "$pbin/opencode" <<'S'
+#!/bin/sh
+case "${1:-}" in
+  --version) echo "opencode 1.2.3";;
+  models) echo "model list broke" >&2; exit 1;;
+esac
+S
+chmod +x "$pbin/codex" "$pbin/opencode"
+runf "$r" env PATH="$pbin:/usr/bin:/bin" "$f" detect
+ok "detect reports missing, version failure and models failure, continues, exit 0" '[ $rc -eq 0 ] && echo "$out" | grep -qx "claude  not installed" && echo "$out" | grep -q "^codex  installed  version failed: codex exploded$" && echo "$out" | grep -q "^opencode  installed  1.2.3  models failed: model list broke$" && echo "$out" | grep -qx "  cannot list models; name one and test it"'
+hbin="$t/hangbin"; mkdir -p "$hbin"
+cp "$detbin/claude" "$detbin/opencode" "$hbin/"
+cat > "$hbin/codex" <<'S'
+#!/bin/sh
+sleep 30 # sleep-ok: fake hung CLI, bounded by DEVKIT_DETECT_TIMEOUT
+S
+chmod +x "$hbin/codex"
+runf "$r" env DEVKIT_DETECT_TIMEOUT=1 PATH="$hbin:$PATH" "$f" detect
+ok "detect reports a hung CLI and still checks the rest" '[ $rc -eq 0 ] && echo "$out" | grep -q "^codex  installed  version timed out" && echo "$out" | grep -qx "opencode  installed  1.2.3"'
+mbin="$t/modelhangbin"; mkdir -p "$mbin"
+cp "$detbin/claude" "$detbin/codex" "$mbin/"
+cat > "$mbin/opencode" <<'S'
+#!/bin/sh
+case "${1:-}" in
+  --version) echo "opencode 1.2.3";;
+  models) sleep 30;; # sleep-ok: fake hung model list, bounded by DEVKIT_DETECT_TIMEOUT
+esac
+S
+chmod +x "$mbin/opencode"
+runf "$r" env DEVKIT_DETECT_TIMEOUT=1 PATH="$mbin:$PATH" "$f" detect
+ok "detect reports a hung models list and ends with the computer file" '[ $rc -eq 0 ] && echo "$out" | grep -q "^opencode  installed  1.2.3  models timed out" && echo "$out" | grep -qx "  cannot list models; name one and test it" && echo "$out" | tail -1 | grep -q "^computer file: "'
+
+# --- test: one headless call, empty temp folder, stdin closed, ok or FAIL with first error line
+tbin="$t/testbin"; mkdir -p "$tbin"
+for c in claude codex opencode; do
+  cat > "$tbin/$c" <<'S'
+#!/usr/bin/env bash
+printf '%s %s\n' "$(basename "$0")" "$*" >> "$FAKE_LOG"
+printf 'pwd=%s\n' "$PWD" >> "$FAKE_LOG"
+printf 'files=%s\n' "$(ls -A)" >> "$FAKE_LOG"
+if [ /dev/stdin -ef /dev/null ]; then printf 'stdin=null\n' >> "$FAKE_LOG"; else printf 'stdin=open\n' >> "$FAKE_LOG"; fi
+case "$*" in
+  *badmodel*) printf 'first error line\nsecond line\n' >&2; exit 1;;
+  *quietexit*) exit 3;;
+esac
+echo ok
+S
+  chmod +x "$tbin/$c"
+done
+tlog="$t/tlog"; : > "$tlog"
+r=$(newrepo); f="$r/bin/settings"
+out=$(cd "$r" && env PATH="$tbin:$PATH" FAKE_LOG="$tlog" "$f" test claude:scratch/okmodel); rc=$?
+ok "test claude:model prints ok and exits 0" '[ $rc -eq 0 ] && [ "$out" = ok ]'
+ok "test claude:model runs headless with the model, closed stdin and empty cwd" 'grep -q "^claude -p Reply with the single word ok .*--model scratch/okmodel$" "$tlog" && grep -q "^pwd=" "$tlog" && ! grep -q "^pwd=$r$" "$tlog" && grep -qx "files=" "$tlog" && grep -qx "stdin=null" "$tlog"'
+: > "$tlog"; out=$(cd "$r" && env PATH="$tbin:$PATH" FAKE_LOG="$tlog" "$f" test codex); rc=$?
+ok "test codex prints ok without a model flag" '[ $rc -eq 0 ] && [ "$out" = ok ] && grep -q "^codex exec -C .*--dangerously-bypass-approvals-and-sandbox --skip-git-repo-check --ephemeral Reply with the single word ok$" "$tlog" && ! grep -q -- " -m " "$tlog"'
+: > "$tlog"; out=$(cd "$r" && env PATH="$tbin:$PATH" FAKE_LOG="$tlog" "$f" test opencode:opencode-go/okmodel); rc=$?
+ok "test opencode:model prints ok and passes -m" '[ $rc -eq 0 ] && [ "$out" = ok ] && grep -q "^opencode run --auto -m opencode-go/okmodel Reply with the single word ok$" "$tlog"'
+: > "$tlog"; out=$(cd "$r" && env PATH="$tbin:$PATH" FAKE_LOG="$tlog" "$f" test opencode); rc=$?
+ok "test opencode prints ok without a model flag" '[ $rc -eq 0 ] && [ "$out" = ok ] && grep -q "^opencode run --auto Reply with the single word ok$" "$tlog"'
+: > "$tlog"; out=$(cd "$r" && env PATH="$tbin:$PATH" FAKE_LOG="$tlog" "$f" test claude:badmodel); rc=$?
+ok "test failure exits 1 and prints FAIL with the first error line" '[ $rc -eq 1 ] && [ "$out" = "FAIL first error line" ]'
+: > "$tlog"; out=$(cd "$r" && env PATH="$tbin:$PATH" FAKE_LOG="$tlog" "$f" test claude:quietexit); rc=$?
+ok "a silent nonzero CLI fails with exit code" '[ $rc -eq 1 ] && [ "$out" = "FAIL exit 3" ]'
+runf "$r" "$f" test a b
+ok "test with two arguments exits 2" '[ $rc -eq 2 ]'
+runf "$r" "$f" test bogus
+ok "test with an unknown CLI exits 2" '[ $rc -eq 2 ]'
+runf "$r" "$f" test claude:
+ok "test with a trailing colon exits 2" '[ $rc -eq 2 ]'
+runf "$r" "$f" test claude:-dash
+ok "test with a model starting with a dash exits 2" '[ $rc -eq 2 ]'
+runf "$r" env PATH="/usr/bin:/bin" "$f" test claude
+ok "test with an uninstalled CLI exits 2 and names it" '[ $rc -eq 2 ] && echo "$err" | grep -q claude'
+: > "$tlog"
+out=$(cd "$r" && env PATH="$tbin:$PATH" FAKE_LOG="$tlog" "$f" test); rc=$?
+ok "test with no argument tests each distinct choice in force once" '[ $rc -eq 0 ] && [ "$(grep -c "^\(claude\|codex\|opencode\) " "$tlog")" -eq 8 ] && [ "$(printf "%s\n" "$out" | grep -c ": ok$")" -eq 8 ] && [ "$(grep -c "^claude " "$tlog")" -eq 2 ] && [ "$(grep -c "^claude .*--model scratch/deep-model$" "$tlog")" -eq 1 ] && [ "$(grep -c "^opencode " "$tlog")" -eq 3 ] && [ "$(grep -c "^codex " "$tlog")" -eq 3 ]'
+r2=$(newrepo); f2="$r2/bin/settings"; mkdir -p "$r2/.devkit"
+printf 'role.build = opencode:badmodel\n' > "$r2/.devkit/settings.conf"
+: > "$tlog"
+out=$(cd "$r2" && env PATH="$tbin:$PATH" FAKE_LOG="$tlog" "$f2" test); rc=$?
+ok "test with no argument continues after a failure, exits 1, names the choice" '[ $rc -eq 1 ] && [ "$(grep -c "^\(claude\|codex\|opencode\) " "$tlog")" -eq 8 ] && printf "%s\n" "$out" | grep -qx "opencode:badmodel: FAIL first error line" && printf "%s\n" "$out" | grep -qx "claude: ok"'
+sbin="$t/slowbin"; mkdir -p "$sbin" "$t/pidf"
+cat > "$sbin/claude" <<'S'
+#!/bin/sh
+echo $$ > "$FAKE_PID_DIR/main.pid"
+sleep 60 & # sleep-ok: fake hung CLI, bounded by DEVKIT_TEST_TIMEOUT
+echo $! > "$FAKE_PID_DIR/child.pid"
+wait
+S
+chmod +x "$sbin/claude"
+out=$(cd "$r" && env PATH="$sbin:/usr/bin:/bin" FAKE_PID_DIR="$t/pidf" DEVKIT_TEST_TIMEOUT=1 "$f" test claude); rc=$?
+ok "test timeout exits 1 and prints FAIL timed out" '[ $rc -eq 1 ] && [ "$out" = "FAIL timed out after 1s" ]'
+mp=$(cat "$t/pidf/main.pid" 2>/dev/null); cp=$(cat "$t/pidf/child.pid" 2>/dev/null)
+n=0; while [ -n "$mp$cp" ] && { kill -0 "${mp:-x}" 2>/dev/null || kill -0 "${cp:-x}" 2>/dev/null; } && [ $n -lt 20 ]; do sleep 0.1; n=$((n+1)); done # sleep-ok: bounded poll for the killed process group
+ok "test timeout kills the process group" '[ -n "$mp" ] && [ -n "$cp" ] && ! kill -0 "$mp" 2>/dev/null && ! kill -0 "$cp" 2>/dev/null'
+[ -z "${mp:-}" ] || kill "$mp" 2>/dev/null || :
+[ -z "${cp:-}" ] || kill "$cp" 2>/dev/null || :
+
+# --- check warns (exit 0) when a job in force names a CLI not installed here
+r=$(newrepo); f="$r/bin/settings"
+cbin="$t/only-codex"; mkdir -p "$cbin"; printf '#!/bin/sh\n:\n' > "$cbin/codex"; chmod +x "$cbin/codex"
+runf "$r" env PATH="$cbin:/usr/bin:/bin" "$f" check
+ok "check warns for a missing CLI role, naming job, file and /dev-setup, exit 0" '[ $rc -eq 0 ] && echo "$err" | grep -q "role.build" && echo "$err" | grep -q "opencode" && echo "$err" | grep -q "$r/settings.conf" && echo "$err" | grep -q "/dev-setup"'
+ok "check does not warn for a role whose CLI is installed" '! echo "$err" | grep -q "role.main"'
+hc="$t/home-warn"; mkdir -p "$hc/.config/dev-kit"; printf 'role.main = claude\n' > "$hc/.config/dev-kit/settings.conf"
+runf "$r" env HOME="$hc" PATH="$cbin:/usr/bin:/bin" "$f" check
+ok "check names the computer file that set the missing-CLI job" '[ $rc -eq 0 ] && echo "$err" | grep -q "role.main" && echo "$err" | grep -q "$hc/.config/dev-kit/settings.conf" && echo "$err" | grep -q "/dev-setup"'
+
+# --- set on a symlinked settings file writes through the link and keeps link and mode
+r=$(newrepo); f="$r/bin/settings"; mkdir -p "$r/.devkit" "$r/dotfiles"
+printf 'feature.speed-gate = off\n' > "$r/dotfiles/settings.conf"
+chmod 600 "$r/dotfiles/settings.conf"
+ln -s ../dotfiles/settings.conf "$r/.devkit/settings.conf"
+runf "$r" "$f" set feature.speed-gate on
+ok "set through a symlink keeps the link" '[ $rc -eq 0 ] && [ -L "$r/.devkit/settings.conf" ] && [ "$(readlink "$r/.devkit/settings.conf")" = ../dotfiles/settings.conf ]'
+ok "set through a symlink updates the target" 'grep -qx "feature.speed-gate = on" "$r/dotfiles/settings.conf"'
+ok "set through a symlink keeps the target file mode" '[ "$(mode_of "$r/dotfiles/settings.conf")" = 600 ]'
+ok "set through a symlink leaves no temp file" '! ls "$r/dotfiles"/settings.conf.tmp.* "$r/.devkit"/settings.conf.tmp.* >/dev/null 2>&1'
 
 echo "$pass passed, $fail failed"; [ $fail -eq 0 ]

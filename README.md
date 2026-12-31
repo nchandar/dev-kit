@@ -96,6 +96,7 @@ Tools live in `~/.agents/dev-kit/bin/`.
 | land finished branches locally, tested as merged | `land BRANCH...` |
 | check a plan, spec, report, goals file or commit message | `check-doc plan\|spec\|report\|goals\|commit FILE` |
 | see switches and models, change one, or read its notes | `settings show`, `settings set [--computer] KEY VALUE`, `settings explain KEY` |
+| set up this computer's CLIs and models, new or again | `/dev-setup` |
 | let agents work through an approved plan alone, bounded and local (off by default) | `always-on run\|status\|stop` |
 | compare speed before and after on a busy machine | `abba --base REF -- CMD` |
 | hand a task to another agent | `spawn --prompt "..." <id> codex` |

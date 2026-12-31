@@ -23,10 +23,12 @@ for root in "$HOME/.claude/skills" "$HOME/.codex/skills" "$HOME/.agents/skills";
   done
 done
 
+link "$here/opencode/commands/dev-setup.md" "$HOME/.claude/commands/dev-setup.md"  # /dev-setup in Claude's command picker
 # OpenCode shows a worker's checklist in its side panel only with experimental.todo. Additive: absent keys only, plain JSON only.
 oc_dir="$HOME/.config/opencode"
 if [ -d "$oc_dir" ] || command -v opencode >/dev/null 2>&1; then
   link "$here/opencode/commands/dev-mode.md" "$oc_dir/commands/dev-mode.md"  # adds the /dev-mode command to opencode's picker
+  link "$here/opencode/commands/dev-setup.md" "$oc_dir/commands/dev-setup.md"  # adds /dev-setup beside it
   # migration: drop only our old /dev link; a real file or a link elsewhere stays.
   if [ -L "$oc_dir/commands/dev.md" ] && [ "$(readlink "$oc_dir/commands/dev.md")" = "$here/opencode/commands/dev.md" ]; then
     rm "$oc_dir/commands/dev.md"; echo "migrated: $oc_dir/commands/dev.md -> dev-mode.md"

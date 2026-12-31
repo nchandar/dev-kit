@@ -441,6 +441,8 @@ rm -f "$HERDR_LOG.cli"; ( unset DEVKIT_VIEW; STUB_DROP=0 irun "$spawn" sv1 claud
 ok "select: unset DEVKIT_VIEW takes view=off from the project settings" '[ $rc -eq 0 ] && ! grep -q "^agent \|^tab create" "$HERDR_LOG" && grep -q "^claude " "$HERDR_LOG.cli"'
 rm -f "$HERDR_LOG.cli"; DEVKIT_VIEW=herdr STUB_DROP=0 irun "$spawn" sv2 claude "$t/brief.md" 2>/dev/null; rc=$?
 ok "select: DEVKIT_VIEW set wins over the settings view" '[ $rc -eq 0 ] && grep -q "^agent start sv2 " "$HERDR_LOG"'
+rm -f "$HERDR_LOG.cli"; DEVKIT_VIEW= STUB_DROP=0 irun "$spawn" sv3 claude "$t/brief.md" 2>/dev/null; rc=$?
+ok "select: empty DEVKIT_VIEW counts as unset and takes view=off from settings" '[ $rc -eq 0 ] && ! grep -q "^agent \|^tab create" "$HERDR_LOG" && grep -q "^claude " "$HERDR_LOG.cli"'
 rm -f "$DEVKIT_DIR/settings.conf"
 }
 

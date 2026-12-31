@@ -16,6 +16,16 @@ For each line, the first file in this table that has it wins. A flag (`--model`)
 | change it for this project | `bin/settings set feature.speed-gate on` |
 | change it for this computer | `bin/settings set --computer role.review1 claude` |
 | find mistakes | `bin/settings check` |
+| see which CLIs are installed here, their versions and listed models | `bin/settings detect` |
+| test one CLI or CLI:model with one tiny call | `bin/settings test claude:sonnet` |
+| test every distinct choice in force once | `bin/settings test` |
+
+## New computer
+Run `/dev-setup` on a new computer or on one already installed. It uses `bin/settings detect` and `bin/settings test`, proposes one choice per job, and saves only `~/.config/dev-kit/settings.conf`.
+- `bin/settings detect` is read-only and prints one line per CLI (`claude`, `codex`, `opencode`): installed or not, version, then the models each lists one per indented line when it can list them, else "cannot list models; name one and test it". Each CLI probe is limited to 20 s and a hung or failing CLI is reported without stopping the rest. It ends with the computer file's path and whether it exists.
+- `bin/settings test <cli>[:<model>]` makes one tiny headless call ("Reply with the single word ok") from an empty temp folder with stdin closed. It prints `ok` or `FAIL` plus the first error line; exit 0 pass, 1 fail, 2 usage or CLI not installed. A call is limited to 90 s and its process group is killed at the limit. With no argument it tests each distinct choice in force once.
+- `bin/settings check` also warns, with exit still 0, when a job in force names a CLI not installed here, naming the job, the file that set it and `/dev-setup`.
+- `bin/setup --check` shows `settings`: ok when the computer file exists and passes `bin/settings check`, else missing with `run /dev-setup`. `bin/setup --apply` does not write settings; it prints the same hint.
 
 ## Jobs
 | Job | Does | Called by |
