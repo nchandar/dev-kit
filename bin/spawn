@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Run one sub-agent to completion on any CLI. Brief in, handoff out. Blocks; caller may background with &.
-# Usage: bin/spawn [--shape ship|scout] [--worktree] [--lead] [--model M] <id> <claude|codex|opencode> <brief-file>
+# Usage: bin/spawn [--shape ship|scout] [--worktree] [--lead] [--model M] [--reviews WHO]... [--same-model-ok REASON] <id> <claude|codex|opencode> <brief-file>
 #        <id>: lowercase letter first, then lowercase letters, digits, - or _; 1-32 chars (herdr agent-name rule)
+#        --reviews WHO: refuse a reviewer on the author's cli and model; WHO is a worker id of this task or cli[:model]
+#        --same-model-ok REASON: allow a same-model review, logging one ledger row with the reason
 #        bin/spawn [opts] --prompt "text" <id> <cli>        inline brief, saved to <task>/briefs/<id>.md
 #        bin/spawn --doctor                                  which CLIs are installed and still accept our flags
 #        bin/spawn --prune [-t TASK] [--yes] [--discard] [ID ...]  remove accepted workers' worktrees (dry run unless --yes)
@@ -146,15 +148,16 @@ if [ "${1:-}" = --prune ]; then # remove accepted workers' worktrees; dry run un
   exit 0
 fi
 
-shape=ship; wt=0; lead=0; model=${DEVKIT_MODEL:-}; inline=; inline_set=0
+shape=ship; wt=0; lead=0; model=${DEVKIT_MODEL:-}; inline=; inline_set=0; reviews=; reviews_set=0; same_ok=; sok_set=0; NL=$'\n'
 while [ $# -gt 0 ]; do case $1 in
-  --shape|--model|--prompt) [ $# -ge 2 ] || { echo "spawn: $1 needs a value (usage: spawn [--shape ship|scout] [--worktree] [--lead] [--model M] <id> <cli> <brief-file|--prompt text>)" >&2; exit 2; }
-    case $1 in --shape) shape=$2;; --model) model=$2;; --prompt) inline=$2; inline_set=1;; esac; shift 2;;
+  --shape|--model|--prompt|--reviews|--same-model-ok) [ $# -ge 2 ] || { echo "spawn: $1 needs a value (usage: spawn [--shape ship|scout] [--worktree] [--lead] [--model M] [--reviews WHO]... [--same-model-ok REASON] <id> <cli> <brief-file|--prompt text>)" >&2; exit 2; }
+    case $1 in --shape) shape=$2;; --model) model=$2;; --prompt) inline=$2; inline_set=1;; --reviews) if [ "$reviews_set" = 1 ]; then reviews="$reviews$NL$2"; else reviews=$2; fi; reviews_set=1;; --same-model-ok) same_ok=$2; sok_set=1;; esac; shift 2;;
   --worktree) wt=1; shift;; --lead) lead=1; shift;; *) break;; esac; done
 case $shape in ship|scout) ;; *) echo "spawn: --shape must be ship or scout" >&2; exit 2;; esac
 [ "$lead" -eq 0 ] || wt=1 # a lead can never share the main checkout
 want=3; [ "$inline_set" = 1 ] && want=2
-[ $# -eq $want ] || { echo "usage: spawn [--shape ship|scout] [--worktree] [--lead] [--model M] <id> <cli> <brief-file|--prompt text>" >&2; exit 2; }
+[ $# -eq $want ] || { echo "usage: spawn [--shape ship|scout] [--worktree] [--lead] [--model M] [--reviews WHO]... [--same-model-ok REASON] <id> <cli> <brief-file|--prompt text>" >&2; exit 2; }
+if [ "$sok_set" = 1 ]; then case $same_ok in *[![:space:]]*) ;; *) echo "spawn: --same-model-ok needs a non-empty reason" >&2; exit 2;; esac; fi
 id=$1 cli=$2 brief=${3:-}
 # the id names the herdr agent, branch, run files and handoff; herdr rejects anything else only after launch
 # explicit letters: [a-z] ranges match uppercase in some locales
@@ -208,6 +211,49 @@ if [ -z "$task" ]; then
 fi
 H=$("$here/ledger" base)
 T=$H/tasks/$task; [ -d "$T" ] || { echo "spawn: unknown task '$task'" >&2; exit 2; }
+# a reviewer on the author's own cli and model misses its own mistakes: refuse before any side effect
+same_override=0; rev_ev=
+if [ "$reviews_set" = 1 ]; then
+  rev_rmod=${model:-default}
+  while IFS= read -r who; do
+    [ -n "$who" ] || { echo "spawn: --reviews needs a worker id or cli[:model]" >&2; exit 2; }
+    acli=; amodel=; mf=$T/run/$who.model
+    if [ -f "$mf" ]; then
+      IFS=$'\t' read -r acli amodel _ < "$mf" || true
+    else
+      case $who in
+        *:*)
+          acli=${who%%:*}; amodel=${who#*:}
+          case $acli in claude|codex|opencode|fake) ;; *) acli=;; esac
+          [ -n "$acli" ] && [ -n "$amodel" ] || { echo "spawn: --reviews: unknown worker id '$who' (no record at $mf); pass a worker id of this task or cli[:model]" >&2; exit 2; }
+          ;;
+        claude|codex|opencode|fake) acli=$who; amodel=default;;
+        *) echo "spawn: --reviews: unknown worker id '$who' (no record at $mf); pass a worker id of this task or cli[:model]" >&2; exit 2;;
+      esac
+    fi
+    [ -n "$acli" ] || { echo "spawn: --reviews: worker '$who' has no model record at $mf; spawn it first" >&2; exit 2; }
+    [ -n "$amodel" ] || amodel=default
+    rev_ev="$rev_ev $who"
+    [ "$cli" = "$acli" ] || continue
+    rev_why=
+    if [ "$rev_rmod" = default ] || [ "$amodel" = default ]; then
+      if [ "$rev_rmod" = default ] && [ "$amodel" = default ]; then
+        rev_why="both use $cli with the default model"
+      else
+        if [ "$rev_rmod" = default ]; then rev_other=$amodel; else rev_other=$rev_rmod; fi
+        rev_why="one side uses the default $cli model and the other names $rev_other; name the model on both sides"
+      fi
+    elif [ "$rev_rmod" = "$amodel" ]; then
+      rev_why="both use $cli model $rev_rmod"
+    fi
+    [ -n "$rev_why" ] || continue
+    if [ "$sok_set" = 1 ]; then same_override=1
+    else
+      echo "spawn: reviewer $id ($cli, $rev_rmod) matches author $who ($acli, $amodel): $rev_why; use another --model or cli, or pass --same-model-ok \"reason\"" >&2
+      exit 2
+    fi
+  done <<< "$reviews"
+fi
 # a ship brief file missing a goal or done check warns once, or refuses under strict; --prompt and scout are exempt
 bmiss=; bfix=; bwarn=0
 # owns-only snippets are lead metadata, not full briefs
@@ -556,6 +602,8 @@ if ! claim_id; then
   echo "spawn: $id is already running (pid ${cpid:-?}); pick another id" >&2
   exit 2
 fi
+# record the cli and model this worker ran on, so a later --reviews can name it
+printf '%s\t%s\n' "$cli" "${model:-default}" > "$T/run/$id.model" || echo "spawn: cannot write $T/run/$id.model" >&2
 if [ "$bwarn" = 1 ]; then
   echo "spawn: WARN brief missing $bmiss; $bfix (DEVKIT_BRIEF_STRICT=1 refuses it)" >&2
   "$here/ledger" -t "$task" spawn "$id brief-warning" "brief missing $bmiss; $bfix" "$brief" warning 2>/dev/null || true
@@ -586,6 +634,9 @@ fi
 # who spawned this id: the accept guard's parent record (main has no DEVKIT_WORKER)
 echo "${DEVKIT_WORKER:-main}" > "$T/run/$id.parent" || echo "spawn: cannot write $T/run/$id.parent; no worker can accept $id" >&2
 # a start row outdates any earlier accept: a respawn is unreviewed even if it dies without its exit row
+if [ "$same_override" = 1 ]; then
+  "$here/ledger" -t "$task" spawn "$id same-model-ok" "same-model review allowed: $same_ok" "${rev_ev# }" overridden 2>/dev/null || true
+fi
 if ! "$here/ledger" -t "$task" spawn "$id running" "cli=$cli shape=$shape parent=${DEVKIT_WORKER:-main}" "${brief:-$T/briefs/$id.md}" running 2>/dev/null; then
   echo "spawn: cannot record the start row for $id; not starting it" >&2; exit 2
 fi
