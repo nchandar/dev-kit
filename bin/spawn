@@ -14,6 +14,7 @@
 # Interactive (DEVKIT_MODE=auto|interactive|headless): with a view backend up, claude runs as its normal TUI in a herdr tab or Rex window (visible todo panel).
 #   The brief goes in <task>/briefs/<id>.prompt and the agent gets one line pointing at it; the handoff file is the only DONE signal. Headless stays the fallback.
 # Workers skip permissions (DEVKIT_SAFE=1 for restricted modes). The push guard is a guardrail, not a sandbox: it stops an accidental push to a named remote, and a worker can still reach one with an explicit URL or without the git config env. Env knobs (defaults in bin/defaults, table in ARCHITECTURE.md): DEVKIT_MAX_WORKERS (repo-wide), DEVKIT_MAX_DEPTH (nesting), DEVKIT_CHILD_WAIT (nested spawns only), DEVKIT_TIMEOUT (zero turns it off), plus DEVKIT_MODEL, DEVKIT_DRYRUN (print the command only), DEVKIT_DIR
+# Brief checks: empty/blank or over 40 lines exits 2 before any side effect; a ship brief file missing Goal: or Done check: warns (one ledger row) and launches, or exits 2 with DEVKIT_BRIEF_STRICT=1.
 set -u
 # bash reads a script as it runs, so editing this file (or checking out another branch under it) mid-run crashes a live spawn:
 # run from a private copy, unlinked at once (the open file stays readable); the env pair is consumed here so nested spawns freeze afresh
@@ -145,14 +146,14 @@ if [ "${1:-}" = --prune ]; then # remove accepted workers' worktrees; dry run un
   exit 0
 fi
 
-shape=ship; wt=0; lead=0; model=${DEVKIT_MODEL:-}; inline=
+shape=ship; wt=0; lead=0; model=${DEVKIT_MODEL:-}; inline=; inline_set=0
 while [ $# -gt 0 ]; do case $1 in
   --shape|--model|--prompt) [ $# -ge 2 ] || { echo "spawn: $1 needs a value (usage: spawn [--shape ship|scout] [--worktree] [--lead] [--model M] <id> <cli> <brief-file|--prompt text>)" >&2; exit 2; }
-    case $1 in --shape) shape=$2;; --model) model=$2;; --prompt) inline=$2;; esac; shift 2;;
+    case $1 in --shape) shape=$2;; --model) model=$2;; --prompt) inline=$2; inline_set=1;; esac; shift 2;;
   --worktree) wt=1; shift;; --lead) lead=1; shift;; *) break;; esac; done
 case $shape in ship|scout) ;; *) echo "spawn: --shape must be ship or scout" >&2; exit 2;; esac
 [ "$lead" -eq 0 ] || wt=1 # a lead can never share the main checkout
-want=3; [ -n "$inline" ] && want=2
+want=3; [ "$inline_set" = 1 ] && want=2
 [ $# -eq $want ] || { echo "usage: spawn [--shape ship|scout] [--worktree] [--lead] [--model M] <id> <cli> <brief-file|--prompt text>" >&2; exit 2; }
 id=$1 cli=$2 brief=${3:-}
 # the id names the herdr agent, branch, run files and handoff; herdr rejects anything else only after launch
@@ -169,7 +170,22 @@ case $cli in claude|codex|opencode|fake) ;; *) echo "spawn: unknown cli '$cli'" 
 case $DEVKIT_MODE in auto|interactive|headless) ;; *) echo "spawn: DEVKIT_MODE must be auto, interactive or headless" >&2; exit 2;; esac
 case $DEVKIT_NUDGE_WAIT in ''|*[!0-9]*) echo "spawn: DEVKIT_NUDGE_WAIT must be a whole number of seconds" >&2; exit 2;; esac
 case $DEVKIT_IDLE_WAIT in ''|*[!0-9]*) echo "spawn: DEVKIT_IDLE_WAIT must be a whole number of seconds" >&2; exit 2;; esac
-[ -n "$inline" ] || [ -r "$brief" ] || { echo "spawn: cannot read brief $brief" >&2; exit 2; }
+[ "$inline_set" = 1 ] || [ -r "$brief" ] || { echo "spawn: cannot read brief $brief" >&2; exit 2; }
+# a bad brief must not claim a task, slot, worktree, ledger row or run file
+brieftext() { if [ "$inline_set" = 1 ]; then printf '%s' "$inline"; else cat "$brief"; fi; }
+# streams like /dev/null are placeholders, not brief files
+if [ "$inline_set" = 1 ] || [ -f "$brief" ]; then
+  bstat=$(brieftext | LC_ALL=C awk '/[^[:space:]]/{w=1} END{print NR+0, w+0}')
+  blines=${bstat%% *}; bnonblank=${bstat#* }
+  if [ "$bnonblank" = 0 ]; then
+    echo "spawn: brief is empty or blank (need at least one non-blank line); write the brief and retry" >&2
+    exit 2
+  fi
+  if [ "$blines" -gt 40 ]; then
+    echo "spawn: brief has $blines lines (limit 40); trim it to 40 lines or fewer" >&2
+    exit 2
+  fi
+fi
 
 root=$(pwd -P); CAP=$DEVKIT_MAX_WORKERS; TMO=$DEVKIT_TIMEOUT
 case $CAP in ''|*[!0-9]*) echo "spawn: DEVKIT_MAX_WORKERS must be a whole number" >&2; exit 2;; esac
@@ -190,8 +206,28 @@ if [ -z "$task" ]; then
   case $m in *"is closed (or gone)"*) echo "spawn: ${m#ledger: }" >&2;; *) echo "spawn: no task. Run: ledger start <slug>; set DEVKIT_TASK" >&2;; esac
   exit 2
 fi
-H=$("$here/ledger" base); mkdir -p "$H/run"; H=$(cd "$H" && pwd)
+H=$("$here/ledger" base)
 T=$H/tasks/$task; [ -d "$T" ] || { echo "spawn: unknown task '$task'" >&2; exit 2; }
+# a ship brief file missing a goal or done check warns once, or refuses under strict; --prompt and scout are exempt
+bmiss=; bfix=; bwarn=0
+# owns-only snippets are lead metadata, not full briefs
+if [ "$shape" = ship ] && [ "$inline_set" = 0 ] && [ "$(LC_ALL=C awk '/^[[:space:]]*```/{next} /[^[:space:]]/ && !/^[[:space:]]*owns:/{n=1} END{print n+0}' "$brief")" = 1 ]; then
+  grep -qi '^goal:' "$brief" || bmiss="Goal:"
+  if ! grep -qi '^done check:' "$brief"; then
+    if [ -n "$bmiss" ]; then bmiss="Goal: and Done check:"; else bmiss="Done check:"; fi
+  fi
+  if [ -n "$bmiss" ]; then
+    if [ "$bmiss" = "Goal: and Done check:" ]; then bfix="add lines starting 'Goal:' and 'Done check:'"
+    else bfix="add a line starting '$bmiss'"; fi
+    if [ "${DEVKIT_BRIEF_STRICT:-}" = 1 ]; then
+      echo "spawn: WARN brief missing $bmiss (fix: $bfix); DEVKIT_BRIEF_STRICT=1 refuses it" >&2
+      exit 2
+    fi
+    if [ -n "${DEVKIT_DRYRUN:-}" ]; then echo "spawn: WARN brief missing $bmiss; $bfix (DEVKIT_BRIEF_STRICT=1 refuses it)" >&2
+    else bwarn=1; fi
+  fi
+fi
+mkdir -p "$H/run"; H=$(cd "$H" && pwd); T=$H/tasks/$task
 VIEW_RUN_DIR=$T/run # a Rex launcher lands beside the run files (a shell variable: workers must not inherit it)
 hf=$T/handoffs/$id.md; log=$T/handoffs/$id.log; st=$T/run/$id.status
 # opencode sessions must start with "ses"; a per-run suffix keeps re-spawns from inheriting an old session
@@ -242,7 +278,6 @@ Route: $(worker_route "$1") (the checklist above). The brief's scope and non-goa
 
 --- BRIEF ---
 $1"; }
-brieftext() { if [ -n "$inline" ]; then printf '%s' "$inline"; else cat "$brief"; fi; }
 rt_route=
 rt_route=$(worker_route "$(brieftext)")
 
@@ -322,7 +357,7 @@ mkdir -p "$T/handoffs" "$T/run" "$T/briefs"
 # two live spawns of one id would clobber its handoff, log and status
 if [ -f "$st" ]; then read -r sst spid _ < "$st" 2>/dev/null || true; else sst= spid=; fi
 if [ "${sst:-}" = running ] && [ -n "${spid:-}" ] && kill -0 "$spid" 2>/dev/null; then echo "spawn: $id is already running (pid $spid); pick another id" >&2; exit 2; fi
-[ -z "$inline" ] || printf '%s\n' "$inline" > "$T/briefs/$id.md"
+[ "$inline_set" = 0 ] || printf '%s\n' "$inline" > "$T/briefs/$id.md"
 # worker and lead places share one owner-lock rule: the lock names its owner (pid + start) and is
 # stolen only from a dead or reused owner, so a crash frees it and a live owner keeps it.
 slot=
@@ -520,6 +555,10 @@ if ! claim_id; then
   cpid=$(cat "$T/run/$id.claim/pid" 2>/dev/null)
   echo "spawn: $id is already running (pid ${cpid:-?}); pick another id" >&2
   exit 2
+fi
+if [ "$bwarn" = 1 ]; then
+  echo "spawn: WARN brief missing $bmiss; $bfix (DEVKIT_BRIEF_STRICT=1 refuses it)" >&2
+  "$here/ledger" -t "$task" spawn "$id brief-warning" "brief missing $bmiss; $bfix" "$brief" warning 2>/dev/null || true
 fi
 waited=0
 until claim; do # a nested spawn must not wait on slots its own parents hold, or the tree deadlocks
