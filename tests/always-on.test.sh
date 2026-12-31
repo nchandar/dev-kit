@@ -45,7 +45,7 @@ tree=$(GIT_INDEX_FILE="$idx" git write-tree) || exit 1
 rm -f "$idx"
 commit=$(printf 'slice %s\n' "$id" | git commit-tree "$tree" -p "$(git rev-parse HEAD)") || exit 1
 git update-ref "refs/heads/$br" "$commit" || exit 1
-exit 0
+true
 SH
 cat > "$root/fakes/spawn-bash" <<'SH'
 #!/usr/bin/env bash
@@ -63,7 +63,7 @@ tree=$(GIT_INDEX_FILE="$idx" git write-tree) || exit 1
 rm -f "$idx"
 commit=$(printf 'slice %s\n' "$id" | git commit-tree "$tree" -p "$(git rev-parse HEAD)") || exit 1
 git update-ref "refs/heads/$br" "$commit" || exit 1
-exit 0
+true
 SH
 cat > "$root/fakes/spawn-fail" <<'SH'
 #!/usr/bin/env bash
@@ -125,7 +125,7 @@ if [ "$fail" = 1 ]; then
   printf '%s: bounced (check failed, log /fake/land.log)\n' "$branch"
   exit "${LAND_EXIT:-1}"
 fi
-exit 0
+true
 SH
   cat > "$tools/mutate" <<'SH'
 #!/usr/bin/env bash
@@ -408,10 +408,10 @@ export DEVKIT_ALWAYS_ON_SPAWN="$root/fakes/spawn-block" FAKE_PID="$root/spawn.pi
 rm -f "$FAKE_PID" "$FAKE_MARKER" "$FAKE_RELEASE"
 ( cd "$repo" && exec "$tools/always-on" run ) >"$root/out" 2>"$root/err" & bgp=$!
 n=0; while [ ! -s "$FAKE_PID" ] && [ "$n" -lt 200 ]; do sleep 0.05; n=$((10#$n + 1)); done # sleep-ok: bounded poll until fake spawn starts
-srv_pid=$(cat "$FAKE_PID" 2>/dev/null || true)
+srv_pid=$(cat "$FAKE_PID" 2>/dev/null)
 ok "crash: count is saved as 1 before the spawn starts" '[ "$(cat "$taskdir/always-on.count" 2>/dev/null)" = 1 ]'
 kill -KILL "$bgp" 2>/dev/null; wait "$bgp" 2>/dev/null; bgp=
-[ -z "$srv_pid" ] || /bin/kill -KILL -- "-$srv_pid" 2>/dev/null || kill -KILL "$srv_pid" 2>/dev/null || true
+[ -z "$srv_pid" ] || /bin/kill -KILL -- "-$srv_pid" 2>/dev/null || kill -KILL "$srv_pid" 2>/dev/null
 ok "crash: SIGKILL leaves the count at 1 and the stale lock behind" '[ "$(cat "$taskdir/always-on.count")" = 1 ] && [ -L "$repo/.git/always-on.lock" ]'
 export DEVKIT_ALWAYS_ON_SPAWN="$root/fakes/spawn-ok"
 unset FAKE_PID FAKE_MARKER FAKE_RELEASE
@@ -430,7 +430,7 @@ signal_case() { # signal name
     ( cd "$repo" && exec "$tools/always-on" run ) >"$root/out" 2>"$root/err" & bgp=$!
   fi
   n=0; while [ ! -s "$FAKE_PID" ] && [ "$n" -lt 200 ]; do sleep 0.05; n=$((10#$n + 1)); done # sleep-ok: bounded poll until fake spawn starts
-  wpid=$(cat "$FAKE_PID" 2>/dev/null || true)
+  wpid=$(cat "$FAKE_PID" 2>/dev/null)
   kill -"$sig" "$bgp" 2>/dev/null
   ( sleep 10; kill -KILL "$bgp" 2>/dev/null ) 2>/dev/null & guard=$! # sleep-ok: bound the wait if cleanup hangs
   wait "$bgp"; tflag=$?; bgp=
@@ -508,14 +508,14 @@ SH
     ( cd "$repo" && TMPDIR="$root/ao-tmp" PATH="$root/aormbin:$PATH" exec "$tools/always-on" run ) >"$root/out" 2>"$root/err" & bgp=$!
   fi
   n=0; while [ ! -s "$FAKE_PID" ] && [ "$n" -lt 200 ]; do sleep 0.05; n=$((10#$n + 1)); done # sleep-ok: bounded poll until fake spawn starts
-  wpid=$(cat "$FAKE_PID" 2>/dev/null || true)
+  wpid=$(cat "$FAKE_PID" 2>/dev/null)
   kill -"$sig" "$bgp" 2>/dev/null
   n=0; while [ ! -e "$root/ao-rm-mark" ] && [ "$n" -lt 200 ]; do sleep 0.05; n=$((10#$n + 1)); done # sleep-ok: bounded poll until cleanup stalls in rm
   kill -"$sig" "$bgp" 2>/dev/null
   sleep 0.1 # sleep-ok: let the second signal land during stalled cleanup
   : > "$root/ao-rm-release"
   wait "$bgp"; tflag=$?; bgp=
-  rpid=$(cat "$root/ao-rm-pid" 2>/dev/null || true)
+  rpid=$(cat "$root/ao-rm-pid" 2>/dev/null)
   [ -z "$rpid" ] || kill -KILL "$rpid" 2>/dev/null
   ok "$sig x2: exit $exp" '[ "$tflag" -eq '"$exp"' ]'
   ok "$sig x2: lock released, temp work gone, child stopped" '[ ! -L "$repo/.git/always-on.lock" ] && [ ! -e "$repo/.git/always-on.lock" ] && [ -z "$(ls -A "$root/ao-tmp")" ] && [ -n "$wpid" ] && ! kill -0 "$wpid" 2>/dev/null'

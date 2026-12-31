@@ -35,7 +35,7 @@ chmod +x "$t/fake"; export DEVKIT_FAKE="$t/fake"
 printf 'Goal: review\nDone check: tests pass\n' > "$t/b/good.md"
 
 rows() { awk 'END{print NR-1}' "$TD/ledger.tsv" 2>/dev/null; }
-starts() { if [ -f "$E" ]; then grep -c "^start $1\$" "$E" || true; else echo 0; fi; }
+starts() { if [ -f "$E" ]; then grep -c "^start $1\$" "$E"; else echo 0; fi; }
 waiver_rows() { awk -F'\t' 'NR>1 && $2=="spawn" && $3 ~ / same-model-ok$/ {n++} END{print n+0}' "$TD/ledger.tsv" 2>/dev/null; }
 unchanged() { local id=$1 before=$2
   [ "$(rows)" -eq "$before" ] && [ "$(starts "$id")" -eq 0 ] &&

@@ -13,8 +13,8 @@ ok() { if eval "$2"; then pass=$((pass+1)); echo "ok   $1"; else fail=$((fail+1)
 t=$(mktemp -d)
 trap 'cleanup' EXIT
 cleanup() {
-  rm -f "$t"/gate* 2>/dev/null || true
-  pkill -9 -f "$t/tmp" 2>/dev/null || true
+  rm -f "$t"/gate* 2>/dev/null
+  pkill -9 -f "$t/tmp" 2>/dev/null
   for p in "$DEVKIT_DIR"/fakepid-*; do [ -f "$p" ] && kill -9 "$(cat "$p")" 2>/dev/null; done
   for f in "$t"/*.pids; do [ -f "$f" ] && for p in $(cat "$f"); do kill -9 "$p" 2>/dev/null; done; done
   [ -s "$DEVKIT_DIR/delpid" ] && kill -9 "$(cat "$DEVKIT_DIR/delpid")" 2>/dev/null
@@ -84,7 +84,7 @@ pid= prev=
 for a in "\$@"; do [ "\$prev" = -p ] && pid=\$a; prev=\$a; done
 case " \$* " in
   *" lstart="*) if [ -n "\$pid" ] && [ -s "\$WDPIDFILE" ] && [ "\$pid" = "\$(cat "\$WDPIDFILE")" ]; then
-    n=\$(( \$(cat "\$WDSTATE" 2>/dev/null || echo 0) + 1 )); echo "\$n" > "\$WDSTATE"; echo "Thu Jan  1 00:00:0\$n 1970"; exit 0
+    n=\$(( \$(cat "\$WDSTATE" 2>/dev/null || echo 0) + 1 )); echo "\$n" > "\$WDSTATE"; echo "Thu Jan  1 00:00:0\$n 1970"; exit
   fi;;
 esac
 exec $realps "\$@"
@@ -103,14 +103,14 @@ cat > "$hs/herdr" <<'H'
 #!/usr/bin/env bash
 echo "$*" >> "$HERDR_LOG"
 case "$1 $2" in
-  "tab list") exit 0;;
+  "tab list") ;;
   "tab create") echo '{"result":{"root_pane":{"pane_id":"X:p9","tab_id":"X:t9"},"tab":{"tab_id":"X:t9"}}}';;
   "agent prompt")
     pf=$(printf '%s' "$4" | sed -n 's/^Read \(.*\) and follow it.*/\1/p')
     hf=$(sed -n 's/.*to this absolute path: \(.*\)$/\1/p' "$pf" | head -1)
     printf 'stub handoff\n## Checklist\n- [x] 1. done\n' > "$hf";;
 esac
-exit 0
+true
 H
 cat > "$hs/opencode" <<'O'
 #!/usr/bin/env bash
@@ -118,12 +118,12 @@ if [ "$1 $2" = "session delete" ]; then
   echo $$ > "$FAKE_DEL_PID"
   while [ -e "$FAKE_DEL_HOLD" ]; do sleep 0.1; done # sleep-ok: bounded by the test, which removes the hold
 fi
-exit 0
+true
 O
 chmod +x "$hs/herdr" "$hs/opencode"
 hold4="$t/hold4"; : > "$hold4"; mktmp tmp4
 ( export PATH="$hs:$PATH" TMPDIR="$t/tmp4" DEVKIT_MODE=auto DEVKIT_VIEW=herdr DEVKIT_POLL=1 DEVKIT_GRACE=0 DEVKIT_STOP_TIMEOUT=30 HERDR_LOG="$t/herdr4.log" FAKE_DEL_HOLD="$hold4" FAKE_DEL_PID="$DEVKIT_DIR/delpid"; exec "$spawn" sd opencode "$t/brief.md" ) >/dev/null 2>&1 & sp=$!
-waitfile "$DEVKIT_DIR/delpid"; dpid=$(cat "$DEVKIT_DIR/delpid" 2>/dev/null || true)
+waitfile "$DEVKIT_DIR/delpid"; dpid=$(cat "$DEVKIT_DIR/delpid" 2>/dev/null)
 kill -KILL "$sp" 2>/dev/null; wait "$sp" 2>/dev/null
 rm -f "$hold4"
 waitpidgone "$dpid"
@@ -148,7 +148,7 @@ chmod +x "$t/stubborn-child" "$t/stubborn-fake"
 rm -rf "$DEVKIT_DIR"/run/slot.*
 mktmp tmp5; rm -f "$t/pids5"
 TMPDIR="$t/tmp5" STUBBORN_CHILD="$t/stubborn-child" STUBBORN_PIDS="$t/pids5" STUBBORN_LEVEL=1 FAKE_ID=s5 DEVKIT_FAKE="$t/stubborn-fake" DEVKIT_TIMEOUT=1 "$spawn" s5 fake "$t/brief.md" >/dev/null 2>&1; rc5=$?
-pids5=$(tr '\n' ' ' < "$t/pids5" 2>/dev/null || true)
+pids5=$(tr '\n' ' ' < "$t/pids5" 2>/dev/null)
 alive5=0; n5=0; for p in $pids5; do n5=$((n5+1)); kill -0 "$p" 2>/dev/null && alive5=$((alive5+1)); done
 ok "timeout leaves no TERM-ignoring child or grandchild alive after spawn returns" '[ "$rc5" -ne 0 ] && [ "$n5" -eq 2 ] && [ "$alive5" -eq 0 ]'
 ok "timed-out spawn reports timeout and frees its slot and id claim" 'grep -q "^timeout" "$TD/run/s5.status" && [ -z "$(ls -d "$DEVKIT_DIR/run"/slot.* 2>/dev/null)" ] && [ ! -d "$TD/run/s5.claim" ]'
@@ -160,7 +160,7 @@ mktmp tmp6; rm -f "$t/pids6"
 TMPDIR="$t/tmp6" STUBBORN_CHILD="$t/stubborn-child" STUBBORN_PIDS="$t/pids6" FAKE_ID=s6 DEVKIT_FAKE="$t/stubborn-fake" DEVKIT_TIMEOUT=0 "$spawn" s6 fake "$t/brief.md" >/dev/null 2>&1 & sp=$!
 waitfile "$DEVKIT_DIR/fakepid-s6"; w6=$(cat "$DEVKIT_DIR/fakepid-s6" 2>/dev/null)
 kill -TERM "$sp" 2>/dev/null; wait "$sp"; rc6=$?
-pids6=$(tr '\n' ' ' < "$t/pids6" 2>/dev/null || true)
+pids6=$(tr '\n' ' ' < "$t/pids6" 2>/dev/null)
 alive6=0; n6=0; for p in $pids6; do n6=$((n6+1)); kill -0 "$p" 2>/dev/null && alive6=$((alive6+1)); done
 ok "interrupt kills a TERM-ignoring child and exits 143" '[ "$rc6" -eq 143 ] && [ "$n6" -eq 1 ] && [ "$alive6" -eq 0 ] && ! kill -0 "$w6" 2>/dev/null'
 for p in $pids6; do kill -KILL "$p" 2>/dev/null; done
@@ -173,7 +173,7 @@ if [ "$1" = 1 ] && [ -n "${SLEEP_GATE:-}" ] && [ -e "$SLEEP_GATE" ]; then
   : > "$SLEEP_GATE.hit"
   n=0
   while [ -e "$SLEEP_GATE" ] && [ "$n" -lt 200 ]; do "$REAL_SLEEP" 0.05; n=$((n+1)); done # sleep-ok: bounded gate release poll
-  exit 0
+  exit
 fi
 exec "$REAL_SLEEP" "$@"
 S

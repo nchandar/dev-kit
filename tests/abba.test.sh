@@ -187,7 +187,7 @@ base_case "commit id" "$first" old target
 base_case "branch" "main" new target
 
 remotes="$t/remotes.marker"
-"$abba" --pairs 1 --max-slowdown 100000 --base "$first" -- sh -c 'r=$(git config --local --get-regexp "^remote[.]" || true); echo "${PWD##*/} ${r:-none}" >> "$1"' _ "$remotes" >/dev/null 2>&1; rc=$?
+"$abba" --pairs 1 --max-slowdown 100000 --base "$first" -- sh -c 'r=$(git config --local --get-regexp "^remote[.]"); echo "${PWD##*/} ${r:-none}" >> "$1"' _ "$remotes" >/dev/null 2>&1; rc=$?
 ok "clones have no remote: A and B local config report none" '[ $rc -eq 0 ] && [ "$(sort -u "$remotes" | tr "\n" " ")" = "A none B none " ]'
 
 # --- too few runs cannot show a difference, whatever the numbers say

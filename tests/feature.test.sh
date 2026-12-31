@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests for bin/feature (per-project feature switches). Usage: tests/feature.test.sh
 set -u
-unset DEVKIT_DEPTH DEVKIT_TASK DEVKIT_DIR CLAUDE_CODE_SESSION_ID DEVKIT_LEDGER_MIRROR 2>/dev/null || true
+unset DEVKIT_DEPTH DEVKIT_TASK DEVKIT_DIR CLAUDE_CODE_SESSION_ID DEVKIT_LEDGER_MIRROR 2>/dev/null
 here=$(cd "$(dirname "$0")/.." && pwd)
 pass=0; fail=0
 ok() { if eval "$2"; then pass=$((pass+1)); echo "ok   $1"; else fail=$((fail+1)); echo "FAIL $1   [$2]"; fi; }

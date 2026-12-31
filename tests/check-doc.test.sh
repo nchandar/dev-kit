@@ -8,7 +8,7 @@ t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
 export HOME="$t/home"
 export XDG_CONFIG_HOME="$HOME/.config"
 export GIT_CONFIG_NOSYSTEM=1
-unset GIT_CONFIG_GLOBAL || true
+unset GIT_CONFIG_GLOBAL
 mkdir -p "$HOME"
 
 out=""; rc=0

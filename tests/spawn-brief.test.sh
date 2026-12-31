@@ -35,7 +35,7 @@ chmod +x "$t/fake"; export DEVKIT_FAKE="$t/fake"
 
 rows() { awk 'END{print NR-1}' "$TD/ledger.tsv" 2>/dev/null; }
 warn_rows() { awk -F'\t' 'NR>1 && $2=="spawn" && $6=="warning"{n++} END{print n+0}' "$TD/ledger.tsv" 2>/dev/null; }
-starts() { if [ -f "$E" ]; then grep -c "^start $1\$" "$E" || true; else echo 0; fi; }
+starts() { if [ -f "$E" ]; then grep -c "^start $1\$" "$E"; else echo 0; fi; }
 unchanged() { local id=$1 before=$2
   [ "$(rows)" -eq "$before" ] && [ "$(starts "$id")" -eq 0 ] &&
   [ -z "$(ls -d "$TD/run/$id"* "$TD/briefs/$id"* "$TD/handoffs/$id"* "$TD/wt/$id" "$DEVKIT_DIR"/run/slot.* 2>/dev/null)" ] &&

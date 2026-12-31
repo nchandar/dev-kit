@@ -356,7 +356,7 @@ ok "real checkout status unchanged" 'git -C "$repo2" status --porcelain | grep -
 cat > "$reports/remote.md" <<'EOF'
 finding: clone has no origin
 where: file.txt:1
-cmd: sh -c 'test -z "$(git remote)" && test -z "$(git config --local --get-regexp "^remote\." || true)" && cat file.txt'
+cmd: sh -c 'test -z "$(git remote)" && test -z "$(git config --local --get-regexp "^remote\.")" && cat file.txt'
 shows: hello
 EOF
 out=$(cd "$repo" && env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 "$prove" "$reports/remote.md"); rc=$?
@@ -365,7 +365,7 @@ ok "clone has no origin remote" '[ $rc -eq 1 ] && printf "%s\n" "$out" | grep -F
 cat > "$reports/push.md" <<'EOF'
 finding: push cannot reach real repo
 where: file.txt:1
-cmd: sh -c 'git push -q origin HEAD:refs/heads/evil 2>/dev/null || true; cat file.txt'
+cmd: sh -c 'git push -q origin HEAD:refs/heads/evil 2>/dev/null; cat file.txt'
 shows: hello
 EOF
 out=$(cd "$repo" && env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 "$prove" "$reports/push.md"); rc=$?
@@ -410,7 +410,7 @@ out=$(cd "$repo" && perl -e 'alarm 8; exec @ARGV' -- "$prove" "$reports/leftover
 lpid=$(cat "$t/leftover.pid" 2>/dev/null)
 ok "leftover child does not hang output" '[ $rc -eq 1 ] && printf "%s\n" "$out" | grep -Fq "out: hello"'
 ok "leftover child is cleaned up" '[ -z "$lpid" ] || { n=0; while kill -0 "$lpid" 2>/dev/null && [ "$n" -lt 20 ]; do sleep 0.05; n=$((n+1)); done; ! kill -0 "$lpid" 2>/dev/null; }' # sleep-ok: poll for killed leftover child
-kill -KILL "$lpid" 2>/dev/null || true
+kill -KILL "$lpid" 2>/dev/null
 
 # --- timeout applies to the whole process group
 cat > "$reports/timeout.md" <<EOF
@@ -423,7 +423,7 @@ out=$(cd "$repo" && perl -e 'alarm 8; exec @ARGV' -- "$prove" --timeout 1 "$repo
 tpid=$(cat "$t/timeout.pid" 2>/dev/null)
 ok "timeout kills the command and leaves it unproven" '[ $rc -eq 0 ] && printf "%s\n" "$out" | grep -qx "unproven: 1" && printf "%s\n" "$out" | grep -Fq -- "- hangs past timeout"'
 ok "timeout kills the process group children" '[ -z "$tpid" ] || { n=0; while kill -0 "$tpid" 2>/dev/null && [ "$n" -lt 20 ]; do sleep 0.05; n=$((n+1)); done; ! kill -0 "$tpid" 2>/dev/null; }' # sleep-ok: poll for killed timeout child
-kill -KILL "$tpid" 2>/dev/null || true
+kill -KILL "$tpid" 2>/dev/null
 
 # --- --out mirrors stdout and output is capped at 60 lines
 out=$(cd "$repo" && "$prove" --out "$t/out.md" "$reports/basic.md"); rc=$?
@@ -478,7 +478,7 @@ for sig in TERM INT; do
   done
   ok "signal $sig: command children killed" '{ [ -z "$hp" ] || ! kill -0 "$hp" 2>/dev/null; } && { [ -z "$sp" ] || ! kill -0 "$sp" 2>/dev/null; }'
   ok "signal $sig: clone and work dir removed" '[ -n "$hcwd" ] && [ ! -d "$hcwd" ] && [ -z "$(ls -A "$td" 2>/dev/null)" ]'
-  kill -KILL "$hp" "$sp" 2>/dev/null || true
+  kill -KILL "$hp" "$sp" 2>/dev/null
 done
 
 echo "$pass passed, $fail failed"; [ $fail -eq 0 ]
