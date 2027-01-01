@@ -477,7 +477,15 @@ ub="$t/desk-bin"; mkdir -p "$ub"; cp -R "$here/bin/." "$ub"/
 cat > "$ub/usage" <<'U'
 #!/usr/bin/env bash
 echo "called $*" >> "$FAKE_USAGE_LOG"
-printf '{\n  "last_context": 45000\n}\n'
+case " $* " in
+  *" --batch "*)
+    while IFS= read -r t; do
+      [ -n "$t" ] || continue
+      printf '%s\tclaude\t45000\n' "$t"
+    done
+    ;;
+  *) printf '{\n  "last_context": 45000\n}\n' ;;
+esac
 U
 chmod +x "$ub/usage"
 : > "$t/usage-called.log"
@@ -506,10 +514,14 @@ while [ $i -le 5 ]; do
 done
 agents="$agents]"
 set_agents "$agents"
+: > "$t/usage-batch.log"
+out=$(FAKE_USAGE_LOG="$t/usage-batch.log" DEVKIT_SETTINGS="$t/kit-usage-on.conf" "$ub/desk" list); rc=$?
+ok "list: 5 desks with usage on call bin/usage once" '[ $rc -eq 0 ] && [ "$(grep -c "^called " "$t/usage-batch.log")" -eq 1 ] && [ "$(printf "%s\n" "$out" | grep -c "context=45k")" -eq 5 ]'
 s0=$(perl -MTime::HiRes=time -e 'printf "%d", time*1000')
 out=$("$desk" list); rc=$?
 s1=$(perl -MTime::HiRes=time -e 'printf "%d", time*1000')
-ok "list: 5 desks with context tokens stay under 1 s" '[ $rc -eq 0 ] && [ "$(printf "%s\n" "$out" | grep -c "context=45k")" -eq 5 ] && [ $((s1-s0)) -lt 1000 ]'
+ms=$((s1-s0))
+ok "list: 5 desks with context tokens stay under 1 s (${ms} ms)" '[ $rc -eq 0 ] && [ "$(printf "%s\n" "$out" | grep -c "context=45k")" -eq 5 ] && [ '"$ms"' -lt 1000 ]'
 # slow Intel CI broke the bound above: plain record fields must not start a program each
 shim="$t/shim"; mkdir -p "$shim"
 for c in tr cut cat; do
