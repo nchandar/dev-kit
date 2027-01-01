@@ -141,7 +141,7 @@ ok "failed A run: exit 2, names side A and its existing log" '[ $rc -eq 2 ] && g
 
 signal_case() { # name SIG
   name=$1; sig=$2; td="$t/tmp-$name"; mkdir -p "$td"; pf="$t/$name.pids"; rm -f "$pf"
-  TMPDIR="$td" perl -e '$SIG{INT}="DEFAULT"; $SIG{TERM}="DEFAULT"; exec @ARGV' "$abba" --pairs 1 --base "$base" -- sh -c 'echo $$ > "$1"; sleep 30 & echo $! >> "$1"; wait' _ "$pf" > "$t/$name.out" 2>&1 & # sleep-ok: long kill target for the signal case
+  TMPDIR="$td" perl -e '$SIG{INT}="DEFAULT"; $SIG{TERM}="DEFAULT"; exec @ARGV' "$abba" --pairs 1 --base "$base" -- sh -c 'p=$$; sleep 30 & printf "%s\n%s\n" "$p" $! > "$1.tmp" && mv "$1.tmp" "$1"; wait' _ "$pf" > "$t/$name.out" 2>&1 & # sleep-ok: long kill target for the signal case
   apid=$!
   n=0; while [ ! -s "$pf" ] && [ "$n" -lt 200 ]; do n=$((n+1)); sleep 0.05; done # sleep-ok: bounded poll for the abba child to start
   ok "$name: clones exist before the signal" 'ls -d "$td"/*/A >/dev/null 2>&1 && ls -d "$td"/*/B >/dev/null 2>&1'

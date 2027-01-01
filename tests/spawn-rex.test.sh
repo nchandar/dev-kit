@@ -132,6 +132,15 @@ case " $* " in
 esac
 S
 chmod +x "$hs/claude"
+cat > "$hs/opencode" <<'S'
+#!/usr/bin/env bash
+printf '%s\n' "$0" >> "$REX_LOG.bin"
+printf '%s\n' "$*" >> "$REX_LOG.cli"
+hf=$(printf '%s\n' "$*" | sed -n 's/.*to this absolute path: \(.*\)$/\1/p' | head -1)
+[ -z "$hf" ] || printf 'opencode handoff\n## Checklist\n- [x] 1. done\n' > "$hf"
+:
+S
+chmod +x "$hs/opencode"
 cat > "$hs/herdr" <<'S'
 #!/usr/bin/env bash
 echo "$*" >> "$HERDR_LOG"
@@ -143,7 +152,7 @@ cat > "$hs/osascript" <<'S'
 echo "osascript $*" >> "$OSA_LOG"
 S
 chmod +x "$hs/osascript"
-irun() { : > "$REX_LOG"; : > "$HERDR_LOG"; : > "$OSA_LOG"; rm -f "$REX_LOG.dead" "$REX_LOG.cli" "$REX_LOG.cli.up"; ( export PATH="$hs:$PATH"; "$@" ); }
+irun() { : > "$REX_LOG"; : > "$HERDR_LOG"; : > "$OSA_LOG"; rm -f "$REX_LOG.dead" "$REX_LOG.cli" "$REX_LOG.cli.up" "$REX_LOG.bin"; ( export PATH="$hs:$PATH"; "$@" ); }
 # bounded polls replace fixed sleeps: they end as soon as the thing happens, so the wait is a guard, not a cost
 waitlog() { local n=0; while [ $n -lt 200 ] && ! grep -q "$1" "${2:-$REX_LOG}" 2>/dev/null; do sleep 0.05; n=$((n+1)); done; } # sleep-ok: bounded poll (200 tries) for a rex log line
 waitlive() { local n=0; while [ $n -lt 600 ] && ! grep -q "$1" "${2:-$REX_LOG}" 2>/dev/null && kill -0 "$3" 2>/dev/null; do sleep 0.05; n=$((n+1)); done; grep -q "$1" "${2:-$REX_LOG}" 2>/dev/null; } # sleep-ok: bounded poll (600 tries) for a line while its spawn lives
@@ -371,6 +380,15 @@ al_n=$(awk -v n="${sn:-0}" 'NR>n && /^block inspect/' "$REX_LOG" | wc -l | tr -d
 ok "poll cost: state=$st_n alive=$al_n, at most 2 per cycle" '[ $rc -ne 0 ] && [ "$al_n" -ge 2 ] && [ "$st_n" -le "$al_n" ] && [ $(( al_n - st_n )) -le 1 ]'
 }
 
+# --- opencode in a tail window: spawn resolves the binary once and the attach uses that quoted path
+sec_opencode() {
+DEVKIT_MODE=headless irun "$spawn" oc1 opencode "$t/brief.md"; rc=$?
+sid_oc=$(grep -o 'ses_dk_[A-Za-z0-9_]*' "$REX_LOG.cli" | head -1)
+ocbin="$hs/opencode"; ocbinpat="exec '$ocbin' -s '$sid_oc'"; oclistpat="'$ocbin' session list"; logpat="exec tail -n +1 -f '$TD/handoffs/oc1.log'"
+ok "rex: headless opencode runs the resolved binary" '[ $rc -eq 0 ] && grep -q "^done" $TD/run/oc1.status && grep -qx "$ocbin" "$REX_LOG.bin"'
+ok "rex: opencode attach uses the resolved quoted path for session list and -s" '[ -n "$sid_oc" ] && grep -qF "$oclistpat" "$REX_LOG" && grep -qF "$ocbinpat" "$REX_LOG"'
+ok "rex: opencode attach still falls back to the log" 'grep -qF "$logpat" "$REX_LOG"'
+}
 # --- doctor: an optional rex line, its version, and a WARN for a missing subcommand
 sec_doctor() {
 # the doctor asks the real CLIs for --help and --version, and a clean HOME makes the real ones start services
@@ -410,11 +428,11 @@ group happy failures stale records keep timeout &
 group idle gone hostile &
 group ready drop select paths &
 group signals &
-group poll doctor &
+group poll doctor opencode &
 wait
 
 # fixed merge order: the log order and the count do not depend on which group finished first
-for s in happy failures stale records ready idle gone drop timeout keep hostile doctor select paths signals poll; do
+for s in happy failures stale records ready idle gone drop timeout keep hostile doctor opencode select paths signals poll; do
   cat "$t/$s.log"
   if read -r sec_pass sec_fail < "$t/$s.cnt" 2>/dev/null; then pass=$((pass+sec_pass)); fail=$((fail+sec_fail)); else fail=$((fail+1)); echo "FAIL section $s crashed"; fi
 done

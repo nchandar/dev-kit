@@ -56,7 +56,7 @@ walk() { # start file: prints every skill file, library file and bin/tool reache
   done
 }
 # tools other tools or the installer run by themselves; a playbook never calls them
-plumbing=" defaults setup stop-gate view view-headless view-herdr view-rex "
+plumbing=" defaults setup stop-gate view view-headless view-herdr view-rex wtlock "
 reached=" $(walk skills/dev-mode/SKILL.md | tr '\n' ' ') "
 hanging() { # prints whatever the walk did not meet
   local f

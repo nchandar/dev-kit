@@ -6,12 +6,12 @@ set -u
 unset DEVKIT_DEPTH  # these suites must pass when run from inside a worker too
 unset CLAUDE_CODE_SESSION_ID  # a developer's real session pointer must not leak into scratch repos
 # a worker also inherits its model, tunables and the push guard; none may change what this suite measures
-unset DEVKIT_MODEL DEVKIT_SAFE DEVKIT_DRYRUN DEVKIT_MAX_WORKERS DEVKIT_MAX_DEPTH DEVKIT_CHILD_WAIT DEVKIT_TIMEOUT DEVKIT_VIEW DEVKIT_VIEW_KEEP DEVKIT_VIEW_NOTIFY DEVKIT_SETTINGS GIT_CONFIG_COUNT
+unset DEVKIT_MODEL DEVKIT_SAFE DEVKIT_DRYRUN DEVKIT_MAX_WORKERS DEVKIT_MAX_DEPTH DEVKIT_CHILD_WAIT DEVKIT_TIMEOUT DEVKIT_VIEW DEVKIT_VIEW_KEEP DEVKIT_VIEW_NOTIFY DEVKIT_SETTINGS GIT_CONFIG_COUNT DEVKIT_DESK DEVKIT_DESK_HOME
 export DEVKIT_MODE=headless  # this suite pins the headless path; tests/spawn-interactive.test.sh covers the tab path
 for i in 0 1 2 3 4 5 6 7 8 9; do unset "GIT_CONFIG_KEY_$i" "GIT_CONFIG_VALUE_$i"; done
 here=$(cd "$(dirname "$0")/.." && pwd); spawn="$here/bin/spawn"; ledger="$here/bin/ledger"; verify="$here/bin/verify"
 pass=0; fail=0
-ok() { if eval "$2"; then pass=$((pass+1)); echo "ok   $1"; else fail=$((fail+1)); echo "FAIL $1   [$2]"; fi; }
+ok() { if eval "$2"; then pass=$((pass+1)); echo "ok   $1"; else fail=$((fail+1)); echo "FAIL $1   [$2]"; [ -z "${3:-}" ] || echo "     $3"; fi; }
 # a verify-gate pass row for the current tree, the shape bin/verify writes (scratch repos cannot run the real gate);
 # bin/verify hands gate-row a per-run token, so the fixture plays verify's part with the same contract
 gate_pass() { local d f; d=$("$ledger" -t "$1" path) && f=$(mktemp) && printf 'test-token\n' > "$f" \
@@ -34,6 +34,7 @@ feature.always-on = off
 feature.always-on.limit = 0
 feature.speed-gate = off
 feature.lean = off
+feature.usage = on
 view = off
 K
 export DEVKIT_SETTINGS="$t/kit.conf"
@@ -90,6 +91,7 @@ echo $$ > "$DEVKIT_DIR/fakepid.${FAKE_ID:-x}"
 [ -z "${FAKE_HOLD:-}" ] || while [ -e "$FAKE_HOLD" ]; do sleep 0.1; done # sleep-ok: bounded by the test, which removes the hold file after its poll
 sleep "${FAKE_SLEEP:-0}"
 [ -n "${FAKE_NOHANDOFF:-}" ] || printf 'depth=%s worker=%s cwd=%s stdin=%s\n' "${DEVKIT_DEPTH:-}" "${DEVKIT_WORKER:-}" "$PWD" "$stdin_state" > "$2"
+[ -z "${FAKE_DESK:-}" ] || printf 'desk=%s\n' "${DEVKIT_DESK:-unset}" >> "$2"
 [ -n "${FAKE_CHECKLIST:-}" ] && printf '\n## Checklist\n%b\n' "$FAKE_CHECKLIST" >> "$2"
 echo "$(date +%s) end $FAKE_ID" >> "$DEVKIT_DIR/events"
 F
@@ -108,7 +110,7 @@ section() { # name fn
     DEVKIT_DIR="$base/.devkit"; export DEVKIT_DIR
     HERDR_LOG="$base/herdr.log"; export HERDR_LOG
     TA=$("$here/bin/ledger" start task-a x) && export DEVKIT_TASK=$TA && TD="$DEVKIT_DIR/tasks/$TA"
-    ok() { if eval "$2"; then sec_pass=$((sec_pass+1)); echo "ok   $1"; else sec_fail=$((sec_fail+1)); echo "FAIL $1   [$2]"; fi; }
+    ok() { if eval "$2"; then sec_pass=$((sec_pass+1)); echo "ok   $1"; else sec_fail=$((sec_fail+1)); echo "FAIL $1   [$2]"; [ -z "${3:-}" ] || echo "     $3"; fi; }
     if type "$2" >/dev/null 2>&1; then "$2"; else echo "FAIL section $name has no such section function"; sec_fail=1; fi
     echo "$sec_pass $sec_fail" > "$t/$1.cnt" ) > "$t/$1.log" 2>&1
 }
@@ -120,6 +122,13 @@ ok "ship run writes handoff"       '[ -s $TD/handoffs/a.md ]'
 ok "status is done"                'grep -q "^done 0" $TD/run/a.status'
 ok "worker sees DEVKIT_DEPTH=1"   'grep -q "depth=1" $TD/handoffs/a.md'
 ok "worker knows its own id"      'grep -q "worker=a" $TD/handoffs/a.md'
+DEVKIT_DESK=desk-alpha FAKE_ID=dk1 FAKE_DESK=1 "$spawn" dk1 fake "$t/brief.md"; rc=$?
+ok "DEVKIT_DESK writes run/<id>.desk and reaches the worker" '[ $rc -eq 0 ] && [ "$(cat $TD/run/dk1.desk 2>/dev/null)" = desk-alpha ] && grep -q "^desk=desk-alpha$" $TD/handoffs/dk1.md'
+FAKE_ID=dk2 FAKE_DESK=1 "$spawn" dk2 fake "$t/brief.md"; rc=$?
+ok "without DEVKIT_DESK no desk file exists and the worker env stays unset" '[ $rc -eq 0 ] && [ ! -e $TD/run/dk2.desk ] && grep -q "^desk=unset$" $TD/handoffs/dk2.md'
+DEVKIT_DESK=desk-beta FAKE_ID=dk3 FAKE_DESK=1 "$spawn" dk3 fake "$t/brief.md"
+FAKE_ID=dk3 FAKE_DESK=1 "$spawn" dk3 fake "$t/brief.md"; rc=$?
+ok "a respawn without DEVKIT_DESK clears its stale desk marker" '[ $rc -eq 0 ] && [ ! -e $TD/run/dk3.desk ] && grep -q "^desk=unset$" $TD/handoffs/dk3.md'
 
 FAKE_ID=d2 DEVKIT_DEPTH=1 "$spawn" d2 fake "$t/brief.md"; rc=$?
 ok "a depth-1 worker may spawn; its child sees depth 2" '[ $rc -eq 0 ] && grep -q "depth=2" $TD/handoffs/d2.md'
@@ -291,6 +300,9 @@ ok "dry-run codex: exec, bypass approvals+sandbox, -m m2" 'echo "$d" | grep -q "
 d=$(DEVKIT_MODEL=prov/m3 DEVKIT_DRYRUN=1 "$spawn" d3 opencode "$t/brief.md" | tr '\n' ' ')
 ok "dry-run opencode: run --auto, -m from DEVKIT_MODEL" 'echo "$d" | grep -q "run" && echo "$d" | grep -q -- "--auto" && echo "$d" | grep -q -- "-m prov/m3"'
 ok "dry-run opencode: names its own session and title" 'echo "$d" | grep -q -- "-s ses_dk_" && echo "$d" | grep -q -- "--title d3"'
+ocp="$base/oc-path"; mkdir -p "$ocp"; printf '#!/bin/sh\nexit 0\n' > "$ocp/opencode"; chmod +x "$ocp/opencode"
+d=$(PATH="$ocp:$PATH" DEVKIT_DRYRUN=1 "$spawn" d3a opencode "$t/brief.md" | tr '\n' ' ')
+ok "dry-run opencode: the command starts with the absolute path spawn resolved" 'echo "$d" | grep -q "^$ocp/opencode run "'
 d=$(DEVKIT_DRYRUN=1 "$spawn" d4 claude "$t/brief.md" | tr '\n' ' ')
 ok "worker prompt asks for learnings in the handoff" 'echo "$d" | grep -q "learnings"'
 ok "worker prompt forbids pushing" 'echo "$d" | grep -q "Never git push"'
@@ -384,6 +396,7 @@ oc="$base/oc-stub"; mkdir -p "$oc"; export OC_LOG="$base/oc.log"
 cat > "$oc/opencode" <<'S'
 #!/usr/bin/env bash
 echo "$*" >> "$OC_LOG"
+echo "$0" >> "$OC_LOG.bin"
 case "$1" in
   run) p="${@: -1}"; hf=$(printf '%s' "$p" | grep -o '/[^ ]*handoffs/[A-Za-z0-9_-]*\.md' | head -1)
        [ -n "$hf" ] && echo "handoff from the opencode stub" > "$hf";;
@@ -391,14 +404,16 @@ esac
 exit 0
 S
 chmod +x "$oc/opencode"
-: > "$OC_LOG"; : > "$HERDR_LOG"
+: > "$OC_LOG"; : > "$OC_LOG.bin"; : > "$HERDR_LOG"
 ( export PATH="$oc:$hs:$PATH"; DEVKIT_VIEW=herdr "$spawn" oc1 opencode "$t/brief.md" )
 runline=$(grep '^run ' "$OC_LOG" | head -1)
 sid_run=$(printf '%s' "$runline" | grep -o 'ses_[A-Za-z0-9_]*' | head -1)
 pcmd=$(grep "pane run" "$HERDR_LOG" | head -1)
+ocbinpat="exec '$oc/opencode' -s '$sid_run'"; oclistpat="'$oc/opencode' session list"
 ok "view: opencode run names its session"              '[ -n "$sid_run" ] && grep -q "^done" $TD/run/oc1.status && [ -s $TD/handoffs/oc1.md ]'
-ok "view: opencode tab attaches to that same session"  'echo "$pcmd" | grep -q "exec opencode -s" && echo "$pcmd" | grep -q "$sid_run"'
-ok "view: opencode tab falls back to the log only if the session never appears" 'echo "$pcmd" | grep -q "exec opencode -s" && [ "${pcmd#*tail -n}" != "$pcmd" ]'
+ok "view: opencode run uses the resolved binary"        '[ -n "$sid_run" ] && grep -qx "$oc/opencode" "$OC_LOG.bin"'
+ok "view: opencode tab attaches to that same session with the resolved quoted path"  'echo "$pcmd" | grep -qF "$ocbinpat" && echo "$pcmd" | grep -qF "$oclistpat" && echo "$pcmd" | grep -q "$sid_run"'
+ok "view: opencode tab falls back to the log only if the session never appears" 'echo "$pcmd" | grep -qF "$ocbinpat" && [ "${pcmd#*tail -n}" != "$pcmd" ]'
 ok "view: opencode tab still closes if the spawner dies" 'echo "$pcmd" | grep -q "kill -0" && echo "$pcmd" | grep -q "tab close"'
 
 DEVKIT_VIEW_KEEP=1 DEVKIT_VIEW=herdr FAKE_ID=v2 vrun "$spawn" v2 fake "$t/brief.md"
@@ -458,6 +473,84 @@ ok "view: herdr server down falls back to headless" '! grep -q "tab create" "$HE
 
 ( export PATH="/usr/bin:/bin"; export DEVKIT_VIEW=herdr; FAKE_ID=v6 "$spawn" v6 fake "$t/brief.md" )
 ok "view: no herdr installed falls back to headless" 'grep -q "^done" $TD/run/v6.status'
+}
+
+sec_usage() {
+# --- usage: every finished worker gets a snapshot, failures never change the exit code, dry-run writes none
+clb="$base/clbin"; mkdir -p "$clb"
+cat > "$clb/claude" <<'S'
+#!/usr/bin/env bash
+wid=${USAGE_WID:-}
+handoff=
+for a in "$@"; do
+  case $a in *"to this absolute path: "*) handoff=${a##*to this absolute path: }; handoff=${handoff%%$'\n'*};; esac
+done
+if [ -z "${USAGE_NO_TRANSCRIPT:-}" ]; then
+  proj="$HOME/.claude/projects/-usage"
+  mkdir -p "$proj"
+  tf="$proj/${wid}.jsonl"
+  printf '{"type":"user","message":{"role":"user","content":"Read %s/tasks/%s/briefs/%s.prompt and follow it."}}\n' "$DEVKIT_DIR" "$DEVKIT_TASK" "$wid" > "$tf"
+  printf '{"type":"assistant","message":{"id":"m-%s","model":"claude-test","usage":{"input_tokens":%s,"cache_creation_input_tokens":0,"cache_read_input_tokens":%s,"output_tokens":%s}}}\n' "$wid" "${USAGE_IN:-40000}" "${USAGE_READ:-5000}" "${USAGE_OUT:-100}" >> "$tf"
+fi
+[ -z "${USAGE_FAIL:-}" ] || exit 1
+printf 'stub ok\n\n## Checklist\n- [x] 1. done\n' > "$handoff"
+S
+chmod +x "$clb/claude"
+USAGE_WID=uc1 PATH="$clb:$PATH" "$spawn" uc1 claude "$t/brief.md" > "$base/uc1.out" 2> "$base/uc1.err"; rc=$?
+ok "usage: a finished claude worker writes run/<id>.usage" '[ $rc -eq 0 ] && [ -s $TD/run/uc1.usage ]'
+ok "usage: snapshot has transcript counts and ledger outcome/wall" 'python3 -c "import json,sys; d=json.load(open(sys.argv[1])); assert d[\"fresh_input\"]==40000 and d[\"cache_read\"]==5000 and d[\"output\"]==100 and d[\"last_context\"]==45000 and d[\"turns\"]==1 and d[\"outcome\"]==\"unreviewed\" and isinstance(d[\"wall_seconds\"], (int,float)), d" "$TD/run/uc1.usage"'
+USAGE_WID=uf USAGE_FAIL=1 PATH="$clb:$PATH" "$spawn" uf claude "$t/brief.md" > "$base/uf.out" 2> "$base/uf.err"; rc=$?
+ok "usage: a failed worker still gets its snapshot" '[ $rc -ne 0 ] && [ -s $TD/run/uf.usage ] && python3 -c "import json,sys; d=json.load(open(sys.argv[1])); assert d[\"fresh_input\"]==40000 and d[\"last_context\"]==45000 and d[\"outcome\"]==\"no handoff\", d" "$TD/run/uf.usage"'
+USAGE_WID=un USAGE_NO_TRANSCRIPT=1 PATH="$clb:$PATH" "$spawn" un claude "$t/brief.md" > "$base/un.out" 2> "$base/un.err"; rc=$?
+ok "usage: no transcript gives unknown numbers, never zero" '[ $rc -eq 0 ] && [ -s $TD/run/un.usage ] && python3 -c "import json,sys; d=json.load(open(sys.argv[1])); assert d[\"turns\"]==\"unknown\" and d[\"fresh_input\"]==\"unknown\" and d[\"last_context\"]==\"unknown\", d" "$TD/run/un.usage"'
+
+pyfail="$base/pyfail"; mkdir -p "$pyfail"
+printf '#!/usr/bin/env bash\necho called >> "$PY_FAIL_LOG"\nexit 127\n' > "$pyfail/python3"; chmod +x "$pyfail/python3"
+: > "$base/pyfail.log"
+USAGE_WID=ufp PY_FAIL_LOG="$base/pyfail.log" PATH="$pyfail:$clb:$PATH" "$spawn" ufp claude "$t/brief.md" > "$base/ufp.out" 2> "$base/ufp.err"; rc=$?
+ok "usage: a missing/broken python3 is silent and keeps the worker exit code" '[ $rc -eq 0 ] && grep -q "^done" $TD/run/ufp.status && [ -s $TD/handoffs/ufp.md ] && ! grep -qi "python" "$base/ufp.err" && [ ! -e $TD/run/ufp.usage ] && grep -q called "$base/pyfail.log"'
+
+pyhang="$base/pyhang"; mkdir -p "$pyhang"; hangpid="$base/pyhang.pid"
+printf '#!/usr/bin/env bash\necho $$ > "%s"\nexec sleep 60\n' "$hangpid" > "$pyhang/python3"; chmod +x "$pyhang/python3" # sleep-ok: a fake hung python3, cut off by the cap under test
+s0=$(date +%s)
+USAGE_WID=uh PATH="$pyhang:$clb:$PATH" "$spawn" uh claude "$t/brief.md" > "$base/uh.out" 2> "$base/uh.err"; rc=$?; el=$(( $(date +%s)-s0 ))
+hpid=$(cat "$hangpid" 2>/dev/null); halive=no; if [ -n "$hpid" ] && kill -0 "$hpid" 2>/dev/null; then halive=yes; fi
+hst=$(cat "$TD/run/uh.status" 2>/dev/null)
+ok "usage: a hung snapshot is cut off within a few seconds and keeps done" '[ $rc -eq 0 ] && grep -q "^done" $TD/run/uh.status && [ "$el" -le 8 ] && [ -s "$hangpid" ] && ! kill -0 "$(cat "$hangpid")" 2>/dev/null' "rc=$rc status=${hst:-missing} el=${el}s hangpid=${hpid:-missing} alive=$halive"
+
+pydry="$base/pydry"; mkdir -p "$pydry"
+printf '#!/usr/bin/env bash\necho called >> "$PY_DRY_LOG"\nexit\n' > "$pydry/python3"; chmod +x "$pydry/python3"
+: > "$base/pydry.log"
+DEVKIT_DRYRUN=1 PY_DRY_LOG="$base/pydry.log" PATH="$pydry:$clb:$PATH" "$spawn" ud claude "$t/brief.md" > "$base/ud.out" 2> "$base/ud.err"; rc=$?
+ok "usage: dry-run never runs the snapshot" '[ $rc -eq 0 ] && [ ! -e $TD/run/ud.usage ] && [ ! -s "$base/pydry.log" ]'
+
+ocb="$base/ocbin"; mkdir -p "$ocb"
+cat > "$ocb/opencode" <<'S'
+#!/usr/bin/env bash
+case "$1" in
+  run) for a in "$@"; do case $a in *"to this absolute path: "*) hf=${a##*to this absolute path: }; hf=${hf%%$'\n'*}; printf 'handoff\n\n## Checklist\n- [x] 1. done\n' > "$hf";; esac; done;;
+  session) if [ "$2" = export ]; then printf 'export %s\n' "$3" >> "$OC_USAGE_LOG"
+    printf '%s\n' '{"info":{"model":{"id":"m","providerID":"p"},"tokens":{"input":40,"output":8,"cache":{"read":100,"write":10}}},"messages":[{"id":"m1","type":"assistant","tokens":{"input":40,"output":8,"cache":{"read":100,"write":10}}}]}'
+  fi;;
+esac
+exit
+S
+chmod +x "$ocb/opencode"
+: > "$base/oc-usage.log"
+OC_USAGE_LOG="$base/oc-usage.log" PATH="$ocb:$PATH" "$spawn" uo opencode "$t/brief.md" > "$base/uo.out" 2> "$base/uo.err"; rc=$?
+ok "usage: a headless opencode worker is snapped by its session id" '[ $rc -eq 0 ] && [ -s $TD/run/uo.usage ] && python3 -c "import json,sys; d=json.load(open(sys.argv[1])); assert d[\"cli\"]==\"opencode\" and d[\"fresh_input\"]==40 and d[\"cache_read\"]==100 and d[\"last_context\"]==150 and d[\"session\"].startswith(\"ses_dk_\") and d[\"outcome\"]==\"unreviewed\", d" "$TD/run/uo.usage" && grep -q "^export ses_dk_" "$base/oc-usage.log"'
+
+# usage off (kit default): no snapshot at all, bin/usage is never started
+offkit="$base/usage-off.conf"
+sed 's/^feature.usage = on$/feature.usage = off/' "$DEVKIT_SETTINGS" > "$offkit"
+offpy="$base/offpy"; mkdir -p "$offpy"
+printf '#!/usr/bin/env bash\necho called >> "$USAGE_OFF_LOG"\nexit 127\n' > "$offpy/python3"; chmod +x "$offpy/python3"
+: > "$base/usage-off.log"
+USAGE_WID=uoff USAGE_OFF_LOG="$base/usage-off.log" DEVKIT_SETTINGS="$offkit" PATH="$offpy:$clb:$PATH" "$spawn" uoff claude "$t/brief.md" > "$base/uoff.out" 2> "$base/uoff.err"; rc=$?
+ok "usage off: a claude worker writes no snapshot and never runs bin/usage" '[ $rc -eq 0 ] && grep -q "^done" $TD/run/uoff.status && [ ! -e $TD/run/uoff.usage ] && [ ! -s "$base/usage-off.log" ]'
+: > "$base/oc-usage.log"
+USAGE_OFF_LOG="$base/usage-off.log" DEVKIT_SETTINGS="$offkit" PATH="$ocb:$PATH" "$spawn" uoffoc opencode "$t/brief.md" > "$base/uoffoc.out" 2> "$base/uoffoc.err"; rc=$?
+ok "usage off: a headless opencode worker writes no snapshot and does not export its session" '[ $rc -eq 0 ] && grep -q "^done" $TD/run/uoffoc.status && [ ! -e $TD/run/uoffoc.usage ] && [ ! -s "$base/oc-usage.log" ] && [ ! -s "$base/usage-off.log" ]'
 }
 
 sec_hard() {
@@ -632,6 +725,100 @@ echo keep > "$TD/wt/wr/untracked.txt"
 ln -s "$base" "$base/base.lnk"
 ( cd "$base/base.lnk/repo" && DEVKIT_DIR="$base/base.lnk/.devkit" FAKE_ID=wr "$spawn" --worktree wr fake "$t/brief.md" ) 2>"$base/wr.err"; rc=$?
 ok "respawn from a symlinked repo path reuses the worktree and keeps uncommitted work" '[ $rc -eq 0 ] && [ -f "$TD/wt/wr/untracked.txt" ]'
+
+# --- worktree lock: serialize git worktree add per repo, bounded wait, steal a dead owner, one retry
+gw="$base/gitwrap"; mkdir -p "$gw"; realgit=$(command -v git)
+cat > "$gw/git" <<'S'
+#!/usr/bin/env bash
+if [ "$1" = worktree ] && [ "$2" = add ]; then
+  printf '%s\n' "$*" >> "$GIT_ADD_LOG"
+  [ ! -d "$GIT_LOCK_DIR" ] || echo locked >> "$GIT_LOCK_LOG"
+  if [ -n "${GIT_FAIL_N:-}" ]; then
+    n=$(cat "$GIT_FAIL_COUNT_FILE" 2>/dev/null || echo 0)
+    if [ "$n" -lt "$GIT_FAIL_N" ]; then
+      echo $((n+1)) > "$GIT_FAIL_COUNT_FILE"
+      exit 1
+    fi
+  fi
+fi
+exec "$REAL_GIT" "$@"
+S
+chmod +x "$gw/git"
+gl="$tp/.git/devkit-worktree.lock"
+: > "$base/add1.log"; : > "$base/lock1.log"
+PATH="$gw:$PATH" REAL_GIT="$realgit" GIT_ADD_LOG="$base/add1.log" GIT_LOCK_DIR="$gl" GIT_LOCK_LOG="$base/lock1.log" FAKE_ID=lw1 "$spawn" --worktree lw1 fake "$t/brief.md"; rc=$?
+ok "worktree lock: held around git worktree add and released" '[ $rc -eq 0 ] && grep -q "^locked$" "$base/lock1.log" && [ ! -e "$gl" ]'
+: > "$base/add2.log"; : > "$base/lock2.log"; echo 0 > "$base/fail2.cnt"
+PATH="$gw:$PATH" REAL_GIT="$realgit" GIT_ADD_LOG="$base/add2.log" GIT_LOCK_DIR="$gl" GIT_LOCK_LOG="$base/lock2.log" GIT_FAIL_N=1 GIT_FAIL_COUNT_FILE="$base/fail2.cnt" FAKE_ID=lw2 "$spawn" --worktree lw2 fake "$t/brief.md"; rc=$?
+ok "worktree lock: one failed worktree add is retried once" '[ $rc -eq 0 ] && [ -d $TD/wt/lw2 ] && [ "$(wc -l < "$base/add2.log" | tr -d " ")" -ge 3 ]'
+dead=$(sh -c 'echo $$')
+mkdir -p "$gl"; printf '%s\n' "$dead" > "$gl/pid"
+: > "$base/add3.log"; : > "$base/lock3.log"
+PATH="$gw:$PATH" REAL_GIT="$realgit" GIT_ADD_LOG="$base/add3.log" GIT_LOCK_DIR="$gl" GIT_LOCK_LOG="$base/lock3.log" FAKE_ID=lw3 "$spawn" --worktree lw3 fake "$t/brief.md"; rc=$?
+ok "worktree lock: a dead owner's lock is stolen" '[ $rc -eq 0 ] && [ -d $TD/wt/lw3 ] && [ ! -e "$gl" ]'
+sleep 30 & holder=$! # sleep-ok: live-pid fixture for the lock owner, killed after the spawn is released
+mkdir -p "$gl"; printf '%s\n' "$holder" > "$gl/pid"
+: > "$base/add4.log"; : > "$base/lock4.log"
+( export PATH="$gw:$PATH" REAL_GIT="$realgit" GIT_ADD_LOG="$base/add4.log" GIT_LOCK_DIR="$gl" GIT_LOCK_LOG="$base/lock4.log" FAKE_ID=lw4
+  "$spawn" --worktree lw4 fake "$t/brief.md"; echo $? > "$base/lw4.rc" ) &
+sp=$!
+n=0; while [ ! -s "$TD/run/lw4.model" ] && [ $n -lt 100 ]; do sleep 0.05; n=$((n+1)); done # sleep-ok: bounded poll for spawn to reach the worktree lock
+blocked=1; n=0; while [ ! -s "$base/add4.log" ] && [ $n -lt 20 ]; do sleep 0.05; n=$((n+1)); done # sleep-ok: bounded window where an unlocked spawn reaches git worktree add
+[ ! -s "$base/add4.log" ] || blocked=0
+rm -rf "$gl"
+wait "$sp"; rc=$(cat "$base/lw4.rc" 2>/dev/null)
+kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
+ok "worktree lock: waits for a live owner, then creates the worktree" '[ $blocked -eq 1 ] && [ "$rc" = 0 ] && [ -d $TD/wt/lw4 ]'
+
+# a stale-lock stealer must recheck under a guard and never move a fresh live owner's lock (h2)
+ts="$base/wtsteal"; mkdir -p "$ts/bin"; tlog="$base/wtsteal.log"; : > "$tlog"
+REAL_PS1=$(command -v ps); REAL_MV1=$(command -v mv)
+cat > "$ts/bin/ps" <<'S'
+#!/usr/bin/env bash
+if [ -n "${STEAL_PS_GATE:-}" ]; then : > "$STEAL_PS_GATE.ready"; n=0; while [ ! -e "$STEAL_PS_GATE.go" ] && [ $n -lt 400 ]; do sleep 0.05; n=$((n+1)); done; fi # sleep-ok: bounded gate held by the test
+exec "$REAL_PS1" "$@"
+S
+cat > "$ts/bin/mv" <<'S'
+#!/usr/bin/env bash
+if [ -n "${STEAL_MV_GATE:-}" ]; then "$REAL_MV1" "$@"; rc=$?; : > "$STEAL_MV_GATE.ready"; n=0; while [ ! -e "$STEAL_MV_GATE.go" ] && [ $n -lt 400 ]; do sleep 0.05; n=$((n+1)); done; exit $rc; fi # sleep-ok: bounded gate held by the test
+exec "$REAL_MV1" "$@"
+S
+chmod +x "$ts/bin/ps" "$ts/bin/mv"
+cat > "$ts/acq.sh" <<'S'
+#!/usr/bin/env bash
+. "$WT_SRC"
+wt_lock_acquire "$WT_LOCK" || { echo "fail $1" >> "$WT_LOG"; exit 1; }
+echo "enter $1" >> "$WT_LOG"; touch "$WT_MARK.$1"
+sleep "${HOLD:-0.2}" # sleep-ok: hold the lock while the raced stealer resumes
+echo "exit $1" >> "$WT_LOG"; wt_lock_release
+S
+sleep 30 & stale_live=$! # sleep-ok: live-pid fixture for a stale lock, killed after the race
+slock="$base/steal.lock"; mkdir -p "$slock"; printf '%s\n' "$stale_live" > "$slock/pid"; printf 'wrong-start-time\n' > "$slock/start"
+PATH="$ts/bin:$PATH" WT_SRC="$here/bin/wtlock" WT_LOCK="$slock" WT_LOG="$tlog" WT_MARK="$base/ent" STEAL_PS_GATE="$base/psg" STEAL_MV_GATE="$base/mvg" REAL_PS1="$REAL_PS1" REAL_MV1="$REAL_MV1" HOLD=0.1 bash "$ts/acq.sh" C >/dev/null 2>&1 & cp=$!
+n=0; while [ ! -e "$base/psg.ready" ] && [ $n -lt 400 ]; do sleep 0.05; n=$((n+1)); done # sleep-ok: bounded poll until C is inside the stale-owner check
+PATH="$ts/bin:$PATH" WT_SRC="$here/bin/wtlock" WT_LOCK="$slock" WT_LOG="$tlog" WT_MARK="$base/ent" REAL_PS1="$REAL_PS1" REAL_MV1="$REAL_MV1" HOLD=0.6 bash "$ts/acq.sh" B >/dev/null 2>&1 & bp=$!
+n=0; while [ ! -e "$base/ent.B" ] && [ $n -lt 400 ]; do sleep 0.05; n=$((n+1)); done # sleep-ok: bounded poll until B owns the lock
+: > "$base/psg.go"
+n=0; while [ ! -e "$base/mvg.ready" ] && [ $n -lt 10 ]; do sleep 0.05; n=$((n+1)); done # sleep-ok: bounded window where the old code moves B's live lock aside
+[ ! -e "$base/mvg.ready" ] || : > "$base/mvg.go"
+wait "$cp" 2>/dev/null; wait "$bp" 2>/dev/null
+kill "$stale_live" 2>/dev/null; wait "$stale_live" 2>/dev/null
+ok "worktree lock: a stale steal rechecks and never moves a fresh live owner's lock" '[ ! -e "$base/mvg.ready" ] && [ -z "$(ls -d "$slock".stale.* 2>/dev/null)" ] && [ ! -e "$slock" ]'
+
+# cleanup releases a held worktree lock through the shared helper, not a copied owner check
+bin2="$base/relbin"; mkdir -p "$bin2"; cp -R "$here/bin/." "$bin2"/
+cat >> "$bin2/wtlock" <<'W'
+wt_lock_release() { echo called >> "$WT_REL_LOG"; local l=${wtlock:-}; [ -n "$l" ] && rm -rf -- "$l"; wtlock=; }
+W
+rgw="$base/relgw"; mkdir -p "$rgw"; realgit2=$(command -v git)
+cat > "$rgw/git" <<'S'
+#!/usr/bin/env bash
+if [ "$1" = worktree ] && [ "$2" = add ]; then kill -TERM "$PPID" 2>/dev/null; exit 1; fi
+exec "$REAL_GIT2" "$@"
+S
+chmod +x "$rgw/git"; relog="$base/rel.log"; : > "$relog"
+PATH="$rgw:$PATH" REAL_GIT2="$realgit2" WT_REL_LOG="$relog" DEVKIT_VIEW=off FAKE_ID=rq "$bin2/spawn" --worktree rq fake "$t/brief.md" 2>/dev/null; rc=$?
+ok "spawn cleanup calls wt_lock_release when interrupted while holding the lock" '[ "$rc" -ne 0 ] && grep -qx "called" "$relog" && [ ! -e "$gl" ]'
 
 mkdir -p "$base/other" && git -C "$base/other" init -q && git -C "$base/other" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
 git -C "$base/other" worktree add -q "$TD/wt/wdirty" -b other
@@ -897,14 +1084,14 @@ ok "a role without a model records default and passes no model flag" '[ $rc -eq 
 
 # five balanced groups of independent sections: the slot/lock hardening, the view paths and the pool waits lead
 group hard fence runs &
-group view push doctor audit &
+group view push doctor audit usage &
 group pool scout role &
 group prompt flags watchdog ship scout2 rows &
 group session pointer2 routing ids &
 wait
 
 # fixed merge order: the log order and the count do not depend on which group finished first
-for s in runs scout pool role prompt flags watchdog doctor push view hard fence ship audit scout2 session pointer2; do
+for s in runs scout pool role prompt flags watchdog doctor push view hard fence ship audit usage scout2 session pointer2; do
   cat "$t/$s.log"
   if read -r sec_pass sec_fail < "$t/$s.cnt" 2>/dev/null; then pass=$((pass+sec_pass)); fail=$((fail+sec_fail)); else fail=$((fail+1)); echo "FAIL section $s crashed"; fi
 done

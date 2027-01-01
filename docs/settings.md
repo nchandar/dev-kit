@@ -72,5 +72,19 @@ Reserved for Lean 4, a language for mathematical proofs about code.
 - **Now used instead** TLA+ models, through `dev-formal-verification-skill`.
 - **Needs** the `lean` program; installing it needs the user's approval.
 
+## swarm
+Fans independent work out to workers without asking first.
+- **Use it when** work splits into independent slices, scouts by question, or a risky slice wants a second blind builder. Example: three researchers, two builders, two reviewers.
+- **It will** run scouts by question, builders by independent slice (`@build`), two blind builders for risky slices, and reviewers and hunters on the diff, started a few seconds apart. `bin/settings` names who does each job.
+- **Off** means one worker at a time.
+- **Costs** more tokens at once while workers run in parallel.
+
+## usage
+Saves token and time numbers per worker and shows each desk's context length.
+- **Use it when** you want `bin/usage` reports and the context column in `bin/desk list`. Example: compare cost per accepted task.
+- **It will** make `bin/spawn` save `<task>/run/<id>.usage` when a worker ends, before an opencode session is deleted, and `bin/desk list` show `context=<n>` plus the `context` and `context_length` JSON fields.
+- **Off** means `bin/spawn` runs no usage snapshot and `bin/desk list` has no context column or fields and never calls `bin/usage`. `bin/usage` run by hand still works.
+- **Needs** python3.
+
 ## view
 Where worker tabs open: `herdr`, `rex`, `auto` (Rex inside a Rex pane, else herdr) or `off` (no tab, so you cannot watch).

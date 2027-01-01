@@ -13,9 +13,10 @@
 #   spawn --close-views closes kept views. Failures print the id, state and last log lines to stderr.
 #   The opencode adapter names its session (ses_dk_*), so its tab attaches to that live session with
 #   `opencode -s <id>` instead of tailing the log; other CLIs, or an attach that never finds the session, tail the log.
+#   An opencode worker with --model runs as `opencode run -m` (the TUI has no model flag and the shared server ignores env); its tab attaches to that session, so it can be watched and typed into.
 # Interactive (DEVKIT_MODE=auto|interactive|headless): with a view backend up, claude runs as its normal TUI in a herdr tab or Rex window (visible todo panel).
 #   The brief goes in <task>/briefs/<id>.prompt and the agent gets one line pointing at it; the handoff file is the only DONE signal. Headless stays the fallback.
-# Workers skip permissions (DEVKIT_SAFE=1 for restricted modes). The push guard is a guardrail, not a sandbox: it stops an accidental push to a named remote, and a worker can still reach one with an explicit URL or without the git config env. Env knobs (defaults in bin/defaults, table in ARCHITECTURE.md): DEVKIT_MAX_WORKERS (repo-wide), DEVKIT_MAX_DEPTH (nesting), DEVKIT_CHILD_WAIT (nested spawns only), DEVKIT_TIMEOUT (zero turns it off), plus DEVKIT_MODEL, DEVKIT_DRYRUN (print the command only), DEVKIT_DIR
+# Workers skip permissions (DEVKIT_SAFE=1 for restricted modes). The push guard is a guardrail, not a sandbox: it stops an accidental push to a named remote, and a worker can still reach one with an explicit URL or without the git config env. Env knobs (defaults in bin/defaults, table in ARCHITECTURE.md): DEVKIT_MAX_WORKERS (repo-wide), DEVKIT_MAX_DEPTH (nesting), DEVKIT_CHILD_WAIT (nested spawns only), DEVKIT_TIMEOUT (zero turns it off), plus DEVKIT_MODEL, DEVKIT_DESK (recorded in run/<id>.desk and passed to the worker), DEVKIT_DRYRUN (print the command only), DEVKIT_DIR
 # Brief checks: empty/blank or over 40 lines exits 2 before any side effect; a ship brief file missing Goal: or Done check: warns (one ledger row) and launches, or exits 2 with DEVKIT_BRIEF_STRICT=1.
 set -u
 # bash reads a script as it runs, so editing this file (or checking out another branch under it) mid-run crashes a live spawn:
@@ -37,6 +38,7 @@ if [ "$view_from_env" = 0 ]; then
   case $sview in herdr|rex|auto|off) DEVKIT_VIEW=$sview;; esac
 fi
 . "$here/view" || { echo "spawn: cannot load $here/view" >&2; exit 2; }
+. "$here/wtlock" || { echo "spawn: cannot load $here/wtlock" >&2; exit 2; }
 
 # flags each adapter relies on, checked against the CLI's own --help (catches version drift on a new machine)
 doctor() { local bad=0 cli v h f need miss rh
@@ -157,6 +159,8 @@ if [ "${1:-}" = --prune ]; then # remove accepted workers' worktrees; dry run un
 fi
 
 shape=ship; wt=0; lead=0; model=${DEVKIT_MODEL:-}; model_flag=0; inline=; inline_set=0; reviews=; reviews_set=0; same_ok=; sok_set=0; NL=$'\n'
+usage_on=0
+"$here/settings" is usage >/dev/null 2>&1 && usage_on=1
 while [ $# -gt 0 ]; do case $1 in
   --shape|--model|--prompt|--reviews|--same-model-ok) [ $# -ge 2 ] || { echo "spawn: $1 needs a value (usage: spawn [--shape ship|scout] [--worktree] [--lead] [--model M] [--reviews WHO]... [--same-model-ok REASON] <id> <cli> <brief-file|--prompt text>)" >&2; exit 2; }
     case $1 in --shape) shape=$2;; --model) model=$2; model_flag=1;; --prompt) inline=$2; inline_set=1;; --reviews) if [ "$reviews_set" = 1 ]; then reviews="$reviews$NL$2"; else reviews=$2; fi; reviews_set=1;; --same-model-ok) same_ok=$2; sok_set=1;; esac; shift 2;;
@@ -201,6 +205,17 @@ case $cli in
     ;;
 esac
 case $cli in claude|codex|opencode|fake) ;; *) echo "spawn: unknown cli '$cli'" >&2; exit 2;; esac
+# pin opencode once: spawn's run/delete and the view attach must all reach the same install
+opencode_bin=
+if [ "$cli" = opencode ]; then
+  opencode_bin=$(command -v opencode 2>/dev/null) || opencode_bin=
+  case $opencode_bin in
+    /*) ;;
+    */*) opencode_bin=$(cd "$(dirname "$opencode_bin")" 2>/dev/null && printf '%s/%s\n' "$(pwd)" "$(basename "$opencode_bin")") || opencode_bin=opencode;; # pin the path, not a bare name
+    *) opencode_bin=opencode;;
+  esac
+  VIEW_OPENCODE_BIN=$opencode_bin
+fi
 case $DEVKIT_MODE in auto|interactive|headless) ;; *) echo "spawn: DEVKIT_MODE must be auto, interactive or headless" >&2; exit 2;; esac
 case $DEVKIT_NUDGE_WAIT in ''|*[!0-9]*) echo "spawn: DEVKIT_NUDGE_WAIT must be a whole number of seconds" >&2; exit 2;; esac
 case $DEVKIT_IDLE_WAIT in ''|*[!0-9]*) echo "spawn: DEVKIT_IDLE_WAIT must be a whole number of seconds" >&2; exit 2;; esac
@@ -322,7 +337,7 @@ build_cmd() { # $1=workdir $2=prompt
               [ -z "${DEVKIT_SAFE:-}" ] || perm=(-s workspace-write --add-dir "$T")
               cmd=(codex exec -C "$1" "${perm[@]}" --skip-git-repo-check --ephemeral -o "$T/handoffs/$id.last")
               [ -z "$model" ] || cmd+=(-m "$model"); cmd+=("$2");;
-    opencode) cmd=(opencode run --auto -s "$sid" --title "$id · $shape")
+    opencode) cmd=("$opencode_bin" run --auto -s "$sid" --title "$id · $shape")
               [ -z "$model" ] || cmd+=(-m "$model"); cmd+=("$2");;
     fake)     cmd=("$DEVKIT_FAKE" "$2" "$hf");;
   esac; }
@@ -363,6 +378,7 @@ rt_route=$(worker_route "$(brieftext)")
 # NOTE: only remote.<name>.pushurl is rewritten, so `git push <url>` with an explicit URL bypasses this; it is a guardrail, not a sandbox.
 set_guard() { local gn r # $1=workdir
   export DEVKIT_DEPTH=$((depth+1)) DEVKIT_DIR=$H DEVKIT_TASK=$task DEVKIT_WORKER=$id # pitfall-ok: decimal-arith depth validated above
+  [ -z "${DEVKIT_DESK:-}" ] || export DEVKIT_DESK
   [ "$cli" != claude ] || export CLAUDE_CODE_TASK_LIST_ID="devkit-$task-$id" # own todo list, never the parent's
   gn=$((10#${GIT_CONFIG_COUNT:-0})) # 08 is decimal 8, not an octal error
   for r in $(git -C "$1" remote 2>/dev/null); do export "GIT_CONFIG_KEY_$gn=remote.$r.pushurl" "GIT_CONFIG_VALUE_$gn=/dev/null/push-blocked-by-dev-kit"; gn=$((gn+1)); done # pitfall-ok: decimal-arith gn forced through 10# above
@@ -371,9 +387,8 @@ qesc() { local v=${1//\\/\\\\}; printf '%s' "${v//\"/\\\"}"; } # backslash and q
 strip_ctl() { LC_ALL=C sed $'s/\302[\200-\237]//g' | tr -d '\000-\010\013-\037\177'; } # worker output is data: drop C0, DEL and UTF-8 C1 (C2 80-9F), keep tab and newline
 # the pane's shell belongs to herdr, so spawn's own exports never reach the worker: pass them through tab create --env
 build_ienv() { local k i n; ienv=(--env "DEVKIT_TASK=$task" --env "DEVKIT_DEPTH=$DEVKIT_DEPTH" --env "DEVKIT_DIR=$H" --env "DEVKIT_WORKER=$id")
-  for k in DEVKIT_MAX_WORKERS DEVKIT_MAX_LEADS DEVKIT_MAX_DEPTH DEVKIT_CHILD_WAIT DEVKIT_TIMEOUT DEVKIT_MODE DEVKIT_SAFE DEVKIT_MODEL; do [ -z "${!k:-}" ] || ienv+=(--env "$k=${!k}"); done
+  for k in DEVKIT_MAX_WORKERS DEVKIT_MAX_LEADS DEVKIT_MAX_DEPTH DEVKIT_CHILD_WAIT DEVKIT_TIMEOUT DEVKIT_MODE DEVKIT_SAFE DEVKIT_MODEL DEVKIT_DESK; do [ -z "${!k:-}" ] || ienv+=(--env "$k=${!k}"); done
   [ "$cli" != claude ] || ienv+=(--env "CLAUDE_CODE_ENABLE_TODO_TOOLS=1" --env "CLAUDE_CODE_TASK_LIST_ID=devkit-$task-$id") # todo tools give the checklist panel; own list id keeps it out of the parent's list
-  [ "$cli" != opencode ] || [ -z "$model" ] || ienv+=(--env "OPENCODE_CONFIG_CONTENT={\"model\":\"$(qesc "$model")\"}")
   n=$((10#${GIT_CONFIG_COUNT:-0})); [ "$n" -eq 0 ] || ienv+=(--env "GIT_CONFIG_COUNT=$n")
   i=0; while [ "$i" -lt "$n" ]; do k=GIT_CONFIG_KEY_$i; ienv+=(--env "$k=${!k}"); k=GIT_CONFIG_VALUE_$i; ienv+=(--env "$k=${!k}"); i=$((i+1)); done; } # pitfall-ok: decimal-arith n forced through 10# above
 # interactive: the args after `agent start ... --`; herdr supplies the executable. No -p/exec/run, the TUI shows the todo panel
@@ -389,7 +404,7 @@ build_icmd() { # $1=workdir
             icmd=(-C "$1" "${perm[@]}" -c "projects.\"$(qesc "$root")\".trust_level=\"trusted\"")
             [ "$1" = "$root" ] || icmd+=(-c "projects.\"$(qesc "$1")\".trust_level=\"trusted\"")
             [ -z "$model" ] || icmd+=(-m "$model");;
-    # the TUI has no -m; the model rides in the tab env. experimental.todo (todo panel) lives in the global config, see doctor
+    # no -m here: a model run takes the headless path in build_cmd; experimental.todo (todo panel) lives in the global config, see doctor
     opencode) icmd=(--auto -s "$sid");;
   esac; }
 # the long prompt's first line is lost on some runs; the short line the agent cannot skip repeats it
@@ -404,7 +419,9 @@ if [ -n "${DEVKIT_DRYRUN:-}" ] && [ "$DEVKIT_MODE" = interactive ]; then view=1;
 elif view_pick; then view=1; fi
 if [ "$DEVKIT_MODE" != headless ]; then
   case "$ilist" in *" $cli "*) [ $view = 0 ] || imode=1;; esac
-  if [ $imode = 0 ] && [ "$DEVKIT_MODE" = interactive ]; then echo "spawn: DEVKIT_MODE=interactive needs a running view backend, herdr or rex (DEVKIT_VIEW not off) and one of:$ilist" >&2; exit 2; fi
+  # OpenCode's TUI has no -m flag and the shared server ignores OPENCODE_CONFIG_CONTENT: a model run uses the headless path, and the view attaches a TUI to its session
+  [ "$cli" != opencode ] || [ -z "$model" ] || imode=0
+  if [ $imode = 0 ] && [ "$DEVKIT_MODE" = interactive ] && { [ $view = 0 ] || [ "$cli" != opencode ] || [ -z "$model" ]; }; then echo "spawn: DEVKIT_MODE=interactive needs a running view backend, herdr or rex (DEVKIT_VIEW not off) and one of:$ilist" >&2; exit 2; fi
 fi
 # the pane runs the command in its own shell and the log path sits inside single quotes there: a quote
 # or control byte in the repo or DEVKIT_DIR path would inject a command, so refuse before any side effect
@@ -575,9 +592,22 @@ wait_dead() { while kill -0 "$1" 2>/dev/null; do wait "$1" 2>/dev/null || true; 
 reap_delete() { [ -z "$dwd" ] || { pkill -P "$dwd" 2>/dev/null; kill "$dwd" 2>/dev/null; }
   [ -z "$dpid" ] || { kill "$dpid" 2>/dev/null; sleep 1; kill -KILL "$dpid" 2>/dev/null; wait_dead "$dpid"; }
   dpid=""; dwd=""; }
+reap_snapshot() { [ -z "$snap_pid" ] || {
+    kill -TERM -- "-$snap_pid" 2>/dev/null; kill -TERM "$snap_pid" 2>/dev/null
+    sleep 0.1 # sleep-ok: bounded grace for the usage snapshot to exit
+    kill -KILL -- "-$snap_pid" 2>/dev/null; kill -KILL "$snap_pid" 2>/dev/null
+    wait "$snap_pid" 2>/dev/null || :
+    snap_pid=; }; }
 stop_session() { # only the opencode session this spawn created; never changes spawn's state or exit code
+  [ "$sess_done" = 0 ] || return 0
   [ "$cli" = opencode ] && [ "$imode" = 1 ] && [ "$istarted" = 1 ] || return 0
-  opencode session delete "$sid" >/dev/null 2>&1 & dpid=$!
+  sess_done=1
+  if [ "$usage_on" = 1 ] && [ "$snap_ok" != 1 ]; then
+    printf 'usage snapshot failed; opencode session %s kept\n' "$sid" >> "$log" 2>/dev/null || :
+    echo "spawn: WARN $id usage snapshot failed; opencode session $sid kept" >&2
+    return 0
+  fi
+  "$opencode_bin" session delete "$sid" >/dev/null 2>&1 & dpid=$!
   dstart=$(LC_ALL=C TZ=UTC ps -o lstart= -p "$dpid" 2>/dev/null)
   # a hung delete must not stall the exit path; poll so a killed spawner leaves no watchdog, and match the start time so a reused pid is never signalled
   ( same() { [ -n "$dstart" ] && [ "$(LC_ALL=C TZ=UTC ps -o lstart= -p "$dpid" 2>/dev/null)" = "$dstart" ]; }
@@ -594,6 +624,33 @@ stop_session() { # only the opencode session this spawn created; never changes s
   wait_dead "$dpid"
   pkill -P "$dwd" 2>/dev/null; kill "$dwd" 2>/dev/null; wait_dead "$dwd"
   dpid=""; dwd=""; return 0; }
+# save this worker's numbers before an opencode session is deleted; a missing python3, a failed
+# snapshot or a hung call must never change spawn's exit code or hold it more than a few seconds
+snap_usage() { local args cap rc deadline
+  [ "$usage_on" = 1 ] || return 0
+  [ -z "${DEVKIT_DRYRUN:-}" ] || return 0
+  [ "$ran" = 1 ] && [ "$snapped" = 0 ] || return 0
+  snapped=1; snap_ok=0
+  case $cli in claude|opencode|codex) ;; *) return 0;; esac
+  [ -x "$here/usage" ] || return 0
+  args=(snap "$task" "$id" "$cli")
+  [ "$cli" != opencode ] || args+=("$sid")
+  cap=3; [ "$cli" != opencode ] || cap=7 # opencode export has 5s; give it time to fail cleanly before this cap
+  set -m
+  DEVKIT_DIR=$H "$here/usage" "${args[@]}" >/dev/null 2>&1 &
+  snap_pid=$!
+  set +m
+  # wall clock, not a sleep count: under load each sleep forks and overshoots, so a count stretched the cap
+  # SECONDS ticks on second boundaries, so the snapshot is cut after at least cap-1 and at most cap seconds
+  deadline=$((10#$SECONDS + cap))
+  while kill -0 "$snap_pid" 2>/dev/null && [ "$SECONDS" -lt "$deadline" ]; do
+    sleep 0.1 # sleep-ok: bounded wait for the usage snapshot
+  done
+  rc=0
+  if kill -0 "$snap_pid" 2>/dev/null; then reap_snapshot; rc=1
+  else wait "$snap_pid" 2>/dev/null; rc=$?; snap_pid=; fi
+  if [ "$rc" -eq 0 ] && [ -s "$T/run/$id.usage" ]; then snap_ok=1; fi
+}
 # a kept view records the backend that opened it, so --close-views can dispatch; the launcher holds
 # the worker env and must not outlive the run's view
 record_view() { echo "$vtab" > "$T/run/$id.tab"; echo "$VIEW_BE" > "$T/run/$id.be"; [ "$VIEW_BE" != rex ] || echo "${REX_SESSION:-}" > "$T/run/$id.sess"; }
@@ -608,11 +665,12 @@ view_signal() ( umask 077
     "$(printf '%s' "${2:-}" | tr '\n\t' '  ' | tr -d '\000-\010\013-\037\177' | cut -c1-400)" \
     >> "$T/view.log" ) 2>/dev/null || true
 # any exit, signals included, must not leave an orphan worker, an open tab or a held slot
-wpid=""; guard=""; vtab=""; vpane=""; vdone=0; idone=0; istarted=0; vhow=failed; vstate_prev=; vsig_n=0
+wpid=""; guard=""; vtab=""; vpane=""; vdone=0; idone=0; istarted=0; vhow=failed; vstate_prev=; vsig_n=0; wtlock=; ran=0; snapped=0; snap_pid=""; finalized=0; sess_done=0; snap_ok=0
 cleanup() { local rc=$? c
   trap - EXIT
   trap ':' TERM INT HUP # never let a second signal abort cleanup; keep the first signal's exit code
   reap_delete # a signal that landed in stop_session left its delete running
+  reap_snapshot # a signal while the usage snapshot ran must not leave it behind
   if [ -n "$wpid" ] && kill -0 "$wpid" 2>/dev/null; then # interrupted while the worker ran
     [ -z "$guard" ] || { pkill -P "$guard" 2>/dev/null; kill "$guard" 2>/dev/null; }
     kill -TERM -- "-$wpid" 2>/dev/null; kill -TERM "$wpid" 2>/dev/null; sleep 1
@@ -620,21 +678,25 @@ cleanup() { local rc=$? c
     "$here/ledger" -t "$task" spawn "$id killed" "interrupted (exit $rc)" "$hf" killed 2>/dev/null || true
     view_signal view-fail "reason=interrupted (exit $rc)"; vhow=killed
     echo "killed $rc $(date +%s)" > "$st"
+    snap_usage
   fi
-  if [ "$imode" = 1 ] && [ "$istarted" = 1 ] && [ "$idone" != 1 ]; then # before the tab exists an early exit keeps its real status
+  if [ "$finalized" = 0 ] && [ "$imode" = 1 ] && [ "$istarted" = 1 ] && [ "$idone" != 1 ]; then # before the tab exists an early exit keeps its real status
     if [ -n "$vpane" ] && [ ! -s "$hf" ]; then { echo "# $id (auto-generated)"; echo "status: killed (exit $rc), no handoff written. Last output:"; view_read "$vpane" 20 "$log" | strip_ctl; } > "$hf"; fi
     view_notify "$id killed" "$cli $shape: $hf" request
     "$here/ledger" -t "$task" spawn "$id killed" "interrupted (exit $rc)" "$hf" killed 2>/dev/null || true
     view_signal view-fail "reason=interrupted (exit $rc)"; vhow=killed
     echo "killed $rc $(date +%s)" > "$st"
+    snap_usage
     stop_session
   fi
+  if [ "$finalized" = 1 ] && [ "$imode" = 1 ] && [ "$istarted" = 1 ]; then stop_session; fi
   declare -F iso_check >/dev/null && iso_check # killed and interrupted runs are compared here too; it exists only once the worktree run begins
   if [ "$view" = 1 ] && [ "$vdone" != 1 ] && [ -n "$vtab" ]; then # the tab is closed or recorded on every path
     if [ -n "${DEVKIT_VIEW_KEEP:-}" ]; then record_view; view_signal view-close "window=$vtab how=kept"
     else view_close "$vtab"; view_signal view-close "window=$vtab how=$vhow"; fi
   fi
   drop_launch # the launcher holds worker env: no exit path keeps it (a hard kill runs no trap)
+  wt_lock_release
   [ -z "$slot" ] || rm -rf "$slot"
   # $idclaim covers a signal between mkdir and the pid write; the pid check covers a lost variable
   c=$T/run/$id.claim; if [ -n "$idclaim" ] || [ "$(cat "$c/pid" 2>/dev/null)" = "$$" ]; then rm -rf "$c"; fi
@@ -661,6 +723,18 @@ until claim; do # a nested spawn must not wait on slots its own parents hold, or
   sleep 1; waited=$((waited+1)) # pitfall-ok: decimal-arith internal counter
 done
 
+# serialize git worktree add across spawns and desks with the shared worktree lock (bin/wtlock, sourced above)
+wt_add_locked() { # $1=workdir $2=branch; lock held across one retry
+  local l ok=0 attempt=0
+  l=$(wt_lock_path "$root") || return 1
+  wt_lock_acquire "$l" || return 1
+  while [ "$attempt" -lt 2 ]; do
+    if git worktree add -q "$1" -b "$2" 2>/dev/null || git worktree add -q "$1" "$2" 2>/dev/null; then ok=1; break; fi
+    attempt=$((10#$attempt + 1))
+  done
+  wt_lock_release
+  [ "$ok" = 1 ]
+}
 wd=$root
 if [ $wt = 1 ]; then
   wd=$T/wt/$id; mkdir -p "$T/wt"; br="devkit/$task-$id"
@@ -673,13 +747,17 @@ if [ $wt = 1 ]; then
       exit 2
     fi
     git worktree remove --force "$wd" 2>/dev/null || rm -rf "$wd"
-    git worktree add -q "$wd" -b "$br" 2>/dev/null || git worktree add -q "$wd" "$br" || { echo "spawn: worktree failed" >&2; exit 1; }
+    wt_add_locked "$wd" "$br" || { echo "spawn: worktree failed" >&2; exit 1; }
     # the commit the lead started from; only a fresh worktree sets it, a respawn keeps the original
     [ "$lead" -eq 0 ] || git -C "$wd" rev-parse HEAD > "$T/run/$id.base" 2>/dev/null || true
   fi
 fi
 # who spawned this id: the accept guard's parent record (main has no DEVKIT_WORKER)
 echo "${DEVKIT_WORKER:-main}" > "$T/run/$id.parent" || echo "spawn: cannot write $T/run/$id.parent; no worker can accept $id" >&2
+rm -f "$T/run/$id.desk"
+if [ -n "${DEVKIT_DESK:-}" ]; then
+  printf '%s\n' "$DEVKIT_DESK" > "$T/run/$id.desk" || echo "spawn: cannot write $T/run/$id.desk" >&2
+fi
 # a start row outdates any earlier accept: a respawn is unreviewed even if it dies without its exit row
 if [ "$same_override" = 1 ]; then
   "$here/ledger" -t "$task" spawn "$id same-model-ok" "same-model review allowed: $same_ok" "${rev_ev# }" overridden 2>/dev/null || true
@@ -723,6 +801,7 @@ iso_check() { local nbr nhead nst nck newf hf_n n=0
 
 set_guard "$wd"
 if [ $imode = 1 ]; then build_ienv; build_icmd "$wd"; else build_cmd "$wd" "$(make_prompt "$(brieftext)")"; fi
+ran=1
 # a view tab tails the worker log and the pane is reported as an agent. Execution below is unchanged.
 vtab=""; vpane=""
 if [ $imode = 1 ]; then # the worker is the TUI in this tab; nothing tails a log
@@ -892,6 +971,8 @@ if ! "$here/ledger" -t "$task" spawn "$id $state" "cli=$cli shape=$shape" "$hf" 
   echo "spawn: cannot record the exit row for $id; not reporting done" >&2; state=failed
 fi
 echo "$state $rc $(date +%s)" > "$st"
+finalized=1
+snap_usage
 [ $state = done ] || { echo "spawn: $id $state (exit $rc); handoff $hf" >&2; tail -n 5 "$log" | strip_ctl >&2; }
 if [ $imode = 1 ]; then
   idone=1

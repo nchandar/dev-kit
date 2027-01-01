@@ -1,0 +1,91 @@
+# Shared worktree lock: one owner-named lock dir per repo, serializing git worktree add
+# across bin/spawn and bin/desk. Sourced by both, never run by itself.
+#   wt_lock_path <repo>        prints <git-common-dir>/devkit-worktree.lock
+#   wt_lock_acquire <lock dir> takes the lock (10s bound); a dead or reused owner is stolen atomically
+#   wt_lock_release            removes the lock only when this process still owns it
+wt_lock_path() {
+  local common
+  common=$(git -C "$1" rev-parse --git-common-dir 2>/dev/null) || return 1
+  case $common in /*) ;; *) common=$1/$common;; esac
+  common=$(cd "$common" 2>/dev/null && pwd -P) || return 1
+  printf '%s\n' "$common/devkit-worktree.lock"
+}
+wt_lock_owner_dead() { # <lock dir>: dead pid or reused pid (start time changed)
+  local p s
+  p=$(cat "$1/pid" 2>/dev/null) || return 1
+  [ -n "$p" ] || return 1
+  kill -0 "$p" 2>/dev/null || return 0
+  s=$(cat "$1/start" 2>/dev/null) || return 1
+  [ -n "$s" ] && [ "$(LC_ALL=C TZ=UTC ps -o lstart= -p "$p" 2>/dev/null)" != "$s" ]
+}
+wt_lock_write() { # <lock dir>: stamp this process as owner; sets wtlock
+  local l=$1 st
+  st=${self:-$(LC_ALL=C TZ=UTC ps -o lstart= -p $$ 2>/dev/null)}
+  { printf '%s\n' "$$" > "$l/pid" && { [ -z "$st" ] || printf '%s\n' "$st" > "$l/start"; }; } 2>/dev/null || { rm -rf -- "$l"; return 1; }
+  wtlock=$l
+}
+wt_lock_me() { # owner stamp for a short-lived guard
+  local st
+  st=${self:-$(LC_ALL=C TZ=UTC ps -o lstart= -p $$ 2>/dev/null)}
+  printf '%s %s' "$$" "$st"
+}
+wt_lock_guard_take() { # <guard link> <owner string>: serialize stealing without displacing a live owner
+  local g=$1 me=$2 tries=0 own opid ost
+  while [ "$tries" -lt 50 ]; do
+    if ln -s "$me" "$g" 2>/dev/null; then return 0; fi
+    own=$(readlink "$g" 2>/dev/null) || own=
+    if [ -n "$own" ]; then
+      opid=${own%% *}; ost=${own#* }
+      if [ "$(readlink "$g" 2>/dev/null)" = "$own" ]; then
+        if ! kill -0 "$opid" 2>/dev/null; then rm -f -- "$g" 2>/dev/null
+        elif [ -n "$ost" ] && [ "$(LC_ALL=C TZ=UTC ps -o lstart= -p "$opid" 2>/dev/null)" != "$ost" ]; then rm -f -- "$g" 2>/dev/null
+        fi
+      fi
+    elif [ -e "$g" ] || [ -L "$g" ]; then rm -rf -- "$g" 2>/dev/null
+    fi
+    tries=$((10#$tries + 1))
+    sleep 0.01 # sleep-ok: bounded steal-guard retry (0.5s)
+  done
+  return 1
+}
+wt_lock_guard_drop() { # <guard link> <owner string>
+  local g=$1 me=$2
+  [ "$(readlink "$g" 2>/dev/null)" = "$me" ] && rm -f -- "$g" 2>/dev/null
+  return 0
+}
+wt_lock_try() { # <lock dir> <tries>: mkdir, else steal a dead, reused or long-empty owner atomically under a guard
+  local l=$1 tries=$2 p g me rc
+  if mkdir "$l" 2>/dev/null; then wt_lock_write "$l"; return $?; fi
+  p=$(cat "$l/pid" 2>/dev/null) || p=
+  if [ -n "$p" ]; then wt_lock_owner_dead "$l" || return 1
+  elif [ "$tries" -ge 20 ]; then :
+  else return 1; fi
+  g=$l.guard
+  me=$(wt_lock_me)
+  wt_lock_guard_take "$g" "$me" || return 1
+  # a fresh owner may have taken the lock while we looked; judge the current owner again under the guard
+  p=$(cat "$l/pid" 2>/dev/null) || p=
+  if [ -n "$p" ]; then
+    if ! wt_lock_owner_dead "$l"; then wt_lock_guard_drop "$g" "$me"; return 1; fi
+  elif [ -d "$l" ] && [ "$tries" -lt 20 ]; then
+    wt_lock_guard_drop "$g" "$me"; return 1
+  fi
+  rm -rf -- "$l"
+  if mkdir "$l" 2>/dev/null; then wt_lock_write "$l"; rc=$?; else rc=1; fi
+  wt_lock_guard_drop "$g" "$me"
+  return $rc
+}
+wt_lock_acquire() { # <lock dir>
+  local l=$1 tries=0
+  until wt_lock_try "$l" "$tries"; do
+    tries=$((10#$tries + 1))
+    [ "$tries" -lt 100 ] || return 1
+    sleep 0.1 # sleep-ok: bounded worktree lock retry, 10s total
+  done
+}
+wt_lock_release() { # release the lock this process holds; safe when nothing is held
+  local l=${wtlock:-}
+  [ -n "$l" ] || return 0
+  if [ "$(cat "$l/pid" 2>/dev/null)" = "$$" ]; then rm -rf -- "$l"; fi
+  wtlock=
+}

@@ -1,17 +1,37 @@
 # View backend: herdr. Sourced by bin/view; every herdr call in the view driver lives here.
 
+view_herdr_agent_name() { # <id>: herdr names are unique per server and at most 32 chars; desk names cannot contain _
+  local n=$1 s
+  if [ -n "${DEVKIT_DESK:-}" ]; then
+    n="${DEVKIT_DESK}_$1"
+    if [ ${#n} -gt 32 ]; then # keep the prefix and a checksum of the full name so long names stay distinct
+      s=$(printf '%s' "$n" | cksum | cut -d' ' -f1)
+      n="${n:0:23}-$(printf '%s' "$s" | tail -c 8)"
+    fi
+  fi
+  printf '%s' "$n"
+}
+
+view_herdr_q() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+# the path spawn pinned (VIEW_OPENCODE_BIN), else the first opencode on PATH, else the bare name
+view_herdr_opencode() { local b=${VIEW_OPENCODE_BIN:-}; [ -n "$b" ] || b=$(command -v opencode 2>/dev/null) || b=; [ -n "$b" ] || b=opencode; printf '%s\n' "$b"; }
+
 view_herdr_open() { # <id> <cli> <shape> <cwd> <tui|tail> <log> <sid> <title> [env pair...]
-  local id=$1 cli=$2 shape=$3 cwd=$4 mode=$5 log=$6 sid=$7 title=$8 out attach watch
+  local id=$1 cli=$2 shape=$3 cwd=$4 mode=$5 log=$6 sid=$7 title=$8 out attach watch oc_bin
   shift 8
   vtab= vpane= VIEW_ERR=
   if [ -n "${DEVKIT_DRYRUN:-}" ]; then # the plan, not a call
-    local -a plan=(tab create --label "$id · $cli · $shape" --cwd "$cwd" --no-focus)
+    local -a plan=(tab create)
+    [ -z "${HERDR_WORKSPACE_ID:-}" ] || plan+=(--workspace "$HERDR_WORKSPACE_ID")
+    plan+=(--label "$id · $cli · $shape" --cwd "$cwd" --no-focus)
     [ "$mode" != tui ] || plan+=("$@")
     printf '%s ' "${plan[@]}"; echo
     return 0
   fi
-  if [ "$mode" = tui ]; then out=$(herdr tab create --label "$id · $cli · $shape" --cwd "$cwd" --no-focus "$@" 2>&1)
-  else out=$(herdr tab create --label "$id · $cli · $shape" --cwd "$cwd" --no-focus 2>/dev/null); fi
+  local -a ws=()
+  [ -z "${HERDR_WORKSPACE_ID:-}" ] || ws=(--workspace "$HERDR_WORKSPACE_ID")
+  if [ "$mode" = tui ]; then out=$(herdr tab create ${ws[@]+"${ws[@]}"} --label "$id · $cli · $shape" --cwd "$cwd" --no-focus "$@" 2>&1)
+  else out=$(herdr tab create ${ws[@]+"${ws[@]}"} --label "$id · $cli · $shape" --cwd "$cwd" --no-focus 2>/dev/null); fi
   vtab=$(printf '%s' "$out" | grep -o '"tab_id":"[^"]*"' | head -1 | cut -d'"' -f4)
   vpane=$(printf '%s' "$out" | grep -o '"pane_id":"[^"]*"' | head -1 | cut -d'"' -f4)
   VIEW_ERR=$(herror "$out")
@@ -20,7 +40,8 @@ view_herdr_open() { # <id> <cli> <shape> <cwd> <tui|tail> <log> <sid> <title> [e
   # tail: the pane follows the worker log and is reported as an agent; opencode attaches to its live session
   attach=
   if [ "$cli" = opencode ]; then
-    attach="for i in \$(seq 1 60); do opencode session list 2>/dev/null | grep -q '^$sid' && exec opencode -s '$sid'; sleep 0.5; done; exec tail -n +1 -f '$log'"
+    oc_bin=$(view_herdr_opencode)
+    attach="for i in \$(seq 1 60); do $(view_herdr_q "$oc_bin") session list 2>/dev/null | grep -q $(view_herdr_q "^$sid") && exec $(view_herdr_q "$oc_bin") -s $(view_herdr_q "$sid"); sleep 0.5; done; exec tail -n +1 -f $(view_herdr_q "$log")"
   fi
   # the pane watches the spawn pid itself: a hard kill runs no EXIT trap, so it closes its own tab once the spawner is gone
   if [ -n "$attach" ]; then
@@ -34,22 +55,26 @@ view_herdr_open() { # <id> <cli> <shape> <cwd> <tui|tail> <log> <sid> <title> [e
 }
 
 view_herdr_start() { # <id> <cli> <pane> [args...]
-  local id=$1 cli=$2 pane=$3
+  local id=$1 cli=$2 pane=$3 name
   shift 3
-  if [ -n "${DEVKIT_DRYRUN:-}" ]; then printf 'agent start %s --kind %s --pane %s -- ' "$id" "$cli" "$pane"; printf '%s ' "$@"; echo; return 0; fi
-  herdr agent start "$id" --kind "$cli" --pane "$pane" -- "$@"
+  name=$(view_herdr_agent_name "$id")
+  if [ -n "${DEVKIT_DRYRUN:-}" ]; then printf 'agent start %s --kind %s --pane %s -- ' "$name" "$cli" "$pane"; printf '%s ' "$@"; echo; return 0; fi
+  herdr agent start "$name" --kind "$cli" --pane "$pane" -- "$@"
 }
 
 view_herdr_prompt() { # <id> <text>
-  if [ -n "${DEVKIT_DRYRUN:-}" ]; then printf 'agent prompt %s %s\n' "$1" "$2"; return 0; fi
-  herdr agent prompt "$1" "$2"
+  local name
+  name=$(view_herdr_agent_name "$1")
+  if [ -n "${DEVKIT_DRYRUN:-}" ]; then printf 'agent prompt %s %s\n' "$name" "$2"; return 0; fi
+  herdr agent prompt "$name" "$2"
 }
 
 view_herdr_state() { # <id> <pane>: the agent's own status word (rc is the call's own); with
   # <id> <pane> <cli> <state> <message> it publishes that state to the panel instead
-  local out
-  if [ $# -ge 5 ]; then herdr pane report-agent --source dev-kit --agent "$3" --state "$4" --message "$1: $5" "$2" >/dev/null 2>&1; return 0; fi
-  out=$(herdr agent get "$1" 2>/dev/null) || return 1
+  local out id
+  id=$(view_herdr_agent_name "$1")
+  if [ $# -ge 5 ]; then herdr pane report-agent --source dev-kit --agent "$3" --state "$4" --message "$id: $5" "$2" >/dev/null 2>&1; return 0; fi
+  out=$(herdr agent get "$id" 2>/dev/null) || return 1
   printf '%s' "$out" | sed -n 's/.*"agent_status":[[:space:]]*"\([^"]*\)".*/\1/p' | head -1
   return 0
 }
@@ -63,3 +88,121 @@ view_herdr_close() { herdr tab close "$1" >/dev/null 2>&1; } # <tab>
 view_herdr_notify() { herdr notification show "$1" --body "$2" --sound "$3" >/dev/null 2>&1; } # <title> <body> <sound>
 
 view_herdr_cache_state() { return 1; } # every herdr read goes to the server, as it always did
+
+view_herdr_ws_open() { # <name> <cwd> [K=V...]: a new workspace of its own, never focused
+  local name=$1 cwd=$2 out
+  shift 2
+  vws= vtab= vpane= VIEW_ERR=
+  local -a envs=()
+  while [ $# -gt 0 ]; do envs+=(--env "$1"); shift; done
+  out=$(herdr workspace create --label "$name" --cwd "$cwd" --no-focus ${envs[@]+"${envs[@]}"} 2>&1)
+  vws=$(printf '%s' "$out" | sed -n 's/.*"workspace_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)
+  vtab=$(printf '%s' "$out" | sed -n 's/.*"tab_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)
+  vpane=$(printf '%s' "$out" | sed -n 's/.*"pane_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)
+  if [ -z "$vws" ]; then
+    VIEW_ERR=$(herror "$out"); VIEW_ERR="${VIEW_ERR:+$VIEW_ERR; }herdr answered but gave no workspace"; return 1
+  fi
+  if [ -z "$vpane" ]; then
+    VIEW_ERR=$(herror "$out"); VIEW_ERR="${VIEW_ERR:+$VIEW_ERR; }herdr answered but gave no pane"; return 1
+  fi
+  return 0
+}
+
+view_herdr_ws_find() { # <name>: print the workspace id whose label is exactly <name>; rc 1 none, 2 could not check
+  local name=${1:-} out
+  [ -n "$name" ] || return 1
+  out=$(herdr workspace list 2>/dev/null) || return 2
+  printf '%s' "$out" | perl -MJSON::PP -e '
+    local $/; my $d = eval { JSON::PP->new->utf8->decode(<STDIN>) }; exit 2 unless defined $d;
+    exit 2 unless ref($d) eq "HASH" || ref($d) eq "ARRAY";
+    my $name = shift; my $found = "";
+    my $walk; $walk = sub { my ($o) = @_;
+      if (ref($o) eq "HASH") {
+        if (defined $o->{label} && !ref($o->{label}) && $o->{label} eq $name && defined $o->{workspace_id} && !ref($o->{workspace_id})) { $found = $o->{workspace_id}; return; }
+        for my $v (values %$o) { $walk->($v); return if length $found; }
+      } elsif (ref($o) eq "ARRAY") { for my $v (@$o) { $walk->($v); return if length $found; } }
+    };
+    $walk->($d); exit 1 unless length $found; print "$found\n";' "$name"
+}
+view_herdr_ws_owns() { # <ws> <name>: rc 0 owned, 1 checked not owned or gone, 2 could not check; label is the proof
+  local ws=${1:-} name=${2:-} out
+  [ -n "$ws" ] && [ -n "$name" ] || return 1
+  if out=$(herdr workspace get "$ws" 2>/dev/null); then
+    printf '%s' "$out" | perl -MJSON::PP -e '
+      local $/; my $d = eval { JSON::PP->new->utf8->decode(<STDIN>) }; exit 2 unless defined $d;
+      my $name = shift;
+      my $walk; $walk = sub { my ($o) = @_;
+        if (ref($o) eq "HASH") {
+          if (defined $o->{label} && !ref($o->{label})) { exit($o->{label} eq $name ? 0 : 1); }
+          for my $v (values %$o) { $walk->($v); }
+        } elsif (ref($o) eq "ARRAY") { for my $v (@$o) { $walk->($v); } }
+      };
+      $walk->($d); exit 2;' "$name" 2>/dev/null
+    return $?
+  fi
+  # get failed: the list separates a gone workspace (checked, not owned) from a backend that cannot be checked
+  out=$(herdr workspace list 2>/dev/null) || return 2
+  printf '%s' "$out" | perl -MJSON::PP -e '
+    local $/; my $d = eval { JSON::PP->new->utf8->decode(<STDIN>) }; exit 2 unless defined $d;
+    exit 2 unless ref($d) eq "HASH" || ref($d) eq "ARRAY";
+    my ($ws, $name) = @ARGV; my $found = 0;
+    my $walk; $walk = sub { my ($o) = @_;
+      if (ref($o) eq "HASH") {
+        if (defined $o->{workspace_id} && !ref($o->{workspace_id}) && $o->{workspace_id} eq $ws) {
+          $found = 1;
+          exit(defined $o->{label} && !ref($o->{label}) && $o->{label} eq $name ? 0 : 1);
+        }
+        for my $v (values %$o) { $walk->($v); return if $found; }
+      } elsif (ref($o) eq "ARRAY") { for my $v (@$o) { $walk->($v); return if $found; } }
+    };
+    $walk->($d); exit 1;' "$ws" "$name" 2>/dev/null
+}
+
+view_herdr_ws_close() { # <ws>
+  [ -n "${1:-}" ] || return 1
+  herdr workspace close "$1" >/dev/null 2>&1
+}
+
+view_herdr_question() { # <name> <pane>: the question of the AskUserQuestion dialog at the bottom of the screen, else nothing
+  local out st
+  out=$(herdr agent get "$1" 2>/dev/null) || return 0
+  st=$(printf '%s' "$out" | sed -n 's/.*"agent_status":[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)
+  [ "$st" != working ] || return 0 # herdr can report an open dialog as idle
+  out=$(herdr pane read --source recent-unwrapped --lines 80 "$2" 2>/dev/null) || return 0
+  printf '%s\n' "$out" | awk '
+    function trim(s) { gsub(/^[[:space:]]+|[[:space:]]+$/, "", s); return s }
+    function isrule(s) { s = trim(s); return length(s) >= 3 && s !~ /[A-Za-z0-9]/ }
+    function isopt(s) { s = trim(s); sub(/^[^0-9]*/, "", s); return s ~ /^[0-9]+\.[[:space:]]/ }
+    { line[NR] = $0 }
+    END {
+      foot = 0
+      seen = 0
+      for (i = NR; i >= 1 && seen < 3; i--) { # the footer is near the bottom while the dialog is open
+        if (trim(line[i]) == "") continue
+        seen++
+        if (tolower(line[i]) ~ /enter to select/ && tolower(line[i]) ~ /esc to cancel/) { foot = i; break }
+      }
+      if (!foot) exit
+      start = 0
+      for (i = foot - 1; i >= 1; i--) {
+        if (!isrule(line[i])) continue
+        j = i + 1
+        while (j < foot && trim(line[j]) == "") j++
+        if (j < foot && !isopt(line[j])) { start = i; break }
+      }
+      if (!start) exit
+      opt = 0
+      for (i = start + 1; i < foot; i++) if (isopt(line[i])) { opt = i; break }
+      if (!opt) exit
+      q = ""
+      for (i = start + 1; i < opt; i++) {
+        s = trim(line[i])
+        sub(/^│[[:space:]]*/, "", s)
+        if (s == "" || index(s, "Ask · ") == 1) continue
+        if (index(s, "→") > 0 && (index(s, "☐") > 0 || index(s, "✔") > 0)) continue
+        if (q != "") q = q " "
+        q = q s
+      }
+      if (q != "") print q
+    }'
+}

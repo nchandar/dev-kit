@@ -100,6 +100,7 @@ Tools live in `~/.agents/dev-kit/bin/`.
 | let agents work through an approved plan alone, bounded and local (off by default) | `always-on run\|status\|stop` |
 | compare speed before and after on a busy machine | `abba --base REF -- CMD` |
 | hand a task to another agent | `spawn --prompt "..." <id> codex` |
+| run a long-lived lead desk, or measure worker tokens and time (opt-in, `feature.usage`) | `desk open\|list\|close\|reopen`, `usage` ([guide](docs/desks.md)) |
 | check and fix my setup | `setup`, then `setup --apply` |
 | render a Mermaid chart | `chart-svg SRC.mmd OUT.svg` |
 | make an animated architecture diagram | `diagram [--gsap] SPEC.json OUT.html` (`diagram --example` prints a sample spec; `--gsap` only after the user approves a CDN) |
