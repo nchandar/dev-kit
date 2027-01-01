@@ -11,7 +11,7 @@ export DEVKIT_MODE=headless  # this suite pins the headless path; tests/spawn-in
 for i in 0 1 2 3 4 5 6 7 8 9; do unset "GIT_CONFIG_KEY_$i" "GIT_CONFIG_VALUE_$i"; done
 here=$(cd "$(dirname "$0")/.." && pwd); spawn="$here/bin/spawn"; ledger="$here/bin/ledger"; verify="$here/bin/verify"
 pass=0; fail=0
-ok() { if eval "$2"; then pass=$((pass+1)); echo "ok   $1"; else fail=$((fail+1)); echo "FAIL $1   [$2]"; fi; }
+ok() { if eval "$2"; then pass=$((pass+1)); echo "ok   $1"; else fail=$((fail+1)); echo "FAIL $1   [$2]"; [ -z "${3:-}" ] || echo "     $3"; fi; }
 # a verify-gate pass row for the current tree, the shape bin/verify writes (scratch repos cannot run the real gate);
 # bin/verify hands gate-row a per-run token, so the fixture plays verify's part with the same contract
 gate_pass() { local d f; d=$("$ledger" -t "$1" path) && f=$(mktemp) && printf 'test-token\n' > "$f" \
@@ -110,7 +110,7 @@ section() { # name fn
     DEVKIT_DIR="$base/.devkit"; export DEVKIT_DIR
     HERDR_LOG="$base/herdr.log"; export HERDR_LOG
     TA=$("$here/bin/ledger" start task-a x) && export DEVKIT_TASK=$TA && TD="$DEVKIT_DIR/tasks/$TA"
-    ok() { if eval "$2"; then sec_pass=$((sec_pass+1)); echo "ok   $1"; else sec_fail=$((sec_fail+1)); echo "FAIL $1   [$2]"; fi; }
+    ok() { if eval "$2"; then sec_pass=$((sec_pass+1)); echo "ok   $1"; else sec_fail=$((sec_fail+1)); echo "FAIL $1   [$2]"; [ -z "${3:-}" ] || echo "     $3"; fi; }
     if type "$2" >/dev/null 2>&1; then "$2"; else echo "FAIL section $name has no such section function"; sec_fail=1; fi
     echo "$sec_pass $sec_fail" > "$t/$1.cnt" ) > "$t/$1.log" 2>&1
 }
@@ -514,7 +514,9 @@ pyhang="$base/pyhang"; mkdir -p "$pyhang"; hangpid="$base/pyhang.pid"
 printf '#!/usr/bin/env bash\necho $$ > "%s"\nexec sleep 60\n' "$hangpid" > "$pyhang/python3"; chmod +x "$pyhang/python3" # sleep-ok: a fake hung python3, cut off by the cap under test
 s0=$(date +%s)
 USAGE_WID=uh PATH="$pyhang:$clb:$PATH" "$spawn" uh claude "$t/brief.md" > "$base/uh.out" 2> "$base/uh.err"; rc=$?; el=$(( $(date +%s)-s0 ))
-ok "usage: a hung snapshot is cut off within a few seconds and keeps done" '[ $rc -eq 0 ] && grep -q "^done" $TD/run/uh.status && [ "$el" -le 8 ] && [ -s "$hangpid" ] && ! kill -0 "$(cat "$hangpid")" 2>/dev/null'
+hpid=$(cat "$hangpid" 2>/dev/null); halive=no; if [ -n "$hpid" ] && kill -0 "$hpid" 2>/dev/null; then halive=yes; fi
+hst=$(cat "$TD/run/uh.status" 2>/dev/null)
+ok "usage: a hung snapshot is cut off within a few seconds and keeps done" '[ $rc -eq 0 ] && grep -q "^done" $TD/run/uh.status && [ "$el" -le 8 ] && [ -s "$hangpid" ] && ! kill -0 "$(cat "$hangpid")" 2>/dev/null' "rc=$rc status=${hst:-missing} el=${el}s hangpid=${hpid:-missing} alive=$halive"
 
 pydry="$base/pydry"; mkdir -p "$pydry"
 printf '#!/usr/bin/env bash\necho called >> "$PY_DRY_LOG"\nexit\n' > "$pydry/python3"; chmod +x "$pydry/python3"
