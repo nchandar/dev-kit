@@ -4,7 +4,7 @@
 # their logs merge in a fixed order below, so the output and the passed/failed count stay deterministic.
 # Usage: tests/spawn-interactive.test.sh
 set -u
-unset DEVKIT_DEPTH DEVKIT_MODEL DEVKIT_SAFE DEVKIT_DRYRUN DEVKIT_MAX_WORKERS DEVKIT_MAX_DEPTH DEVKIT_CHILD_WAIT DEVKIT_TIMEOUT DEVKIT_VIEW DEVKIT_VIEW_KEEP DEVKIT_VIEW_NOTIFY DEVKIT_MODE DEVKIT_POLL DEVKIT_GRACE DEVKIT_IDLE_WAIT DEVKIT_SETTINGS GIT_CONFIG_COUNT
+unset DEVKIT_DEPTH DEVKIT_MODEL DEVKIT_SAFE DEVKIT_DRYRUN DEVKIT_MAX_WORKERS DEVKIT_MAX_DEPTH DEVKIT_CHILD_WAIT DEVKIT_TIMEOUT DEVKIT_VIEW DEVKIT_VIEW_KEEP DEVKIT_VIEW_NOTIFY DEVKIT_MODE DEVKIT_POLL DEVKIT_GRACE DEVKIT_IDLE_WAIT DEVKIT_SETTINGS GIT_CONFIG_COUNT DEVKIT_DESK DEVKIT_DESK_HOME
 unset CLAUDE_CODE_SESSION_ID  # a developer's real session pointer must not leak into scratch repos
 for i in 0 1 2 3 4 5 6 7 8 9; do unset "GIT_CONFIG_KEY_$i" "GIT_CONFIG_VALUE_$i"; done
 here=$(cd "$(dirname "$0")/.." && pwd); spawn="$here/bin/spawn"
@@ -15,6 +15,7 @@ feature.always-on = off
 feature.always-on.limit = 0
 feature.speed-gate = off
 feature.lean = off
+feature.usage = on
 view = herdr
 K
 export DEVKIT_SETTINGS="$t/kit.conf"
@@ -73,14 +74,16 @@ for c in claude codex opencode; do
 #!/usr/bin/env bash
 echo "$(basename "$0") $*" >> "$HERDR_LOG.cli"
 case "$1 $2" in
-  "session delete") [ -z "${STUB_DEL_TS:-}" ] || perl -MTime::HiRes=time -e 'printf "%d\n", time*1000' >> "$STUB_DEL_TS"; echo "session delete $3" >> "$HERDR_LOG"; [ -z "${STUB_STOP_UNIQ:-}" ] || { trap "" TERM; exec sleep 997; }; [ -z "${STUB_STOP_IGNORE:-}" ] || { trap "" TERM; exec sleep 60; }; [ -z "${STUB_STOP_HANG:-}" ] || exec sleep 60; [ -z "${STUB_DEL_TS:-}" ] || perl -MTime::HiRes=time -e 'printf "%d\n", time*1000' >> "$STUB_DEL_TS"; exit "${STUB_STOP_RC:-0}";; # sleep-ok: a hung delete the spawn must cut off
+  "session delete") printf '%s\n' "$0" >> "$HERDR_LOG.bin"; [ -z "${STUB_DEL_TS:-}" ] || perl -MTime::HiRes=time -e 'printf "%d\n", time*1000' >> "$STUB_DEL_TS"; echo "session delete $3" >> "$HERDR_LOG"; [ -z "${STUB_STOP_UNIQ:-}" ] || { trap "" TERM; exec sleep 997; }; [ -z "${STUB_STOP_IGNORE:-}" ] || { trap "" TERM; exec sleep 60; }; [ -z "${STUB_STOP_HANG:-}" ] || exec sleep 60; [ -z "${STUB_DEL_TS:-}" ] || perl -MTime::HiRes=time -e 'printf "%d\n", time*1000' >> "$STUB_DEL_TS"; exit "${STUB_STOP_RC:-0}";; # sleep-ok: a hung delete the spawn must cut off
+  "session export") echo "session export $3" >> "$HERDR_LOG"; [ -z "${STUB_EXPORT_FAIL:-}" ] || exit 1; [ -z "${STUB_EXPORT_SLEEP:-}" ] || sleep "$STUB_EXPORT_SLEEP" # sleep-ok: slow opencode export fixture
+    printf '%s\n' '{"info":{"model":{"id":"m","providerID":"p"},"tokens":{"input":40,"output":8,"cache":{"read":100,"write":10}}},"messages":[{"id":"m1","type":"assistant","tokens":{"input":40,"output":8,"cache":{"read":100,"write":10}}}]}';;
 esac
 hf=$(printf '%s\n' "$@" | sed -n 's/.*to this absolute path: \(.*\)$/\1/p' | head -1)
 [ -z "$hf" ] || printf 'headless handoff\n' > "$hf"
 S
   chmod +x "$hs/$c"
 done
-irun() { : > "$HERDR_LOG"; rm -f "$HERDR_LOG.dead"; ( export PATH="$hs:$PATH"; "$@" ); }
+irun() { : > "$HERDR_LOG"; : > "$HERDR_LOG.bin"; rm -f "$HERDR_LOG.dead"; ( export PATH="$hs:$PATH"; "$@" ); }
 # irun2 leaves the herdr log alone, so concurrent runs can share it
 irun2() { ( export PATH="$hs:$PATH"; "$@" ); }
 tailargs() { grep '^agent start' "$HERDR_LOG" | sed 's/^.* -- //'; }
@@ -111,7 +114,7 @@ STUB_DROP=0 irun "$spawn" c1 claude "$t/brief.md"; rc=$?
 ok "claude: interactive run succeeds and writes the handoff" '[ $rc -eq 0 ] && grep -q "^done" $TD/run/c1.status && [ -s $TD/handoffs/c1.md ]'
 tc=$(grep '^tab create' "$HERDR_LOG")
 ok "claude: tab create has cwd, label and no focus steal" 'echo "$tc" | grep -q -- "--cwd $tp" && echo "$tc" | grep -q -- "--label c1 · claude · ship" && echo "$tc" | grep -q -- "--no-focus"'
-ok "claude: tab create carries DEVKIT_DEPTH, TASK, DIR and WORKER" 'echo "$tc" | grep -q -- "--env DEVKIT_DEPTH=1" && echo "$tc" | grep -q -- "--env DEVKIT_TASK=$TA" && echo "$tc" | grep -q -- "--env DEVKIT_DIR=$DEVKIT_DIR" && echo "$tc" | grep -q -- "--env DEVKIT_WORKER=c1"'
+ok "claude: tab create carries DEVKIT_DEPTH, TASK, DIR and WORKER" 'echo "$tc" | grep -q -- "--env DEVKIT_DEPTH=1" && echo "$tc" | grep -q -- "--env DEVKIT_TASK=$TA" && echo "$tc" | grep -q -- "--env DEVKIT_DIR=$DEVKIT_DIR" && echo "$tc" | grep -q -- "--env DEVKIT_WORKER=c1" && ! echo "$tc" | grep -q -- "--env DEVKIT_DESK="'
 ok "claude: tab create turns on the task tools so the checklist panel exists"  'echo "$tc" | grep -q -- "--env CLAUDE_CODE_ENABLE_TODO_TOOLS=1"'
 ok "claude: tab create carries the push-guard pair" 'echo "$tc" | grep -q -- "--env GIT_CONFIG_KEY_0=remote.origin.pushurl" && echo "$tc" | grep -q -- "--env GIT_CONFIG_VALUE_0=/dev/null/push-blocked-by-dev-kit" && echo "$tc" | grep -q -- "--env GIT_CONFIG_COUNT=1"'
 ok "claude: agent start names the kind and pane" 'grep -q "^agent start c1 --kind claude --pane X:p9 " "$HERDR_LOG"'
@@ -121,6 +124,8 @@ ok "claude: the full prompt is a file, argv never carries the brief" '[ -s $TD/b
 ok "claude: one short prompt line points at the file" 'grep "^agent prompt" "$HERDR_LOG" | grep -q "agent prompt c1 Read $TD/briefs/c1.prompt and follow it"'
 ok "claude: handoff drop closes the tab, no notification" 'grep -q "tab close X:t9" "$HERDR_LOG" && ! grep -q "notification show" "$HERDR_LOG"'
 ok "claude: no log tail pane (the TUI is the view)" '! grep -q "pane run" "$HERDR_LOG"'
+DEVKIT_DESK=desk-alpha STUB_DROP=0 irun "$spawn" cdesk claude "$t/brief.md"; rc=$?
+ok "claude: DEVKIT_DESK is written to run/<id>.desk and passed in the tab env" '[ $rc -eq 0 ] && [ "$(cat $TD/run/cdesk.desk 2>/dev/null)" = desk-alpha ] && grep "^tab create" "$HERDR_LOG" | grep -q -- "--env DEVKIT_DESK=desk-alpha"'
 CLAUDE_CODE_TASK_LIST_ID=parent-list STUB_DROP=0 irun "$spawn" c2 claude "$t/brief.md"; rcl=$?
 tc2=$(grep '^tab create' "$HERDR_LOG")
 ok "claude: the worker gets its own task-list id, never the parent's" '[ "$rcl" -eq 0 ] && echo "$tc2" | grep -q -- "--env CLAUDE_CODE_TASK_LIST_ID=devkit-$TA-c2" && ! echo "$tc2" | grep -q -- "CLAUDE_CODE_TASK_LIST_ID=parent-list"'
@@ -222,8 +227,20 @@ ok "opencode: tail is --auto -s <session> with no run, -m or --standalone" 'a=" 
 ok "opencode: every flag in the interactive tail exists in the real opencode --help" 'realflags opencode'
 ok "opencode: without a model no config env is set" '! grep "^tab create" "$HERDR_LOG" | grep -q OPENCODE_CONFIG_CONTENT'
 ok "opencode: tab create still carries depth and the push guard" 'grep "^tab create" "$HERDR_LOG" | grep -q -- "--env DEVKIT_DEPTH=1" && grep "^tab create" "$HERDR_LOG" | grep -q -- "--env GIT_CONFIG_COUNT=1"'
-STUB_DROP=0 irun "$spawn" --model prov/m1 o2 opencode "$t/brief.md"
-ok "opencode: the model travels as OPENCODE_CONFIG_CONTENT in the tab env" 'grep "^tab create" "$HERDR_LOG" | grep -q -F -- "--env OPENCODE_CONFIG_CONTENT={\"model\":\"prov/m1\"}" && ! tailargs | grep -q "prov/m1"'
+rm -f "$HERDR_LOG.cli"
+STUB_DROP=0 irun "$spawn" --model prov/m1 o2 opencode "$t/brief.md"; rc=$?
+ok "opencode: --model runs the headless path in a tab (no TUI start)" '[ $rc -eq 0 ] && grep -q "^done" $TD/run/o2.status && grep -q "^tab create" "$HERDR_LOG" && ! grep -q "^agent start o2 " "$HERDR_LOG"'
+ok "opencode: the chosen model reaches opencode run -m" 'grep "^opencode run " "$HERDR_LOG.cli" | grep -q -- " --auto " && grep "^opencode run " "$HERDR_LOG.cli" | grep -q -- " -m prov/m1 "'
+ok "opencode: a model run sets no OPENCODE_CONFIG_CONTENT" '! grep "^tab create" "$HERDR_LOG" | grep -q OPENCODE_CONFIG_CONTENT'
+rm -f "$HERDR_LOG.cli"
+DEVKIT_MODE=interactive STUB_DROP=0 irun "$spawn" --model prov/m1 o4 opencode "$t/brief.md"; rc=$?
+ok "opencode: DEVKIT_MODE=interactive with a model still runs the headless path" '[ $rc -eq 0 ] && grep -q "^opencode run .* -m prov/m1 " "$HERDR_LOG.cli" && ! grep -q "^agent start o4" "$HERDR_LOG"'
+rm -f "$HERDR_LOG.cli"; STUB_DROP=0 STUB_EXPORT_SLEEP=4 irun "$spawn" osl opencode "$t/brief.md"; rc=$?
+sid_sl=$(tailargs | grep -o 'ses_[A-Za-z0-9_]*' | head -1)
+ok "opencode: a 4 s export still saves usage and deletes the session" '[ $rc -eq 0 ] && grep -q "^done" $TD/run/osl.status && [ -s $TD/run/osl.usage ] && grep -q "\"fresh_input\": 40" $TD/run/osl.usage && grep -q "^opencode session delete $sid_sl$" "$HERDR_LOG.cli"'
+rm -f "$HERDR_LOG.cli"; STUB_DROP=0 STUB_EXPORT_FAIL=1 irun "$spawn" osf opencode "$t/brief.md" 2>"$base/osf.err"; rc=$?
+sid_f=$(tailargs | grep -o 'ses_[A-Za-z0-9_]*' | head -1)
+ok "opencode: a failed export keeps the session and logs snapshot failed" '[ $rc -eq 0 ] && grep -q "^done" $TD/run/osf.status && ! grep -q "session delete" "$HERDR_LOG.cli" && grep -q "snapshot failed; opencode session $sid_f kept" $TD/handoffs/osf.log && grep -q "snapshot failed" "$base/osf.err"'
 DEVKIT_MODE=interactive DEVKIT_DRYRUN=1 irun "$spawn" o3 opencode "$t/brief.md" > "$base/o3.out"
 ok "opencode: dry-run prints the interactive plan" 'grep -q "^agent start o3 --kind opencode" "$base/o3.out"'
 }
@@ -233,6 +250,9 @@ sec_o2() {
 rm -f "$HERDR_LOG.cli"; STUB_DROP=0 irun "$spawn" od1 opencode "$t/brief.md"; rc=$?
 sid_d=$(tailargs | grep -o 'ses_[A-Za-z0-9_]*' | head -1)
 ok "opencode: a done run deletes its own session exactly once" '[ $rc -eq 0 ] && grep -q "^done" $TD/run/od1.status && echo "$sid_d" | grep -q "^ses_dk_" && [ "$(grep -c "^opencode session delete $sid_d$" "$HERDR_LOG.cli" 2>/dev/null)" -eq 1 ]'
+ok "opencode: session delete uses the resolved binary" '[ "$(grep -x "$hs/opencode" "$HERDR_LOG.bin" 2>/dev/null | wc -l | tr -d " ")" -eq 1 ]'
+ok "opencode: a done run saves usage numbers" '[ -s $TD/run/od1.usage ] && grep -q "\"fresh_input\": 40" $TD/run/od1.usage && grep -q "\"cache_read\": 100" $TD/run/od1.usage && grep -q "\"last_context\": 150" $TD/run/od1.usage'
+ok "opencode: the done usage snapshot runs before its session is deleted" '[ $(grep -n "^session export $sid_d$" "$HERDR_LOG" | head -1 | cut -d: -f1) -lt $(grep -n "^session delete $sid_d$" "$HERDR_LOG" | head -1 | cut -d: -f1) ]'
 rm -f "$HERDR_LOG.cli"; STUB_STOP_RC=1 STUB_DROP=0 irun "$spawn" od2 opencode "$t/brief.md"; rc=$?
 ok "opencode: a failing stop on a done run changes nothing" '[ $rc -eq 0 ] && grep -q "^done" $TD/run/od2.status && grep -q "^opencode session delete ses_" "$HERDR_LOG.cli"'
 rm -f "$HERDR_LOG.cli"; STUB_DROP=0 irun "$spawn" od3 claude "$t/brief.md"; rc=$?
@@ -247,8 +267,11 @@ rm -f "$HERDR_LOG.cli"; DEVKIT_TIMEOUT=1 irun "$spawn" ot1 opencode "$t/brief.md
 sid_t=$(grep "^agent start ot1 " "$HERDR_LOG" | grep -o 'ses_[A-Za-z0-9_]*' | head -1)
 ok "opencode: a timeout stops the session with 'opencode session delete <sid>'" '[ $rc -ne 0 ] && grep -q "^timeout" $TD/run/ot1.status && echo "$sid_t" | grep -q "^ses_dk_" && grep -q "^opencode session delete $sid_t$" "$HERDR_LOG.cli"'
 ok "opencode: the timeout stop runs before the tab closes" '[ $(grep -n "^session delete $sid_t$" "$HERDR_LOG" | head -1 | cut -d: -f1) -lt $(grep -n "tab close X:t9" "$HERDR_LOG" | head -1 | cut -d: -f1) ]'
+ok "opencode: a timed-out run snapshots usage before its session is deleted" '[ -s $TD/run/ot1.usage ] && grep -q "\"fresh_input\": 40" $TD/run/ot1.usage && [ $(grep -n "^session export $sid_t$" "$HERDR_LOG" | head -1 | cut -d: -f1) -lt $(grep -n "^session delete $sid_t$" "$HERDR_LOG" | head -1 | cut -d: -f1) ]'
 rm -f "$HERDR_LOG.cli"; STUB_GONE=1 irun "$spawn" og1 opencode "$t/brief.md" 2>/dev/null; rc=$?
+sid_g=$(grep "^agent start og1 " "$HERDR_LOG" | grep -o 'ses_[A-Za-z0-9_]*' | head -1)
 ok "opencode: a failed run also stops the session" '[ $rc -ne 0 ] && grep -q "^failed" $TD/run/og1.status && grep -q "^opencode session delete ses_" "$HERDR_LOG.cli"'
+ok "opencode: a failed run snapshots usage before its session is deleted" '[ -s $TD/run/og1.usage ] && grep -q "\"fresh_input\": 40" $TD/run/og1.usage && [ $(grep -n "^session export $sid_g$" "$HERDR_LOG" | head -1 | cut -d: -f1) -lt $(grep -n "^session delete $sid_g$" "$HERDR_LOG" | head -1 | cut -d: -f1) ]'
 rm -f "$HERDR_LOG.cli"; STUB_STOP_RC=1 DEVKIT_TIMEOUT=1 irun "$spawn" of1 opencode "$t/brief.md" 2>/dev/null; rc=$?
 ok "opencode: a failing stop command leaves the timeout outcome unchanged" '[ $rc -ne 0 ] && grep -q "^timeout" $TD/run/of1.status && grep -q "^opencode session delete " "$HERDR_LOG.cli" && grep -q "tab close X:t9" "$HERDR_LOG"'
 rm -f "$HERDR_LOG.cli"; s0=$SECONDS; STUB_STOP_HANG=1 DEVKIT_STOP_TIMEOUT=1 DEVKIT_TIMEOUT=1 irun "$spawn" oh1 opencode "$t/brief.md" 2>/dev/null; rc=$?; el=$((SECONDS-s0))
@@ -257,6 +280,12 @@ rm -f "$HERDR_LOG.cli"; s0=$SECONDS; STUB_STOP_HANG=1 DEVKIT_STOP_TIMEOUT=1 STUB
 ok "opencode: a hung session delete on a done run is cut off and the run stays done" '[ $rc -eq 0 ] && grep -q "^done" $TD/run/oh2.status && [ $el -lt 20 ]'
 rm -f "$HERDR_LOG.cli"; s0=$SECONDS; STUB_STOP_IGNORE=1 DEVKIT_STOP_TIMEOUT=1 DEVKIT_TIMEOUT=1 irun "$spawn" oh3 opencode "$t/brief.md" 2>/dev/null; rc=$?; el=$((SECONDS-s0))
 ok "opencode: a session delete that ignores TERM is KILLed, not waited on forever" '[ $rc -ne 0 ] && grep -q "^timeout" $TD/run/oh3.status && grep -q "tab close X:t9" "$HERDR_LOG" && [ $el -lt 20 ]'
+# usage off: no snapshot; the session is deleted as before the usage branch, even if an export would fail
+offkit="$base/kit-usage-off.conf"
+sed 's/^feature.usage = on$/feature.usage = off/' "$DEVKIT_SETTINGS" > "$offkit"
+rm -f "$HERDR_LOG.cli"; STUB_DROP=0 STUB_EXPORT_FAIL=1 DEVKIT_SETTINGS="$offkit" irun "$spawn" ouoff opencode "$t/brief.md" 2>/dev/null; rc=$?
+sid_uoff=$(tailargs | grep -o 'ses_[A-Za-z0-9_]*' | head -1)
+ok "usage off: a done opencode run skips the snapshot and still deletes its session" '[ $rc -eq 0 ] && grep -q "^done" $TD/run/ouoff.status && [ ! -e $TD/run/ouoff.usage ] && ! grep -q "^session export " "$HERDR_LOG" && grep -q "^opencode session delete $sid_uoff$" "$HERDR_LOG.cli"'
 }
 
 # --- opencode: signals during the stop, and timing
@@ -339,6 +368,10 @@ HERDR_DOWN=1 irun "$spawn" c5 claude "$t/brief.md" 2>/dev/null
 ok "gate: herdr down falls back to headless" '! grep -q "tab create" "$HERDR_LOG" && grep -q "^done" $TD/run/c5.status'
 HERDR_DOWN=1 DEVKIT_MODE=interactive irun "$spawn" c6 claude "$t/brief.md" 2>/dev/null; rc=$?
 ok "gate: DEVKIT_MODE=interactive without herdr exits 2" '[ $rc -eq 2 ]'
+rm -f "$HERDR_LOG.cli"
+DEVKIT_VIEW=off DEVKIT_MODE=interactive STUB_DROP=0 irun "$spawn" --model prov/m1 om1 opencode "$t/brief.md" 2>/dev/null; rc1=$?
+HERDR_DOWN=1 DEVKIT_MODE=interactive STUB_DROP=0 irun "$spawn" --model prov/m1 om2 opencode "$t/brief.md" 2>/dev/null; rc2=$?
+ok "gate: DEVKIT_MODE=interactive with opencode+model and no view exits 2, runs nothing" '[ "$rc1" -eq 2 ] && [ "$rc2" -eq 2 ] && [ ! -e "$HERDR_LOG.cli" ] && ! grep -q "tab create" "$HERDR_LOG"'
 # print-only entry points must never reach an interactive tail, whatever the cli or options
 for c in claude codex opencode; do
   STUB_DROP=0 DEVKIT_SAFE=1 irun "$spawn" --model m-x pf-$c $c "$t/brief.md"
@@ -420,6 +453,21 @@ grep -q "tab close X:t9" "$HERDR_LOG" && grep -q "^killed" $TD/run/i2.status && 
 ( export PATH="$hs:$PATH" DEVKIT_VIEW_KEEP=1; exec "$spawn" i3 claude "$t/brief.md" ) 2>/dev/null &
 sp=$!; waitlive "^agent prompt i3 " "$HERDR_LOG" "$sp"; kill -TERM $sp; wait $sp 2>/dev/null; waitfile "$TD/run/i3.tab" # poll until the kept tab is recorded
 ok "TERM with DEVKIT_VIEW_KEEP: tab kept and recorded" '! grep -q "tab close" "$HERDR_LOG" && [ -s $TD/run/i3.tab ]'
+# TERM during the post-done usage snapshot must keep done and reap the snapshot child (h2)
+pyh="$base/pyhang"; mkdir -p "$pyh"; hp="$base/pyhang.pid"
+cat > "$pyh/python3" <<'S'
+#!/usr/bin/env bash
+echo $$ > "$HANGPID"; exec sleep 60 # sleep-ok: fake hung usage snapshot, cut off by the signal path under test
+S
+chmod +x "$pyh/python3"
+( export PATH="$pyh:$hs:$PATH" HANGPID="$hp" STUB_DROP=0; exec "$spawn" ss1 claude "$t/brief.md" ) >/dev/null 2>&1 &
+sp=$!; n=0; while [ ! -s "$hp" ] && [ $n -lt 400 ]; do sleep 0.05; n=$((n+1)); done # sleep-ok: bounded poll until the usage snapshot is running
+st1=$(cat $TD/run/ss1.status 2>/dev/null); kill -TERM $sp 2>/dev/null; wait $sp 2>/dev/null; rc=$?
+st2=$(cat $TD/run/ss1.status 2>/dev/null)
+rows=$(grep -E $'\tspawn\tss1 (done|killed)\t' "$TD/ledger.tsv" 2>/dev/null | sed -E 's/.*\tspawn\tss1 ([a-z]+)\t.*/\1/' | tr '\n' ' ')
+alive=no; kill -0 "$(cat "$hp" 2>/dev/null)" 2>/dev/null && alive=yes
+[ "$alive" = no ] || kill -KILL "$(cat "$hp")" 2>/dev/null
+ok "TERM during the done usage snapshot keeps done, one done row, no snapshot child" '[ "$rc" -ne 0 ] && case "$st1" in done*) true;; *) false;; esac && case "$st2" in done*) true;; *) false;; esac && [ "$rows" = "done " ] && [ "$alive" = no ]'
 }
 
 # --- C: default selection. Interactive when herdr is up; headless only for herdr down, DEVKIT_MODE=headless, DEVKIT_VIEW=off or the fake cli
@@ -511,8 +559,9 @@ STUB_DROP=0 STUB_DRAFT=1 STUB_AGENT_UNKNOWN=1 DEVKIT_TIMEOUT=1 irun "$spawn" au1
 ok "an errored agent get counts as still working: a checklist-less handoff does not end the run" '[ $rc -ne 0 ] && grep -q "^timeout" $TD/run/au1.status'
 STUB_DROP=0 STUB_AGENT_UNKNOWN=1 STUB_GONE=1 irun "$spawn" au2 claude "$t/brief.md"; rc=$?
 ok "an errored agent get with the pane gone still finishes on the handoff" '[ $rc -eq 0 ] && grep -q "^done" $TD/run/au2.status'
+rm -f "$HERDR_LOG.cli"
 STUB_DROP=0 irun "$spawn" --model 'a"b\c' oq1 opencode "$t/brief.md"
-ok "opencode: a model with a quote and backslash is escaped in the config JSON" 'grep "^tab create" "$HERDR_LOG" | grep -q -F -- "--env OPENCODE_CONFIG_CONTENT={\"model\":\"a\\\"b\\\\c\"}"'
+ok "opencode: a model with a quote and backslash reaches opencode run -m verbatim" 'grep "^opencode run " "$HERDR_LOG.cli" | grep -qF -- "-m a\"b\\c " && ! grep "^tab create" "$HERDR_LOG" | grep -q OPENCODE_CONFIG_CONTENT'
 qd="$base/q\"d"; mkdir -p "$qd"
 ( export DEVKIT_DIR="$qd"; TQ=$("$here/bin/ledger" start qq x); export DEVKIT_TASK=$TQ; export PATH="$hs:$PATH" STUB_DROP=0; : > "$HERDR_LOG"
   "$spawn" --worktree --shape ship qw1 codex "$t/brief.md"; echo "$qd/tasks/$TQ" > "$base/qw1.td" )

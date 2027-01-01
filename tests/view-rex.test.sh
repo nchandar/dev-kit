@@ -46,6 +46,11 @@ cat > "$hs/osascript" <<'S'
 printf 'osascript %s\n' "$*" >> "$OLOG"
 S
 chmod +x "$hs/osascript"
+cat > "$hs/opencode" <<'S'
+#!/bin/sh
+:
+S
+chmod +x "$hs/opencode"
 cat > "$hs/fakecli" <<'S'
 #!/bin/sh
 printf '%s|%s|%s|%s\n' "$A" "$B" "$C" "$D" > "$OUT"
@@ -92,7 +97,14 @@ ok "rex open tail: the window closes by its own block when the spawn goes" 'grep
 : > "$VLOG"; DEVKIT_VIEW_KEEP=1 ox t2 fake ship /w tail /log/t2.log "" "x" >/dev/null
 ok "rex open tail: DEVKIT_VIEW_KEEP keeps it open"       '! grep -qE "block close|window close" "$VLOG"'
 : > "$VLOG"; ox t3 opencode ship /w tail /log/t3.log ses_x "x" >/dev/null
-ok "rex open tail: opencode attaches to its session, then falls back to the log" 'grep -q "exec opencode -s .ses_x." "$VLOG" && grep -q "exec tail -n +1 -f ./log/t3.log." "$VLOG"'
+ocl="$hs/opencode"; execpat="exec '$ocl' -s 'ses_x'"; listpat="'$ocl' session list"
+ok "rex open tail: opencode attaches with the resolved quoted path, then falls back to the log" 'grep -qF "$execpat" "$VLOG" && grep -qF "$listpat" "$VLOG" && grep -q "exec tail -n +1 -f ./log/t3.log." "$VLOG"'
+ocspace="$t/oc dir"; mkdir -p "$ocspace"; cp "$hs/opencode" "$ocspace/opencode"; chmod +x "$ocspace/opencode"
+spaced="$ocspace/opencode"; spaceexec="exec '$spaced' -s 'ses_q'"; spacelist="'$spaced' session list"
+: > "$VLOG"; ( export PATH="$ocspace:$hs:$PATH"; . "$here/bin/view-rex" || exit 99; . "$here/bin/view" || exit 99; VIEW_BE=rex; view_open ts opencode ship /w tail /log/ts.log ses_q "x" ) >/dev/null
+ok "rex open tail: a space in the opencode path stays one quoted word" 'grep -qF "$spaceexec" "$VLOG" && grep -qF "$spacelist" "$VLOG"'
+: > "$VLOG"; ( export VIEW_OPENCODE_BIN="$spaced" PATH="$hs:$PATH"; . "$here/bin/view-rex" || exit 99; . "$here/bin/view" || exit 99; VIEW_BE=rex; view_open tv opencode ship /w tail /log/tv.log ses_q "x" ) >/dev/null
+ok "rex open tail: a path resolved by spawn is used verbatim" 'grep -qF "$spaceexec" "$VLOG" && grep -qF "$spacelist" "$VLOG"'
 out=$( ( unset VIEW_RUN_DIR; ox t9 sh ship /w tail /log/t9.log "" "" ) )
 ok "rex open tail: needs no VIEW_RUN_DIR (no launcher)"  'echo "$out" | grep -q "^rc=0 tab=win1 pane=blk1 err=$"'
 

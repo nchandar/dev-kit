@@ -5,6 +5,8 @@
 
 # one value as a safe single-quoted shell word; no eval, so $(...) and quotes stay literal
 view_rex_q() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+# the path spawn pinned (VIEW_OPENCODE_BIN), else the first opencode on PATH, else the bare name
+view_rex_opencode() { local b=${VIEW_OPENCODE_BIN:-}; [ -n "$b" ] || b=$(command -v opencode 2>/dev/null) || b=; [ -n "$b" ] || b=opencode; printf '%s\n' "$b"; }
 
 view_rex_open() { # <id> <cli> <shape> <cwd> <tui|tail> <log> <sid> <title> [--env] <K=V>...
   local id=$1 cli=$2 shape=$3 cwd=$4 mode=$5 log=$6 sid=$7
@@ -37,7 +39,8 @@ view_rex_open() { # <id> <cli> <shape> <cwd> <tui|tail> <log> <sid> <title> [--e
     [ -z "${VIEW_RUN_DIR:-}" ] || rm -f -- "$launcher" "$launcher".tmp.*
     cmd=(sh -c 'for i in $(seq 1 600); do [ -f "$1" ] && [ ! -L "$1" ] && exec sh "$1"; sleep 0.1; done; exit 1' sh "$launcher")
   elif [ "$cli" = opencode ]; then # attach to the live session, else follow the log; close the window only if this spawn dies
-    attach="for i in \$(seq 1 60); do opencode session list 2>/dev/null | grep -q $(view_rex_q "^$sid") && exec opencode -s $(view_rex_q "$sid"); sleep 0.5; done; exec tail -n +1 -f $(view_rex_q "$log")"
+    local oc_bin; oc_bin=$(view_rex_opencode)
+    attach="for i in \$(seq 1 60); do $(view_rex_q "$oc_bin") session list 2>/dev/null | grep -q $(view_rex_q "^$sid") && exec $(view_rex_q "$oc_bin") -s $(view_rex_q "$sid"); sleep 0.5; done; exec tail -n +1 -f $(view_rex_q "$log")"
     # close the pane's own block (Rex sets REX_BLOCK inside it), never a label a later window may reuse
     closer="[ -n \"\$REX_BLOCK\" ] && rex --timeout 3s block close -s $(view_rex_q "${REX_SESSION:-}") \"\$REX_BLOCK\""
     watch="( while kill -0 $$ 2>/dev/null; do sleep 1; done; $closer >/dev/null 2>&1 ) >/dev/null 2>&1 & $attach"
@@ -73,7 +76,8 @@ view_rex_start() { # <id> <cli> <pane> [args...]: write the launcher the bootstr
   shift 3
   if [ -n "${DEVKIT_DRYRUN:-}" ]; then printf 'launch %s/%s.launch exec %s' "${VIEW_RUN_DIR:-}" "$id" "$cli"; printf ' %s' "$@"; echo; return 0; fi
   [ -n "${VIEW_RUN_DIR:-}" ] || return 1
-  cli_path=$(command -v "$cli" 2>/dev/null) || cli_path=$cli # the window's env is not spawn's: pin the binary we tested
+  if [ "$cli" = opencode ] && [ -n "${VIEW_OPENCODE_BIN:-}" ]; then cli_path=$VIEW_OPENCODE_BIN
+  else cli_path=$(command -v "$cli" 2>/dev/null) || cli_path=$cli; fi # the window's env is not spawn's: pin the binary we tested
   # a random name made by mktemp cannot be pre-planted as a symlink; the old pid-based name could
   tmp=$(umask 077; mktemp "$VIEW_RUN_DIR/$id.launch.tmp.XXXXXX") || return 1
   {
@@ -155,3 +159,144 @@ view_rex_notify() { # <title> <body> <sound>: Rex has no notifications; macOS os
 }
 
 view_rex_cache_state() { return 0; } # state and alive are already two rex calls per poll; a third read would break the cost bar
+
+# A workspace is a session of its own. Like view_rex_open, the initial window waits for
+# view_rex_start's launcher; unlike it, rex new creates the session instead of window new.
+view_rex_ws_open() { # <name> <cwd> [K=V...]
+  local name=${1:-} cwd=${2:-}
+  [ $# -ge 2 ] || { VIEW_ERR="view_ws_open needs <name> <cwd>"; return 1; }
+  shift 2
+  vws= vtab= vpane= VIEW_ERR= view_rex_block= view_rex_envs=
+  # the desk's inherited task/depth/worker must be unset, never "0"; REX_SESSION is stale in a new pane
+  view_rex_envs=$'unset DEVKIT_TASK DEVKIT_DEPTH DEVKIT_WORKER REX_SESSION\n'
+  local pair k
+  for pair in "$@"; do
+    case $pair in *=*) ;; *) VIEW_ERR="bad env pair without =: $pair"; return 1;; esac
+    k=${pair%%=*}
+    case $k in ''|[0-9]*|*[!A-Za-z0-9_]*) VIEW_ERR="bad env name: $k"; return 1;; esac
+    view_rex_envs="$view_rex_envs export $k=$(view_rex_q "${pair#*=}")"$'\n'
+  done
+  local launcher="${VIEW_RUN_DIR:-}/$name.launch"
+  local -a cmd
+  cmd=(sh -c 'for i in $(seq 1 600); do [ -f "$1" ] && [ ! -L "$1" ] && exec sh "$1"; sleep 0.1; done; exit 1' sh "$launcher")
+  if [ -n "${DEVKIT_DRYRUN:-}" ]; then
+    printf 'new %s -c %s --json -- ' "$name" "$cwd"
+    printf '%s ' "${cmd[@]}"; echo
+    return 0
+  fi
+  [ -n "$name" ] || { VIEW_ERR="workspace name is empty"; return 1; }
+  [ -n "${VIEW_RUN_DIR:-}" ] || { VIEW_ERR="VIEW_RUN_DIR is not set; no launcher path"; return 1; }
+  # a stale launcher must never run in the new window
+  rm -f -- "$launcher" "$launcher".tmp.*
+  local out
+  out=$(rex --timeout 3s new "$name" -c "$cwd" --json -- "${cmd[@]}" 2>&1)
+  local flat; flat=$(printf '%s' "$out" | tr '\n\r\t' '   ') # rex prints pretty JSON; parse it as one line
+  vws=$(printf '%s' "$flat" | sed -n 's/.*"session_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)
+  vtab=$(printf '%s' "$flat" | sed -n 's/.*"window_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)
+  vpane=$(printf '%s' "$flat" | sed -n 's/.*"block_ids"[[:space:]]*:[[:space:]]*\[[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)
+  VIEW_ERR=
+  [ -z "$vws" ] || { REX_SESSION=$vws; export REX_SESSION; }
+  if [ -n "$vws" ] && [ -n "$vpane" ]; then
+    view_rex_block=$vpane
+    # helpers started inside this desk resolve its own session from REX_BLOCK
+    view_rex_envs="${view_rex_envs}export REX_BLOCK=$(view_rex_q "$vpane")"$'\n'
+    return 0
+  fi
+  VIEW_ERR=$(herror "$out")
+  if [ -n "$vws" ]; then VIEW_ERR="${VIEW_ERR:+$VIEW_ERR; }rex answered but gave no block"
+  else VIEW_ERR="${VIEW_ERR:+$VIEW_ERR; }rex answered but gave no session"; fi
+  return 1
+}
+
+view_rex_ws_find() { # <name>: print the session id whose session label is exactly <name>; rc 1 none, 2 could not check
+  local name=${1:-} out
+  [ -n "$name" ] || return 1
+  out=$(rex --timeout 3s ls --json 2>/dev/null) || return 2
+  printf '%s' "$out" | perl -MJSON::PP -e '
+    local $/; my $d = eval { JSON::PP->new->utf8->decode(<STDIN>) }; exit 2 unless defined $d;
+    my $name = shift;
+    my @s;
+    if (ref($d) eq "ARRAY") { @s = @$d; }
+    elsif (ref($d) eq "HASH" && ref($d->{sessions}) eq "ARRAY") { @s = @{$d->{sessions}}; }
+    else { exit 2; }
+    for my $s (@s) { next unless ref($s) eq "HASH";
+      my $l = $s->{label}; next unless defined $l && !ref($l) && $l eq $name;
+      my $id = $s->{session_id} // $s->{id}; next unless defined $id && !ref($id) && length $id;
+      print "$id\n"; exit 0;
+    }
+    exit 1;' "$name"
+}
+view_rex_ws_owns() { # <ws> <name>: rc 0 owned, 1 checked not owned or gone, 2 could not check
+  local ws=${1:-} name=${2:-} out prc
+  [ -n "$ws" ] && [ -n "$name" ] || return 1
+  out=$(rex --timeout 3s session inspect "$ws" --json 2>/dev/null) || out=
+  if [ -n "$out" ]; then
+    printf '%s' "$out" | perl -MJSON::PP -e '
+      local $/; my $d = eval { JSON::PP->new->utf8->decode(<STDIN>) }; exit 2 unless defined $d;
+      exit 3 unless ref($d) eq "HASH";
+      my $s = ref($d->{session}) eq "HASH" ? $d->{session} : $d;
+      my $label;
+      if (exists $s->{label} && defined $s->{label} && !ref($s->{label})) { $label = $s->{label}; }
+      elsif (exists $d->{label} && defined $d->{label} && !ref($d->{label})) { $label = $d->{label}; }
+      exit 3 unless defined $label;
+      exit($label eq $ARGV[0] ? 0 : 1);' "$name" 2>/dev/null
+    prc=$?
+    [ "$prc" -eq 0 ] && return 0
+    [ "$prc" -eq 1 ] && return 1
+  fi
+  # an inspect with no session label falls back to the session list, matching session entries only
+  out=$(rex --timeout 3s ls --json 2>/dev/null) || return 2
+  printf '%s' "$out" | perl -MJSON::PP -e '
+    local $/; my $d = eval { JSON::PP->new->utf8->decode(<STDIN>) }; exit 2 unless defined $d;
+    my ($ws, $name) = @ARGV;
+    my @s;
+    if (ref($d) eq "ARRAY") { @s = @$d; }
+    elsif (ref($d) eq "HASH" && ref($d->{sessions}) eq "ARRAY") { @s = @{$d->{sessions}}; }
+    else { exit 2; }
+    for my $s (@s) {
+      next unless ref($s) eq "HASH";
+      my $id = $s->{session_id} // $s->{id};
+      my $l = $s->{label};
+      if (defined $id && !ref($id) && $id eq $ws && defined $l && !ref($l) && $l eq $name) { exit 0; }
+    }
+    exit 1;' "$ws" "$name" 2>/dev/null
+}
+
+view_rex_ws_close() { # <ws>: kill the session and every program in it
+  [ -n "${1:-}" ] || return 1
+  rex --timeout 3s kill "$1" >/dev/null 2>&1
+}
+
+view_rex_question() { # <name> <pane>: the app-level blocked question text, or nothing
+  local pane=${2:-} out
+  [ -n "$pane" ] || return 0
+  if [ -n "${REX_SESSION:-}" ]; then
+    out=$(rex --timeout 3s block call -s "$REX_SESSION" --block "$pane" program_status 2>/dev/null) || return 0
+  else
+    out=$(rex --timeout 3s block call --block "$pane" program_status 2>/dev/null) || return 0
+  fi
+  printf '%s' "$out" | perl -MJSON::PP -e '
+    local $/; my $d = eval { JSON::PP->new->utf8->decode(<STDIN>) }; exit 0 unless defined $d;
+    binmode STDOUT, ":utf8";
+    exit 0 unless ref($d) eq "HASH";
+    my $recs = defined $d->{records} ? $d->{records} : [];
+    $recs = [$recs] if ref($recs) eq "HASH";
+    exit 0 unless ref($recs) eq "ARRAY";
+    for my $r (@$recs) {
+      next unless ref($r) eq "HASH";
+      my $rid = $r->{id};
+      next if defined $rid && (ref($rid) || length $rid);
+      my $state = defined $r->{state} && !ref($r->{state}) ? "$r->{state}" : "";
+      my $kind = defined $r->{kind} && !ref($r->{kind}) ? "$r->{kind}" : "";
+      my $msg = "";
+      if (exists $r->{msg} && defined $r->{msg} && !ref($r->{msg})) { $msg = "$r->{msg}"; }
+      elsif (exists $r->{message} && defined $r->{message} && !ref($r->{message})) { $msg = "$r->{message}"; }
+      next unless length $msg && $msg =~ /\S/;
+      if ($kind eq "question" || ($state eq "blocked" && $kind eq "")) {
+        print $msg;
+        print "\n" unless $msg =~ /\n\z/;
+        last;
+      }
+    }' 2>/dev/null
+  return 0
+}

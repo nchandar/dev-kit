@@ -19,11 +19,11 @@ base=$("$here/ledger" base 2>/dev/null) || base="$PWD/.devkit"
 proj=$base/settings.conf
 home_dir=${HOME:-}
 if [ -n "$home_dir" ]; then comp=$home_dir/.config/dev-kit/settings.conf; else comp=; fi
-# KEYS order: roles 0-9, feature.always-on 10, limit 11, speed-gate 12, lean 13, asked 14, view 15
-KEYS=(role.main role.build role.research role.research-deep role.review1 role.review2 role.hunt1 role.hunt2 role.hunt3 role.judge feature.always-on feature.always-on.limit feature.speed-gate feature.lean asked view)
+# KEYS order: roles 0-9, feature.always-on 10, limit 11, speed-gate 12, lean 13, swarm 14, usage 15, asked 16, view 17
+KEYS=(role.main role.build role.research role.research-deep role.review1 role.review2 role.hunt1 role.hunt2 role.hunt3 role.judge feature.always-on feature.always-on.limit feature.speed-gate feature.lean feature.swarm feature.usage asked view)
 NKEYS=${#KEYS[@]}
 ROLES="main build research research-deep review1 review2 hunt1 hunt2 hunt3 judge"
-FEATURES="always-on speed-gate lean"
+FEATURES="always-on speed-gate lean swarm usage"
 die() { echo "settings: $*" >&2; exit 2; }
 usage() { echo "usage: settings [show] | get KEY | role NAME | is FEATURE | set [--kit|--computer] KEY VALUE | asked | mark-asked | explain KEY | check | detect | test [<cli>[:<model>]]" >&2; exit 2; }
 
@@ -80,7 +80,7 @@ check_value() { # key value -> NORM_VAL
   NORM_VAL=$val
   case $key in
     role.*) parse_role "$val" || return 1;;
-    feature.always-on|feature.speed-gate|feature.lean)
+    feature.always-on|feature.speed-gate|feature.lean|feature.swarm|feature.usage)
       case $val in on|off) ;; *) return 1;; esac;;
     feature.always-on.limit) valid_limit "$val" || return 1; NORM_VAL=$C_LIMIT;;
     asked) case $val in yes|no) ;; *) return 1;; esac;;
@@ -117,7 +117,9 @@ init_state() {
   VAL[11]=0
   VAL[12]=off
   VAL[13]=off
-  VAL[14]=no
+  VAL[14]=off
+  VAL[15]=off
+  VAL[16]=no
 }
 
 load_file() { # file label mode
@@ -323,7 +325,7 @@ cmd_is() {
 cmd_asked() {
   [ $# -eq 0 ] || usage
   load_all warn
-  [ "${VAL[14]}" = yes ] && exit 0 || exit 1
+  [ "${VAL[16]}" = yes ] && exit 0 || exit 1
 }
 
 cmd_explain() {
@@ -550,7 +552,7 @@ cmd_set() { # key value use_kit use_comp
   write_line "$target" "$key" "$val" || die "cannot write $target"
   [ "$label" != project ] || exclude_base "$base"
   case $key in
-    feature.always-on|feature.speed-gate|feature.lean)
+    feature.always-on|feature.speed-gate|feature.lean|feature.swarm|feature.usage)
       name=${key#feature.}
       if [ "$val" = on ]; then
         if [ "$key" = feature.always-on ]; then res="on limit ${lim:-0}"; else res=on; fi

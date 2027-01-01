@@ -4,12 +4,12 @@
 # PATH, so globals never leak between cases.
 # Usage: tests/view.test.sh
 set -u
-unset DEVKIT_VIEW DEVKIT_VIEW_KEEP DEVKIT_VIEW_NOTIFY DEVKIT_DRYRUN DEVKIT_MODE REX_SESSION DEVKIT_DEPTH DEVKIT_WORKER REX_BLOCK DEVKIT_DIR DEVKIT_TASK # a developer's own Rex pane or task must not leak into the cases
+unset DEVKIT_VIEW DEVKIT_VIEW_KEEP DEVKIT_VIEW_NOTIFY DEVKIT_DRYRUN DEVKIT_MODE REX_SESSION DEVKIT_DEPTH DEVKIT_WORKER REX_BLOCK DEVKIT_DIR DEVKIT_TASK DEVKIT_DESK HERDR_WORKSPACE_ID # a developer's own Rex pane, task or desk must not leak into the cases
 unset CLAUDE_CODE_SESSION_ID
 here=$(cd "$(dirname "$0")/.." && pwd)
 pass=0; fail=0
 ok() { if eval "$2"; then pass=$((pass+1)); echo "ok   $1"; else fail=$((fail+1)); echo "FAIL $1   [$2]"; fi; }
-t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+t=$(mktemp -d); export HOME=$(mktemp -d); trap 'rm -rf "$t" "$HOME"' EXIT
 export VLOG="$t/herdr.log"; : > "$VLOG"
 export RLOG="$t/rex.log"; : > "$RLOG"
 hs="$t/stub"; mkdir -p "$hs"
@@ -24,7 +24,14 @@ case "$1 $2" in
     echo '{"result":{"root_pane":{"pane_id":"X:p9","tab_id":"X:t9"},"tab":{"tab_id":"X:t9"}}}';;
   "agent get") [ -z "${STUB_GET_FAIL:-}" ] || exit 1; echo "{\"result\":{\"agent\":{\"agent_status\":\"${STUB_STATUS:-idle}\"}}}";;
   "pane get") [ -z "${STUB_GONE:-}" ] || exit 1;;
-  "pane read") echo "${STUB_PANE:-last screen line}";;
+  "pane read") printf '%s\n' "${STUB_PANE:-last screen line}";;
+  "workspace create") [ -z "${STUB_WS_FAIL:-}" ] || { [ -z "${STUB_WS_OUT:-}" ] || echo "$STUB_WS_OUT" >&2; exit 1; }
+    [ -z "${STUB_WS_OUT:-}" ] || echo "$STUB_WS_OUT" >&2
+    [ -z "${STUB_NO_WSP:-}" ] || { echo '{"result":{"workspace":{"workspace_id":"w9","label":"alpha"},"tab":{"tab_id":"w9:t1"}}}'; exit; }
+    echo '{"result":{"type":"workspace_created","workspace":{"workspace_id":"w9","label":"alpha"},"tab":{"tab_id":"w9:t1"},"root_pane":{"pane_id":"w9:p1","tab_id":"w9:t1"}}}';;
+  "workspace get") [ -z "${STUB_WS_GET_FAIL:-}" ] || exit 1
+    if [ -n "${STUB_WS_GET:-}" ]; then printf '%s\n' "$STUB_WS_GET"; else echo '{"result":{"type":"workspace_info","workspace":{"workspace_id":"w9","label":"alpha"}}}'; fi;;
+  "workspace close") [ -z "${STUB_WS_CLOSE_FAIL:-}" ] || exit 1;;
 esac
 exit
 S
@@ -44,6 +51,11 @@ esac
 exit
 S
 chmod +x "$hs/rex"
+cat > "$hs/opencode" <<'S'
+#!/usr/bin/env bash
+:
+S
+chmod +x "$hs/opencode"
 # helpers: each one prints the driver's result from inside a subshell
 pick() { ( export PATH="$hs:$PATH"; . "$here/bin/view" || exit 99; if view_pick; then printf 'up:%s' "$VIEW_BE"; else printf 'down:%s' "$VIEW_BE"; fi ); }
 plan() { ( export PATH="$hs:$PATH"; . "$here/bin/view" || exit 99; view_pick plan; printf '%s' "$VIEW_BE" ); }
@@ -53,6 +65,7 @@ hopen() { ( export PATH="$hs:$PATH" DEVKIT_VIEW=off; . "$here/bin/view" || exit 
 call() { ( export PATH="$hs:$PATH"; . "$here/bin/view" || exit 99; view_pick; "$@" ); }
 dcall() { ( export PATH="$hs:$PATH"; . "$here/bin/view" || exit 99; view_pick plan; "$@" ); }
 hcall() { ( export PATH="$hs:$PATH" DEVKIT_VIEW=off; . "$here/bin/view" || exit 99; view_pick; "$@" ); }
+wsopen() { ( export PATH="$hs:$PATH"; . "$here/bin/view" || exit 99; view_pick; view_ws_open "$@"; printf 'rc=%s ws=%s tab=%s pane=%s err=%s' "$?" "${vws:-}" "${vtab:-}" "${vpane:-}" "${VIEW_ERR:-}" ); }
 title() { printf 'line %s' "$(seq -s ' ' 1 20)"; }
 
 # --- selection: herdr when it answers, headless for DEVKIT_VIEW=off or a down server, and a plan never probes
@@ -186,11 +199,29 @@ ok "herdr open tail: the pane closes its own tab when the spawn goes" 'grep "^pa
 : > "$VLOG"; DEVKIT_VIEW_KEEP=1 open t3 fake ship /w tail /log/t3.log "" "x" >/dev/null
 ok "herdr open tail: DEVKIT_VIEW_KEEP keeps it open (no watcher close)" '! grep "^pane run" "$VLOG" | grep -q "tab close"'
 : > "$VLOG"; open t4 opencode ship /w tail /log/t4.log ses_x "x" >/dev/null
-ok "herdr open tail: opencode attaches to its session, then falls back to the log" 'grep "^pane run" "$VLOG" | grep -q "exec opencode -s .ses_x." && grep "^pane run" "$VLOG" | grep -q "exec tail -n +1 -f .*/log/t4.log."'
+ocl="$hs/opencode"
+execpat="exec '$ocl' -s 'ses_x'"; listpat="'$ocl' session list"
+ok "herdr open tail: opencode attaches with the resolved quoted path, then falls back to the log" 'grep "^pane run" "$VLOG" | grep -qF "$execpat" && grep "^pane run" "$VLOG" | grep -qF "$listpat" && grep "^pane run" "$VLOG" | grep -q "exec tail -n +1 -f .*/log/t4.log."'
+ocspace="$t/oc dir"; mkdir -p "$ocspace"; cp "$hs/opencode" "$ocspace/opencode"; chmod +x "$ocspace/opencode"
+spaced="$ocspace/opencode"; spaceexec="exec '$spaced' -s 'ses_q'"; spacelist="'$spaced' session list"
+: > "$VLOG"; ( export PATH="$ocspace:$hs:$PATH"; . "$here/bin/view" || exit 99; view_pick; view_open ts opencode ship /w tail /log/ts.log ses_q "x" ) >/dev/null
+ok "herdr open tail: a space in the opencode path stays one quoted word" 'grep "^pane run" "$VLOG" | grep -qF "$spaceexec" && grep "^pane run" "$VLOG" | grep -qF "$spacelist"'
+: > "$VLOG"; ( export VIEW_OPENCODE_BIN="$spaced" PATH="$hs:$PATH"; . "$here/bin/view" || exit 99; view_pick; view_open tv opencode ship /w tail /log/tv.log ses_q "x" ) >/dev/null
+ok "herdr open tail: a path resolved by spawn is used verbatim" 'grep "^pane run" "$VLOG" | grep -qF "$spaceexec" && grep "^pane run" "$VLOG" | grep -qF "$spacelist"'
 : > "$VLOG"; open t5 fake ship /w tail /log/t5.log "" "$(title)" >/dev/null
 ok "herdr open tail: the title is the first line cut to 50 chars" 'grep "report-metadata" "$VLOG" | grep -q -- "--title t5: line 1 2 3 4 5 6 7 8 9 10 11 12 13 14"'
 : > "$VLOG"; out=$(STUB_TAB_FAIL=1 open t6 fake ship /w tail /log/t6.log "" "x")
 ok "herdr open tail: a failed tab create means no pane, no decoration" '[ -n "$out" ] && ! grep -q "^pane " "$VLOG"'
+
+# --- herdr helper tabs land in the lead's workspace when HERDR_WORKSPACE_ID is set; unset, calls stay byte-identical
+: > "$VLOG"; out=$(HERDR_WORKSPACE_ID=w1 open hw1 claude ship /w tui /log "" "")
+ok "herdr open tui: HERDR_WORKSPACE_ID passes --workspace to tab create" 'echo "$out" | grep -q "^rc=0 " && grep -qx "tab create --workspace w1 --label hw1 · claude · ship --cwd /w --no-focus" "$VLOG"'
+: > "$VLOG"; HERDR_WORKSPACE_ID=w1 open hw2 fake ship /w tail /log/hw2.log "" "x" >/dev/null
+ok "herdr open tail: HERDR_WORKSPACE_ID passes --workspace to tab create" 'grep -qx "tab create --workspace w1 --label hw2 · fake · ship --cwd /w --no-focus" "$VLOG"'
+: > "$VLOG"; out=$(HERDR_WORKSPACE_ID=w1 DEVKIT_DRYRUN=1 dopen hw3 claude ship /w tui /log "" "")
+ok "herdr open: dry run includes --workspace when set" 'echo "$out" | grep -q "^tab create --workspace w1 --label hw3 · claude · ship --cwd /w --no-focus $" && [ ! -s "$VLOG" ]'
+: > "$VLOG"; open hw4 claude ship /w tui /log "" ""
+ok "herdr open: without HERDR_WORKSPACE_ID the call stays byte-identical" 'grep -qx "tab create --label hw4 · claude · ship --cwd /w --no-focus" "$VLOG" && ! grep -q -- "--workspace" "$VLOG"'
 
 # --- start, prompt: one call each; a dry run prints the plan and calls nothing
 : > "$VLOG"; call view_start s1 claude X:p9 --auto -s ses_x
@@ -203,6 +234,33 @@ ok "herdr start: a dry run prints the plan, no call"   'echo "$out" | grep -q "^
 ok "herdr prompt: a dry run prints the plan, no call"  'echo "$out" | grep -q "^agent prompt d1 Read /b.prompt and follow it.$" && [ ! -s "$VLOG" ]'
 : > "$VLOG"; out=$(DEVKIT_DRYRUN=1 dopen d2 claude ship /w tui /log "" "" A=1)
 ok "herdr open: a dry run prints the plan, no call"    'echo "$out" | grep -q "^tab create --label d2 · claude · ship --cwd /w --no-focus A=1 $" && [ ! -s "$VLOG" ]'
+
+# --- helper names carry the desk prefix so two desks on one herdr server never clash
+: > "$VLOG"; DEVKIT_DESK=alpha call view_start s1 claude X:p9 --auto -s ses_x
+ok "herdr start: DEVKIT_DESK prefixes the agent name" 'grep -qx "agent start alpha_s1 --kind claude --pane X:p9 -- --auto -s ses_x" "$VLOG"'
+: > "$VLOG"; DEVKIT_DESK=alpha call view_prompt s1 "hello there"
+ok "herdr prompt: DEVKIT_DESK prefixes the agent name" 'grep -qx "agent prompt alpha_s1 hello there" "$VLOG"'
+: > "$VLOG"; out=$(DEVKIT_DESK=alpha STUB_STATUS=blocked call view_state s1 X:p9)
+ok "herdr state: DEVKIT_DESK reads the prefixed agent name" '[ "$out" = blocked ] && grep -qx "agent get alpha_s1" "$VLOG"'
+: > "$VLOG"; DEVKIT_DESK=alpha call view_state s1 X:p9 claude idle done
+ok "herdr state publish: DEVKIT_DESK prefixes the message id" 'grep -qx "pane report-agent --source dev-kit --agent claude --state idle --message alpha_s1: done X:p9" "$VLOG"'
+: > "$VLOG"; out=$(DEVKIT_DESK=alpha DEVKIT_DRYRUN=1 dcall view_start d1 claude X:p9 --auto)
+ok "herdr start: a dry run uses the desk-prefixed agent name" 'echo "$out" | grep -q "^agent start alpha_d1 --kind claude --pane X:p9 -- --auto $" && [ ! -s "$VLOG" ]'
+: > "$VLOG"; out=$(DEVKIT_DESK=alpha DEVKIT_DRYRUN=1 dcall view_prompt d1 "hi")
+ok "herdr prompt: a dry run uses the desk-prefixed agent name" 'echo "$out" | grep -q "^agent prompt alpha_d1 hi$" && [ ! -s "$VLOG" ]'
+: > "$VLOG"; DEVKIT_DESK=alpha call view_start b-fix claude X:p9 --auto
+DEVKIT_DESK=alpha-b call view_start fix claude X:p9 --auto
+c1=$(grep '^agent start ' "$VLOG" | sed -n '1s/^agent start \([^ ]*\) .*/\1/p')
+c2=$(grep '^agent start ' "$VLOG" | sed -n '2s/^agent start \([^ ]*\) .*/\1/p')
+ok "herdr names: dash-split desk and helper pairs stay unambiguous" '[ -n "$c1" ] && [ -n "$c2" ] && [ "$c1" != "$c2" ] && [ ${#c1} -le 32 ] && [ ${#c2} -le 32 ]'
+longd=desk-261231-215630-0b9a
+: > "$VLOG"; DEVKIT_DESK=$longd call view_start helper-one claude X:p9 --auto
+DEVKIT_DESK=$longd call view_start helper-two claude X:p9 --auto
+n1=$(grep '^agent start ' "$VLOG" | sed -n '1s/^agent start \([^ ]*\) .*/\1/p')
+n2=$(grep '^agent start ' "$VLOG" | sed -n '2s/^agent start \([^ ]*\) .*/\1/p')
+ok "herdr names: long desk+id names fit 32 chars and stay distinct" '[ -n "$n1" ] && [ -n "$n2" ] && [ ${#n1} -le 32 ] && [ ${#n2} -le 32 ] && [ "$n1" != "$n2" ] && case $n1 in "$longd"-*) true;; *) false;; esac && case $n2 in "$longd"-*) true;; *) false;; esac'
+: > "$VLOG"; DEVKIT_DESK=$longd call view_prompt helper-one hi; DEVKIT_DESK=$longd STUB_STATUS=blocked call view_state helper-one X:p9 >/dev/null
+ok "herdr names: start, prompt and state agree on the long prefixed name" 'grep -qx "agent prompt $n1 hi" "$VLOG" && grep -qx "agent get $n1" "$VLOG"'
 
 # --- state, alive, read
 for st in working idle done blocked unknown; do
@@ -258,6 +316,70 @@ ok "herdr state publish: reports the failure reason as blocked" 'grep -qx "pane 
 # --- notify, and the one-line error trim
 : > "$VLOG"; call view_notify "c1 done" "claude ship: /h.md" done
 ok "herdr notify: title, body and sound"                'grep -qx "notification show c1 done --body claude ship: /h.md --sound done" "$VLOG"'
+
+# --- herdr workspaces for desks: open, ownership by label (ids may be reused), close, and the question on screen
+: > "$VLOG"; out=$(wsopen alpha /repo/wt DEVKIT_DESK=alpha A=1)
+ok "herdr ws_open: creates a labeled workspace without focus and passes env pairs" 'grep -qx "workspace create --label alpha --cwd /repo/wt --no-focus --env DEVKIT_DESK=alpha --env A=1" "$VLOG"'
+ok "herdr ws_open: parses workspace, tab and pane ids, exits 0" 'echo "$out" | grep -q "^rc=0 ws=w9 tab=w9:t1 pane=w9:p1 err=$"'
+out=$(STUB_NO_WSP=1 wsopen beta /w)
+ok "herdr ws_open: a workspace with no pane fails and keeps the workspace id" 'echo "$out" | grep -q "^rc=1 ws=w9 tab=w9:t1 pane= err=.*herdr answered but gave no pane$"'
+out=$(STUB_WS_FAIL=1 STUB_WS_OUT="boom: w" wsopen gamma /w)
+ok "herdr ws_open: a failed call keeps its own error and says no workspace" 'echo "$out" | grep -q "^rc=1 ws= tab= pane= err=boom: w; herdr answered but gave no workspace$"'
+call view_ws_owns w9 alpha; rc=$?
+ok "herdr ws_owns: the matching label owns the workspace" '[ $rc -eq 0 ]'
+: > "$VLOG"; STUB_WS_GET='{"result":{"type":"workspace_info","workspace":{"workspace_id":"w9","label":"other"}}}' call view_ws_owns w9 alpha; rc=$?
+ok "herdr ws_owns: a reused id under another label does not own it" '[ $rc -ne 0 ] && grep -qx "workspace get w9" "$VLOG"'
+: > "$VLOG"; STUB_WS_GET_FAIL=1 call view_ws_owns w9 alpha; rc=$?
+ok "herdr ws_owns: a gone workspace is not owned" '[ $rc -ne 0 ] && grep -qx "workspace get w9" "$VLOG"'
+: > "$VLOG"; call view_ws_close w9; rc=$?
+ok "herdr ws_close: closes the workspace by id" '[ $rc -eq 0 ] && grep -qx "workspace close w9" "$VLOG"'
+: > "$VLOG"; STUB_WS_CLOSE_FAIL=1 call view_ws_close w9 >/dev/null 2>&1; rc=$?
+ok "herdr ws_close: a failed close returns non-zero" '[ $rc -ne 0 ] && grep -qx "workspace close w9" "$VLOG"'
+qscreen='────────────────────────────────────────────────────────────────────────────────
+←  ☐ Letter  ☐ Number  ✔ Submit  →
+
+Pick a letter
+
+❯ 1. Alpha
+     The first letter option.
+  2. Beta
+     The second letter option.
+  3. Type something.
+────────────────────────────────────────────────────────────────────────────────
+  4. Chat about this
+
+Enter to select · Tab/Arrow keys to navigate · Esc to cancel'
+: > "$VLOG"; out=$(STUB_STATUS=blocked STUB_PANE="$qscreen" call view_question alpha X:p9)
+ok "herdr question: a blocked AskUserQuestion prints only its question" '[ "$out" = "Pick a letter" ]'
+ok "herdr question: reads the agent state by name and the screen by pane" 'grep -qx "agent get alpha" "$VLOG" && grep -qx "pane read --source recent-unwrapped --lines 80 X:p9" "$VLOG"'
+: > "$VLOG"; out=$(STUB_STATUS=working STUB_PANE="$qscreen" call view_question alpha X:p9)
+ok "herdr question: a working agent prints nothing and reads no screen" '[ -z "$out" ] && grep -qx "agent get alpha" "$VLOG" && ! grep -q "^pane read" "$VLOG"'
+: > "$VLOG"; out=$(STUB_STATUS=blocked STUB_PANE="just some output" call view_question alpha X:p9)
+ok "herdr question: a blocked pane with no question dialog prints nothing" '[ -z "$out" ] && grep -qx "agent get alpha" "$VLOG" && grep -q "^pane read" "$VLOG"'
+: > "$VLOG"; call view_start q1 claude X:p9 --auto; call view_prompt q1 hi; STUB_STATUS=idle call view_state q1 X:p9 >/dev/null; call view_state q1 X:p9 claude idle done
+ok "herdr without DEVKIT_DESK or HERDR_WORKSPACE_ID: calls stay byte-identical" 'grep -qx "agent start q1 --kind claude --pane X:p9 -- --auto" "$VLOG" && grep -qx "agent prompt q1 hi" "$VLOG" && grep -qx "agent get q1" "$VLOG" && grep -qx "pane report-agent --source dev-kit --agent claude --state idle --message q1: done X:p9" "$VLOG" && ! grep -q -- "--workspace" "$VLOG"'
+
+real='────────────────────────────────────────────────────────────────────────────────
+  Ask · Color
+
+  │ Which color, red or blue? This is a short wiring test of desk
+  │ herdrtwo.
+  ❯ 1. Blue (Recommended)
+       Example: the reply reads "blue".
+    2. Red
+    3. Type something else
+
+  ↑/↓ to navigate · enter to select · esc to cancel
+──────────────────────────────────────────────────────────────────── herdrtwo ─
+'
+out=$(STUB_STATUS=idle STUB_PANE="$real" call view_question alpha X:p9)
+ok "herdr question: the dialog herdr shows as idle, as Claude draws it today" '[ "$out" = "Which color, red or blue? This is a short wiring test of desk herdrtwo." ]'
+out=$(STUB_STATUS=idle STUB_PANE="$real
+you picked red
+done
+> " call view_question alpha X:p9)
+ok "herdr question: a dialog that has scrolled up prints nothing" '[ -z "$out" ]'
+
 long=$(i=1; while [ $i -le 50 ]; do echo "line $i"; i=$((i+1)); done)
 out=$(call herror "$long")
 ok "herror: 50 lines become one line, at most 400 chars" '[ "$(printf "%s" "$out" | wc -l | tr -d " ")" = 0 ] && [ ${#out} -le 400 ] && case $out in "line 1 line 2 "*) true;; *) false;; esac'

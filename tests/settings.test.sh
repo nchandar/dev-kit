@@ -59,6 +59,12 @@ feature.always-on.limit = 0
 feature.speed-gate = off
 # Lean proofs.
 feature.lean = off
+# Swarms workers by default.
+# On: fan work out without asking.
+feature.swarm = on
+# Saves usage numbers and desk context.
+# Needs: python3.
+feature.usage = off
 # Where worker tabs open.
 view = herdr
 K
@@ -94,11 +100,11 @@ r=$(newrepo); f="$r/bin/settings"
 runf "$r" "$f" show
 ok "show prints every key, its value and source" '[ $rc -eq 0 ] && echo "$out" | grep -q "^role.build = opencode:scratch/build-model  \[kit\]$" && echo "$out" | grep -q "^feature.always-on = off  \[kit\]  # Builds slices in a row\.$" && echo "$out" | grep -q "^view = herdr  \[kit\]$" && echo "$out" | grep -q "^asked = no  \[default\]$"'
 ok "show ends each feature line with its first comment line" 'echo "$out" | grep -q "^feature.speed-gate = off  \[kit\]  # Compares speed before and after\.$" && echo "$out" | grep -q "^feature.always-on.limit = 0  \[kit\]  # Most runs for one task\.$"'
-ok "show lists every known key" 'for k in role.main role.build role.research role.research-deep role.review1 role.review2 role.hunt1 role.hunt2 role.hunt3 role.judge feature.always-on feature.always-on.limit feature.speed-gate feature.lean asked view; do echo "$out" | grep -q "^$k = " || exit 1; done'
+ok "show lists every known key" 'for k in role.main role.build role.research role.research-deep role.review1 role.review2 role.hunt1 role.hunt2 role.hunt3 role.judge feature.always-on feature.always-on.limit feature.speed-gate feature.lean feature.swarm feature.usage asked view; do echo "$out" | grep -q "^$k = " || exit 1; done'
 runf "$r" "$f"
 ok "no command is the same as show" '[ $rc -eq 0 ] && [ "$out" = "$(cd "$r" && "$f" show)" ]'
-ok "list prints one line per known feature, all off" 'echo "$out" | grep -q "^feature.always-on = off" && echo "$out" | grep -q "^feature.speed-gate = off" && echo "$out" | grep -q "^feature.lean = off"'
-ok "list shows a description for each feature" 'echo "$out" | grep -q "^feature.always-on = .*# Builds slices in a row" && echo "$out" | grep -q "^feature.speed-gate = .*# Compares speed" && echo "$out" | grep -q "^feature.lean = .*# Lean proofs"'
+ok "list prints one line per known feature, swarm on and the rest off" 'echo "$out" | grep -q "^feature.always-on = off" && echo "$out" | grep -q "^feature.speed-gate = off" && echo "$out" | grep -q "^feature.lean = off" && echo "$out" | grep -q "^feature.swarm = on  \[kit\]  # Swarms workers by default\.$" && echo "$out" | grep -q "^feature.usage = off  \[kit\]  # Saves usage numbers and desk context\.$"'
+ok "list shows a description for each feature" 'echo "$out" | grep -q "^feature.always-on = .*# Builds slices in a row" && echo "$out" | grep -q "^feature.speed-gate = .*# Compares speed" && echo "$out" | grep -q "^feature.lean = .*# Lean proofs" && echo "$out" | grep -q "^feature.swarm = .*# Swarms workers by default" && echo "$out" | grep -q "^feature.usage = .*# Saves usage numbers" && echo "$out" | grep -q "^feature.usage = .*# Saves usage numbers and desk context\.$"'
 runf "$r" "$f" get role.build
 ok "get prints the value in force" '[ $rc -eq 0 ] && [ "$out" = opencode:scratch/build-model ]'
 runf "$r" "$f" get feature.lean
@@ -111,8 +117,24 @@ runf "$r" "$f" is speed-gate
 ok "is speed-gate is 1 by default" '[ $rc -eq 1 ]'
 runf "$r" "$f" is lean
 ok "is lean is 1 by default" '[ $rc -eq 1 ]'
+runf "$r" "$f" is swarm
+ok "is swarm is 0 by default (kit on)" '[ $rc -eq 0 ]'
+runf "$r" "$f" is feature.swarm
+ok "is feature.swarm is 0 by default" '[ $rc -eq 0 ]'
+runf "$r" "$f" get feature.swarm
+ok "get feature.swarm prints on from the kit" '[ $rc -eq 0 ] && [ "$out" = on ]'
+runf "$r" "$f" explain feature.swarm
+ok "explain prints the feature.swarm comment block" '[ $rc -eq 0 ] && echo "$out" | grep -q "Swarms workers by default"'
 runf "$r" "$f" is feature.speed-gate
 ok "is also accepts the full feature key" '[ $rc -eq 1 ]'
+runf "$r" "$f" is usage
+ok "is usage is 1 by default (off)" '[ $rc -eq 1 ]'
+runf "$r" "$f" is feature.usage
+ok "is feature.usage is 1 by default" '[ $rc -eq 1 ]'
+runf "$r" "$f" get feature.usage
+ok "get feature.usage prints off from the kit" '[ $rc -eq 0 ] && [ "$out" = off ]'
+runf "$r" "$f" explain feature.usage
+ok "explain prints the feature.usage comment block" '[ $rc -eq 0 ] && echo "$out" | grep -q "Saves usage numbers"'
 runf "$r" "$f" role research
 ok "role prints cli and an empty model when none" '[ $rc -eq 0 ] && [ "$out" = "claude " ]'
 runf "$r" "$f" role build
@@ -205,6 +227,18 @@ runf "$r" "$f" is speed-gate
 ok "is speed-gate is 1 after off" '[ $rc -eq 1 ]'
 runf "$r" "$f" show
 ok "list shows speed-gate off again" 'echo "$out" | grep -q "^feature.speed-gate = off  \[project\]"'
+runf "$r" "$f" set feature.swarm off
+ok "off swarm succeeds" '[ $rc -eq 0 ]'
+runf "$r" "$f" is swarm
+ok "is swarm is 1 after off" '[ $rc -eq 1 ]'
+runf "$r" "$f" show
+ok "list shows swarm off with source project" 'echo "$out" | grep -q "^feature.swarm = off  \[project\]"'
+runf "$r" "$f" set feature.swarm on
+ok "on swarm succeeds" '[ $rc -eq 0 ]'
+runf "$r" "$f" is swarm
+ok "is swarm is 0 after on" '[ $rc -eq 0 ]'
+runf "$r" "$f" set feature.swarm maybe
+ok "set refuses a bad swarm value" '[ $rc -eq 2 ]'
 runf "$r" "$f" set --kit view rex
 ok "set --kit writes the kit file, not the project file" '[ $rc -eq 0 ] && grep -qx "view = rex" "$r/settings.conf" && ! grep -q "^view =" "$pf"'
 runf "$r" "$f" get view
@@ -377,8 +411,16 @@ runf "$r" env DEVKIT_TASK="$T" "$f" set feature.speed-gate on
 ok "on writes one feature ledger row with a task set" '[ $rc -eq 0 ] && [ "$(rows feature "$L")" = 1 ]'
 runf "$r" env DEVKIT_TASK="$T" "$f" set feature.speed-gate off
 ok "off writes a second feature ledger row" '[ $rc -eq 0 ] && [ "$(rows feature "$L")" = 2 ]'
+runf "$r" env DEVKIT_TASK="$T" "$f" set feature.swarm off
+ok "swarm off writes a feature ledger row" '[ $rc -eq 0 ] && [ "$(rows feature "$L")" = 3 ] && grep "${tab}feature${tab}off swarm${tab}" "$L" | grep -q "off"'
+runf "$r" env DEVKIT_TASK="$T" "$f" set feature.swarm on
+ok "swarm on writes a feature ledger row" '[ $rc -eq 0 ] && [ "$(rows feature "$L")" = 4 ] && grep "${tab}feature${tab}on swarm${tab}" "$L" | grep -q "on"'
+runf "$r" env DEVKIT_TASK="$T" "$f" set feature.usage on
+ok "usage on writes a feature ledger row" '[ $rc -eq 0 ] && [ "$(rows feature "$L")" = 5 ] && grep "${tab}feature${tab}on usage${tab}" "$L" | grep -q "on"'
+runf "$r" env DEVKIT_TASK="$T" "$f" set feature.usage off
+ok "usage off writes a feature ledger row" '[ $rc -eq 0 ] && [ "$(rows feature "$L")" = 6 ] && grep "${tab}feature${tab}off usage${tab}" "$L" | grep -q "off"'
 runf "$r" env DEVKIT_TASK="$T" "$f" mark-asked
-ok "mark-asked writes no feature row" '[ $rc -eq 0 ] && [ "$(rows feature "$L")" = 2 ]'
+ok "mark-asked writes no feature row" '[ $rc -eq 0 ] && [ "$(rows feature "$L")" = 6 ]'
 touch "$r/GOALS.md"; printf '#!/bin/sh\n' > "$r/bin/mutate"; chmod +x "$r/bin/mutate"
 runf "$r" env DEVKIT_TASK="$T" "$f" set feature.always-on.limit 7
 runf "$r" env DEVKIT_TASK="$T" "$f" set feature.always-on on
@@ -394,6 +436,16 @@ ok "no task directory was created without a task" '[ ! -d "$r2/.devkit/tasks" ]'
 clean=$(mktemp -d "$t/clean.XXXXXX")
 (cd "$clean" && PATH="$clis3:$PATH" "$here/bin/settings" check) >"$t/out" 2>"$t/err"; rc=$?
 ok "the real settings.conf passes settings check" '[ $rc -eq 0 ] && [ -z "$(cat "$t/err")" ]'
+runf "$clean" env PATH="$clis3:$PATH" "$here/bin/settings" get feature.swarm
+ok "the shipped kit defaults swarm on" '[ $rc -eq 0 ] && [ "$out" = on ]'
+runf "$clean" env PATH="$clis3:$PATH" "$here/bin/settings" is swarm
+ok "is swarm exits 0 on the shipped kit" '[ $rc -eq 0 ]'
+runf "$clean" env PATH="$clis3:$PATH" "$here/bin/settings" get feature.speed-gate
+ok "the shipped kit keeps the other features off" '[ $rc -eq 0 ] && [ "$out" = off ]'
+runf "$clean" env PATH="$clis3:$PATH" "$here/bin/settings" get feature.usage
+ok "the shipped kit defaults usage off" '[ $rc -eq 0 ] && [ "$out" = off ]'
+runf "$clean" env PATH="$clis3:$PATH" "$here/bin/settings" is usage
+ok "is usage exits 1 on the shipped kit" '[ $rc -eq 1 ]'
 r=$(newrepo); f="$r/bin/settings"
 runf "$r" env PATH="$clis3:$PATH" "$f" check
 ok "a valid scratch kit passes check" '[ $rc -eq 0 ] && [ -z "$err" ]'
@@ -571,10 +623,11 @@ echo $! > "$FAKE_PID_DIR/child.pid"
 wait
 S
 chmod +x "$sbin/claude"
-out=$(cd "$r" && env PATH="$sbin:/usr/bin:/bin" FAKE_PID_DIR="$t/pidf" DEVKIT_TEST_TIMEOUT=1 "$f" test claude); rc=$?
-ok "test timeout exits 1 and prints FAIL timed out" '[ $rc -eq 1 ] && [ "$out" = "FAIL timed out after 1s" ]'
+out=$(cd "$r" && env PATH="$sbin:/usr/bin:/bin" FAKE_PID_DIR="$t/pidf" DEVKIT_TEST_TIMEOUT=3 "$f" test claude); rc=$? # 3s so a busy machine still starts the fake
+ok "test timeout exits 1 and prints FAIL timed out" '[ $rc -eq 1 ] && [ "$out" = "FAIL timed out after 3s" ]'
 mp=$(cat "$t/pidf/main.pid" 2>/dev/null); cp=$(cat "$t/pidf/child.pid" 2>/dev/null)
 n=0; while [ -n "$mp$cp" ] && { kill -0 "${mp:-x}" 2>/dev/null || kill -0 "${cp:-x}" 2>/dev/null; } && [ $n -lt 20 ]; do sleep 0.1; n=$((n+1)); done # sleep-ok: bounded poll for the killed process group
+ok "the hung fake started its child before the limit" '[ -n "$mp" ] && [ -n "$cp" ]'
 ok "test timeout kills the process group" '[ -n "$mp" ] && [ -n "$cp" ] && ! kill -0 "$mp" 2>/dev/null && ! kill -0 "$cp" 2>/dev/null'
 [ -z "${mp:-}" ] || kill "$mp" 2>/dev/null || :
 [ -z "${cp:-}" ] || kill "$cp" 2>/dev/null || :

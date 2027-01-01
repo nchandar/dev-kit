@@ -1,0 +1,514 @@
+#!/usr/bin/env python3
+"""Measure tokens, time and outcome per worker, role or session from real records; missing values are "unknown"."""
+import glob, json, os, re, subprocess, sys
+from datetime import datetime, timezone
+UNKNOWN = "unknown"
+OPENCODE_EXPORT_TIMEOUT = 5 # under spawn's 6 s opencode snapshot cap, so a slow export fails cleanly instead of being SIGKILLed
+COUNT_FIELDS = ("turns", "fresh_input", "cache_write", "cache_read", "output", "peak_context", "last_context")
+WORKER_COLS = ("id", "cli", "model", "role", "turns", "fresh_input", "cache_write", "cache_read", "output", "peak_context", "last_context", "cache_hit", "wall_seconds", "outcome", "skipped")
+ROLE_COLS = ("role", "model", "workers", "accepted", "turns", "fresh_input", "cache_write", "cache_read", "output", "total_tokens", "tokens_per_accepted")
+HELP = "usage: usage snap <task> <id> <cli> [session-id]\n       usage [-t task] [--json]\n       usage roles [-t task] [--json]\n       usage session <jsonl|id> [--json]\n"
+def run(argv, timeout=30):
+    try: p = subprocess.run(argv, capture_output=True, timeout=timeout)
+    except Exception: return None
+    return p.stdout.decode("utf-8", "replace") if p.returncode == 0 else None
+def base_dir():
+    d = os.environ.get("DEVKIT_DIR", "")
+    if d: return d
+    out = run(["git", "rev-parse", "--git-common-dir"], timeout=5)
+    p = os.path.abspath(out.strip()) if out else ""
+    if os.path.basename(p) == ".git": return os.path.join(os.path.dirname(p), ".devkit")
+    return os.path.join(os.getcwd(), ".devkit")
+def home_dir(): return os.environ.get("HOME") or os.path.expanduser("~")
+def valid_id(s): return bool(s) and s not in (".", "..") and "/" not in s and "\\" not in s
+def task_dir(task): return os.path.join(base_dir(), "tasks", task) if valid_id(task) else None
+def is_num(v): return isinstance(v, (int, float)) and not isinstance(v, bool)
+def unknown_fields(): return dict.fromkeys(COUNT_FIELDS + ("model",), UNKNOWN)
+def clean_num(v): return UNKNOWN if v == UNKNOWN or not is_num(v) else (int(v) if isinstance(v, float) and v.is_integer() else v)
+def skipped_count(v):
+    if v is None or v == "": return 0
+    if isinstance(v, bool): return 1 if v else 0
+    if not is_num(v): return 1
+    try: n = int(v)
+    except Exception: return 1
+    return n if n >= 0 else 1
+def parse_time(s):
+    if not isinstance(s, str) or not s.strip(): return None
+    x = s.strip()
+    if x.endswith("Z"): x = x[:-1] + "+00:00"
+    try: dt = datetime.fromisoformat(x)
+    except Exception: return None
+    return (dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt).timestamp()
+def read_jsonl(path):
+    items, skipped = [], 0
+    try: lines = open(path, "r", encoding="utf-8", errors="replace").read().splitlines()
+    except Exception: return items, 1, False
+    for line in lines:
+        if not line.strip(): continue
+        try: o = json.loads(line)
+        except Exception: skipped += 1; continue
+        if isinstance(o, dict): items.append(o)
+        else: skipped += 1
+    return items, skipped, bool(items)
+def hit_share(fresh, cache_write, cache_read):
+    if not (is_num(fresh) and is_num(cache_write) and is_num(cache_read)): return UNKNOWN
+    denom = fresh + cache_write + cache_read
+    return round(cache_read / float(denom), 4) if denom > 0 else UNKNOWN
+# --- Claude transcripts ---
+def first_user_text(items):
+    for o in items:
+        m = o.get("message") if o.get("type") == "user" else None
+        if not isinstance(m, dict): continue
+        c = m.get("content")
+        texts = [c] if isinstance(c, str) else [p["text"] for p in (c if isinstance(c, list) else []) if isinstance(p, dict) and p.get("type") in (None, "text") and isinstance(p.get("text"), str)]
+        txt = "\n".join(texts).strip()
+        if txt: return txt
+    return ""
+def claude_subagents(path):
+    stem = (path[:-6] if path.endswith(".jsonl") else path) if path else ""
+    return sorted(glob.glob(os.path.join(stem, "subagents", "*.jsonl"))) if path else []
+def find_claude_transcript(task, wid, session_id=None):
+    root = os.path.join(home_dir(), ".claude", "projects")
+    if session_id:
+        if os.path.isfile(session_id): return session_id, 0
+        for pat in (session_id + ".jsonl", session_id):
+            matches = sorted(glob.glob(os.path.join(root, "*", pat)))
+            if matches: return matches[0], 0
+        return None, 0
+    skipped, needle = 0, "briefs/%s.prompt" % wid
+    for proj in sorted(glob.glob(os.path.join(root, "*"))):
+        if not os.path.isdir(proj): continue
+        for f in sorted(glob.glob(os.path.join(proj, "*.jsonl"))):
+            items, sk, valid = read_jsonl(f)
+            if not valid: skipped += 1 if sk > 0 else 0; continue
+            txt = first_user_text(items)
+            if needle in txt and (not task or task in txt): return f, skipped
+    return None, skipped
+def parse_claude_file(path):
+    items, skipped, valid = read_jsonl(path)
+    kept, seq = {}, 0
+    for o in items:
+        m = o.get("message") if o.get("type") == "assistant" else None
+        if not isinstance(m, dict): continue
+        seq += 1
+        u, mid = m.get("usage"), m.get("id")
+        key = mid if isinstance(mid, str) and mid else "__%d" % seq
+        ts = parse_time(o.get("timestamp") or "") or 0.0
+        if isinstance(u, dict) or key not in kept:
+            kept[key] = {"usage": u if isinstance(u, dict) else None, "ts": ts, "seq": seq, "model": m.get("model") if isinstance(m.get("model"), str) else None}
+    entries = sorted(kept.values(), key=lambda e: (e["ts"], e["seq"]))
+    model = next((e["model"] for e in reversed(entries) if e["model"]), UNKNOWN)
+    sums = dict.fromkeys(("fresh_input", "cache_write", "cache_read", "output"), 0)
+    peak, last, count = None, UNKNOWN, 0
+    for e in entries:
+        u = e["usage"]
+        if not isinstance(u, dict): continue
+        try: fr, cw, cr, out = (int(u.get(k) or 0) for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"))
+        except Exception: continue
+        count += 1; ctx = fr + cw + cr
+        sums["fresh_input"] += fr; sums["cache_write"] += cw; sums["cache_read"] += cr; sums["output"] += out
+        peak = ctx if peak is None or ctx > peak else peak; last = ctx
+    return {"valid": valid, "skipped": skipped, "turns": len(entries), "model": model, "count": count, "sums": sums, "peak": peak, "last": last}
+def claude_data_for_paths(main_path):
+    main = parse_claude_file(main_path)
+    files = [main] + [parse_claude_file(p) for p in claude_subagents(main_path)]
+    data = unknown_fields(); data["skipped"] = sum(f["skipped"] for f in files)
+    if not main["valid"]: data["skipped"] = max(1, data["skipped"]); return data
+    data["turns"] = sum(f["turns"] for f in files)
+    data["model"] = next((f["model"] for f in files if f["model"] != UNKNOWN), UNKNOWN)
+    sums = dict.fromkeys(("fresh_input", "cache_write", "cache_read", "output"), 0)
+    any_usage, peak, last_main, last_any = False, None, UNKNOWN, UNKNOWN
+    for i, f in enumerate(files):
+        if f["count"] <= 0: continue
+        any_usage = True
+        for k in sums: sums[k] += f["sums"][k]
+        if f["peak"] is not None and (peak is None or f["peak"] > peak): peak = f["peak"]
+        last_any = f["last"]
+        if i == 0: last_main = f["last"]
+    if any_usage:
+        data.update(sums)
+        data["peak_context"] = peak if peak is not None else UNKNOWN
+        data["last_context"] = last_main if last_main != UNKNOWN else last_any
+    return data
+# --- opencode sessions ---
+def oc_sanitize(s): return "".join(ch if ch.isalnum() else "_" for ch in s)
+_OC_IDS = None
+def opencode_session_ids():
+    global _OC_IDS
+    if _OC_IDS is not None: return _OC_IDS
+    ids = []
+    out = run(["opencode", "session", "list", "--format", "json"])
+    try: arr = json.loads(out) if out is not None else None
+    except Exception: arr = None
+    if isinstance(arr, list):
+        ids += [o.get("id") if isinstance(o, dict) else o for o in arr if isinstance(o.get("id") if isinstance(o, dict) else o, str)]
+    elif out is not None: ids += [l.split()[0] for l in out.splitlines() if l.split()]
+    _OC_IDS = ids
+    return ids
+def find_opencode_session(task, wid, session_id=None):
+    if session_id: return session_id
+    prefix = "ses_dk_%s_%s_" % (oc_sanitize(task or ""), oc_sanitize(wid))
+    ids = [sid for sid in opencode_session_ids() if sid.startswith(prefix)]
+    if not ids: return None
+    def epoch_of(sid):
+        try: return int(sid[len(prefix):])
+        except Exception: return -1
+    return max(ids, key=lambda s: (epoch_of(s), s))
+def parse_opencode_export(text):
+    try: o = json.loads(text)
+    except Exception: o = None
+    if not isinstance(o, dict):
+        d = unknown_fields(); d["skipped"] = 1; d["failed"] = True; return d
+    info = o.get("info") if isinstance(o.get("info"), dict) else {}
+    tokens = info.get("tokens") if isinstance(info.get("tokens"), dict) else None
+    msgs = o.get("messages") if isinstance(o.get("messages"), list) else []
+    kept, seq = {}, 0
+    for m in msgs:
+        if not isinstance(m, dict) or m.get("type") != "assistant": continue
+        seq += 1
+        mid = m.get("id")
+        key = mid if isinstance(mid, str) and mid else "__%d" % seq
+        ts, tm = 0.0, m.get("time")
+        if isinstance(tm, dict):
+            c = tm.get("completed") if is_num(tm.get("completed")) else tm.get("created")
+            if is_num(c): ts = float(c)
+        kept[key] = {"tokens": m.get("tokens") if isinstance(m.get("tokens"), dict) else None, "ts": ts, "seq": seq}
+    entries = sorted(kept.values(), key=lambda e: (e["ts"], e["seq"]))
+    sums = dict.fromkeys(("fresh_input", "cache_write", "cache_read", "output"), 0)
+    msg_any, peak, last_ctx = False, None, UNKNOWN
+    for e in entries:
+        t = e["tokens"]
+        if not isinstance(t, dict): continue
+        inp, outv = t.get("input"), t.get("output")
+        cache = t.get("cache") if isinstance(t.get("cache"), dict) else {}
+        cr, cw = cache.get("read", 0), cache.get("write", 0); cr = 0 if cr is None else cr; cw = 0 if cw is None else cw
+        if not all(is_num(x) for x in (inp, outv, cr, cw)): continue
+        msg_any = True
+        sums["fresh_input"] += int(inp); sums["cache_write"] += int(cw); sums["cache_read"] += int(cr); sums["output"] += int(outv)
+        ctx = int(inp) + int(cw) + int(cr)
+        peak = ctx if peak is None or ctx > peak else peak; last_ctx = ctx
+    d = unknown_fields(); d["skipped"] = 0; d["turns"] = len(entries)
+    model = info.get("model")
+    if isinstance(model, dict):
+        mid, prov = model.get("id"), model.get("providerID")
+        if isinstance(mid, str) and isinstance(prov, str) and prov: d["model"] = "%s/%s" % (prov, mid)
+        elif isinstance(mid, str): d["model"] = mid
+    elif isinstance(model, str): d["model"] = model
+    as_int = lambda v: int(v) if is_num(v) else UNKNOWN
+    if tokens is not None:
+        fr, outv = as_int(tokens.get("input")), as_int(tokens.get("output"))
+        cache = tokens.get("cache") if isinstance(tokens.get("cache"), dict) else {}
+        cr, cw = as_int(cache.get("read")), as_int(cache.get("write"))
+        if msg_any:
+            fr, outv, cr, cw = (sums[k] if v == UNKNOWN else v for k, v in (("fresh_input", fr), ("output", outv), ("cache_read", cr), ("cache_write", cw)))
+        d["fresh_input"], d["cache_write"], d["cache_read"], d["output"] = fr, cw, cr, outv
+    elif msg_any: d.update(sums)
+    if msg_any: d["peak_context"] = peak if peak is not None else UNKNOWN; d["last_context"] = last_ctx
+    return d
+# --- ledger: outcome, wall, role ---
+def parse_ledger(td):
+    rows, skipped = [], 0
+    try: lines = open(os.path.join(td, "ledger.tsv"), "r", encoding="utf-8", errors="replace").readlines()
+    except Exception: return rows, 0
+    for line in lines:
+        line = line.rstrip("\r\n")
+        if not line: continue
+        parts = line.split("\t")
+        if parts[0].strip() == "time" and len(parts) > 1 and parts[1].strip() == "phase": continue
+        if len(parts) < 3 or not all(p.strip() for p in parts[:3]): skipped += 1; continue
+        parts += [""] * (6 - len(parts))
+        rows.append({"time": parts[0].strip(), "phase": parts[1], "decision": parts[2], "reason": parts[3], "evidence": parts[4], "result": parts[5]})
+    return rows, skipped
+def parse_kv(reason):
+    kv = {}
+    for tok in (reason or "").split():
+        k, sep, v = tok.partition("=")
+        if sep and k and v: kv[k] = v
+    return kv
+def ledger_meta(td):
+    rows, skipped = parse_ledger(td)
+    meta = {}
+    def slot(wid):
+        return meta.setdefault(wid, {"role": UNKNOWN, "cli": UNKNOWN, "running_ts": None, "running_idx": -1, "terminal_state": None, "terminal_ts": None, "terminal_idx": -1, "accept_state": None, "accept_idx": -1})
+    for idx, r in enumerate(rows):
+        ph, parts = r["phase"], r["decision"].split()
+        if ph not in ("spawn", "accept") or len(parts) < 2: continue
+        wid, val = parts[0], parts[1]
+        if ph == "spawn":
+            kv = parse_kv(r["reason"])
+            if val == "running":
+                m = slot(wid); m.update(running_ts=r["time"], running_idx=idx, terminal_state=None, terminal_ts=None, terminal_idx=-1, accept_state=None, accept_idx=-1)
+                m["role"] = kv.get("shape", m["role"]); m["cli"] = kv.get("cli", m["cli"])
+            elif val in ("done", "failed", "killed", "timed-out", "timeout"):
+                m = slot(wid); m.update(terminal_state=val, terminal_ts=r["time"], terminal_idx=idx)
+                if m["role"] == UNKNOWN: m["role"] = kv.get("shape", m["role"])
+                if m["cli"] == UNKNOWN: m["cli"] = kv.get("cli", m["cli"])
+        elif val in ("accepted", "rejected"):
+            m = slot(wid); m.update(accept_state=val, accept_idx=idx)
+    return meta, skipped
+def outcome_for(m):
+    if not m: return "no handoff"
+    if m.get("accept_state") and m.get("accept_idx", -1) > m.get("running_idx", -1): return m["accept_state"]
+    if m.get("terminal_state") == "done" and m.get("terminal_idx", -1) > m.get("running_idx", -1): return "unreviewed"
+    return "no handoff"
+def wall_for(m):
+    if not m or not m.get("running_ts") or not m.get("terminal_ts"): return UNKNOWN
+    a, b = parse_time(m["running_ts"]), parse_time(m["terminal_ts"])
+    if a is None or b is None or b < a: return UNKNOWN
+    d = b - a
+    return int(d) if float(d).is_integer() else round(d, 1)
+# --- live collection ---
+def read_model_file(td, wid):
+    try:
+        with open(os.path.join(td, "run", wid + ".model"), "r", encoding="utf-8", errors="replace") as fh: line = fh.readline().strip()
+    except Exception: return UNKNOWN, UNKNOWN
+    parts = line.split("\t")
+    cli = parts[0].strip() if parts and parts[0].strip() else UNKNOWN
+    model = parts[1].strip() if len(parts) > 1 and parts[1].strip() else UNKNOWN
+    return cli, model
+def merge_data(out, data):
+    out["skipped"] += skipped_count(data.get("skipped"))
+    for k in COUNT_FIELDS + ("model",):
+        v = data.get(k, UNKNOWN)
+        if v not in (UNKNOWN, None, "") and out.get(k, UNKNOWN) == UNKNOWN: out[k] = v
+    p = data.get("peak_context", UNKNOWN)
+    if p != UNKNOWN and (out.get("peak_context", UNKNOWN) == UNKNOWN or (is_num(p) and is_num(out["peak_context"]) and p > out["peak_context"])): out["peak_context"] = p
+def live_fields(task, wid, cli, session_id=None):
+    out = unknown_fields(); out["skipped"] = 0; out["session"] = UNKNOWN; out["failed"] = False
+    if cli == "claude":
+        path, search_sk = find_claude_transcript(task, wid, session_id)
+        out["skipped"] += search_sk
+        if path:
+            merge_data(out, claude_data_for_paths(path))
+            out["session"] = os.path.basename(path)[:-6] if path.endswith(".jsonl") else path
+    elif cli == "opencode":
+        sid = find_opencode_session(task, wid, session_id)
+        if sid:
+            out["session"] = sid
+            txt = run(["opencode", "session", "export", sid], timeout=OPENCODE_EXPORT_TIMEOUT)
+            if txt is None: out["skipped"] += 1; out["failed"] = True
+            else:
+                parsed = parse_opencode_export(txt)
+                if parsed.get("failed"): out["failed"] = True
+                merge_data(out, parsed)
+        else: out["failed"] = True
+    return out
+# --- worker assembly ---
+def discover_workers(td):
+    meta, ledger_skipped = ledger_meta(td)
+    ids = set(meta)
+    for suffix in (".usage", ".status", ".session", ".model"):
+        for p in glob.glob(os.path.join(td, "run", "*" + suffix)):
+            wid = os.path.basename(p)[:-len(suffix)]
+            if wid and not wid.startswith("."): ids.add(wid)
+    return sorted(ids), meta, ledger_skipped
+def load_snapshot(path):
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh: data = json.load(fh)
+    except Exception: return None, 1
+    return (data, 0) if isinstance(data, dict) else (None, 1)
+def build_worker(task, td, wid, meta):
+    m = meta.get(wid)
+    file_cli, file_model = read_model_file(td, wid)
+    snap_path = os.path.join(td, "run", wid + ".usage")
+    snap, skipped = None, 0
+    if os.path.isfile(snap_path): snap, sk = load_snapshot(snap_path); skipped += sk
+    if snap is not None:
+        cli = snap.get("cli") if snap.get("cli") not in (None, "", UNKNOWN) else (m["cli"] if m and m["cli"] not in (None, "", UNKNOWN) else file_cli)
+        model = snap.get("model") if snap.get("model") not in (None, "", UNKNOWN) else (file_model if file_model != UNKNOWN else UNKNOWN)
+        role = m["role"] if m and m["role"] != UNKNOWN else snap.get("role", UNKNOWN)
+        session = snap.get("session", UNKNOWN)
+        fields = {k: clean_num(snap.get(k, UNKNOWN)) for k in COUNT_FIELDS}
+        share = snap.get("cache_hit_share", UNKNOWN)
+        if not is_num(share): share = hit_share(fields["fresh_input"], fields["cache_write"], fields["cache_read"])
+        skipped += skipped_count(snap.get("skipped"))
+        if m and (m.get("running_ts") or m.get("terminal_ts") or m.get("accept_state")): outcome, wall = outcome_for(m), wall_for(m)
+        else:
+            outcome = snap.get("outcome", "no handoff"); outcome = outcome if outcome in ("accepted", "rejected", "unreviewed", "no handoff") else "no handoff"
+            wall = clean_num(snap.get("wall_seconds", UNKNOWN))
+    else:
+        cli = m["cli"] if m and m["cli"] != UNKNOWN else file_cli
+        role = m["role"] if m else UNKNOWN
+        model = file_model
+        outcome, wall = outcome_for(m), wall_for(m)
+        if cli == UNKNOWN and find_claude_transcript(task, wid)[0]: cli = "claude"
+        data = live_fields(task, wid, cli)
+        skipped += data["skipped"]
+        session = data.get("session", UNKNOWN)
+        fields = {k: data.get(k, UNKNOWN) for k in COUNT_FIELDS}
+        if model == UNKNOWN: model = data.get("model", UNKNOWN)
+        share = hit_share(fields["fresh_input"], fields["cache_write"], fields["cache_read"])
+    rec = {"id": wid, "task": task, "cli": cli or UNKNOWN, "model": model or UNKNOWN, "role": role or UNKNOWN, "session": session or UNKNOWN, "cache_hit_share": share, "wall_seconds": wall, "outcome": outcome, "skipped": skipped}
+    rec.update(fields); return rec
+def collect_workers(task, td):
+    ids, meta, ledger_skipped = discover_workers(td)
+    return [build_worker(task, td, wid, meta) for wid in ids], ledger_skipped
+# --- snap ---
+def snap_record(task, td, wid, cli, session_id=None):
+    meta, _ = ledger_meta(td)
+    m = meta.get(wid)
+    _, file_model = read_model_file(td, wid)
+    live = live_fields(task, wid, cli, session_id)
+    record = {"id": wid, "task": task, "cli": cli, "model": live.get("model", UNKNOWN), "role": m["role"] if m else UNKNOWN, "session": live.get("session", UNKNOWN),
+              "cache_hit_share": hit_share(live.get("fresh_input", UNKNOWN), live.get("cache_write", UNKNOWN), live.get("cache_read", UNKNOWN)), "skipped": skipped_count(live.get("skipped"))}
+    for k in COUNT_FIELDS: record[k] = live.get(k, UNKNOWN)
+    if m and (m.get("running_ts") or m.get("terminal_ts") or m.get("accept_state")): record["outcome"], record["wall_seconds"] = outcome_for(m), wall_for(m)
+    else: record["outcome"], record["wall_seconds"] = "no handoff", UNKNOWN
+    if record["model"] == UNKNOWN: record["model"] = file_model
+    # keep previous good numbers if the source is gone (e.g. a deleted opencode session)
+    old_path = os.path.join(td, "run", wid + ".usage")
+    if os.path.isfile(old_path):
+        old, old_sk = load_snapshot(old_path)
+        if old is not None:
+            for k in ("model", "session", "role"):
+                record[k] = old[k] if record[k] == UNKNOWN and old.get(k) not in (None, "", UNKNOWN) else record[k]
+            old_known = any(old.get(k, UNKNOWN) != UNKNOWN for k in COUNT_FIELDS)
+            new_known = any(record.get(k, UNKNOWN) != UNKNOWN for k in COUNT_FIELDS)
+            if old_known and not new_known:
+                for k in COUNT_FIELDS: record[k] = clean_num(old.get(k, UNKNOWN))
+                if old.get("cache_hit_share", UNKNOWN) != UNKNOWN: record["cache_hit_share"] = old["cache_hit_share"]
+                record["skipped"] = skipped_count(old.get("skipped"))
+        else: record["skipped"] += old_sk
+    return record, bool(live.get("failed"))
+def cmd_snap(task, wid, cli, session_id, as_json):
+    td = task_dir(task)
+    if td is None or not os.path.isdir(td): return err("usage: unknown task '%s'" % task, 2)
+    if not valid_id(wid): return err("usage: bad worker id '%s'" % wid, 2)
+    if cli not in ("claude", "opencode", "codex"): return err("usage: cli must be claude, opencode or codex (got '%s')" % cli, 2)
+    rec, failed = snap_record(task, td, wid, cli, session_id)
+    run_dir = os.path.join(td, "run")
+    try:
+        os.makedirs(run_dir, exist_ok=True)
+        out_path = os.path.join(run_dir, wid + ".usage"); tmp = out_path + ".tmp.%d" % os.getpid()
+        with open(tmp, "w", encoding="utf-8") as fh: json.dump(rec, fh, indent=2, sort_keys=True); fh.write("\n")
+        os.replace(tmp, out_path)
+    except Exception as e: return err("usage: cannot write snapshot: %s" % e, 2)
+    if failed: return err("usage: snapshot incomplete for %s: source export failed or unavailable" % wid, 1)
+    print(json.dumps(rec, indent=2, sort_keys=True) if as_json else out_path)
+    return 0
+# --- session ---
+def session_record(label, cli, data):
+    rec = {"session": label, "cli": cli, "model": data.get("model", UNKNOWN),
+           "cache_hit_share": hit_share(data.get("fresh_input", UNKNOWN), data.get("cache_write", UNKNOWN), data.get("cache_read", UNKNOWN)), "skipped": skipped_count(data.get("skipped"))}
+    for k in COUNT_FIELDS: rec[k] = data.get(k, UNKNOWN)
+    return rec
+def emit_session(rec, as_json):
+    if as_json: print(json.dumps(rec, indent=2, sort_keys=True)); return
+    print_table([dict(rec, id=rec["session"], role=UNKNOWN, wall_seconds=UNKNOWN, outcome=UNKNOWN)])
+def cmd_session(arg, as_json):
+    cli = "claude"
+    if os.path.isfile(arg):
+        path = arg; label = os.path.basename(arg)
+        if label.endswith(".jsonl"): label = label[:-6]
+    elif arg.startswith("ses_"):
+        txt = run(["opencode", "session", "export", arg], timeout=OPENCODE_EXPORT_TIMEOUT)
+        if txt is None: return err("usage: session '%s' could not be exported" % arg, 2)
+        emit_session(session_record(arg, "opencode", parse_opencode_export(txt)), as_json)
+        return 0
+    else:
+        root = os.path.join(home_dir(), ".claude", "projects")
+        matches = sorted(glob.glob(os.path.join(root, "*", arg + ".jsonl")))
+        if not matches: matches = sorted(glob.glob(os.path.join(root, "*", arg)))
+        if not matches: return err("usage: session '%s' not found" % arg, 2)
+        path = matches[0]; label = arg[:-6] if arg.endswith(".jsonl") else arg
+    emit_session(session_record(label, cli, claude_data_for_paths(path)), as_json)
+    return 0
+# --- table and json output ---
+CTL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+def clean_text(v): return CTL_RE.sub("", v if isinstance(v, str) else str(v))
+def fmt_cell(col, v):
+    if col == "cache_hit" and is_num(v): return "%.1f%%" % (v * 100.0)
+    if v == UNKNOWN or v is None: return UNKNOWN
+    if isinstance(v, float) and v.is_integer(): return str(int(v))
+    return str(v)
+def print_grid(cols, rows):
+    cols = [clean_text(c) for c in cols]
+    rows = [[clean_text(c) for c in cells] for cells in rows]
+    widths = [len(c) for c in cols]
+    for cells in rows:
+        for i, c in enumerate(cells):
+            if len(c) > widths[i]: widths[i] = len(c)
+    line = lambda cells: "  ".join(cells[i].ljust(widths[i]) for i in range(len(cells))).rstrip()
+    print(line(list(cols)))
+    for cells in rows: print(line(cells))
+def print_table(workers, ledger_skipped=0):
+    rows = [[fmt_cell(c, w.get("cache_hit_share", UNKNOWN) if c == "cache_hit" else w.get(c, UNKNOWN)) for c in WORKER_COLS] for w in workers]
+    print_grid(WORKER_COLS, rows)
+    total_skipped = skipped_count(ledger_skipped) + (sum(skipped_count(w.get("skipped")) for w in workers) if workers else 0)
+    if total_skipped: print("skipped: %d broken line(s)/file(s)" % total_skipped)
+def compute_roles(task, td):
+    groups, token_fields = {}, ("fresh_input", "cache_write", "cache_read", "output")
+    for w in collect_workers(task, td)[0]:
+        g = groups.setdefault((w["role"], w["model"]), {"role": w["role"], "model": w["model"], "workers": 0, "accepted": 0, "turns": 0, "fresh_input": 0, "cache_write": 0, "cache_read": 0, "output": 0, "known": dict.fromkeys(("turns",) + token_fields, True)})
+        g["workers"] += 1; g["accepted"] += 1 if w["outcome"] == "accepted" else 0
+        if is_num(w["turns"]): g["turns"] += w["turns"]
+        else: g["known"]["turns"] = False
+        for f in token_fields:
+            if is_num(w[f]): g[f] += w[f]
+            else: g["known"][f] = False
+    result = []
+    for key in sorted(groups):
+        g = groups[key]; known = g["known"]
+        public = {k: (g[k] if known[k] else UNKNOWN) for k in ("turns",) + token_fields}
+        total = sum(g[f] for f in token_fields) if all(known[f] for f in token_fields) else UNKNOWN
+        per = round(total / float(g["accepted"]), 2) if g["accepted"] > 0 and is_num(total) else UNKNOWN
+        result.append({"role": g["role"], "model": g["model"], "workers": g["workers"], "accepted": g["accepted"],
+            "turns": public["turns"], "fresh_input": public["fresh_input"], "cache_write": public["cache_write"],
+            "cache_read": public["cache_read"], "output": public["output"], "total_tokens": total, "tokens_per_accepted": per})
+    return result
+def print_roles(rows):
+    def cell(v):
+        if isinstance(v, float) and v.is_integer(): v = int(v)
+        return str(v)
+    print_grid(ROLE_COLS, [[cell(r.get(c, UNKNOWN)) for c in ROLE_COLS] for r in rows])
+# --- main ---
+def err(msg, code=2): sys.stderr.write(msg + "\n"); return code
+def default_task():
+    t = os.environ.get("DEVKIT_TASK", "")
+    if t: return t
+    ledger = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ledger")
+    out = run([ledger, "current"], timeout=5)
+    return out.strip() if out and out.strip() else None
+def resolve_task(task):
+    if not task: task = default_task()
+    if not task: return None, None, err("usage: no task (pass -t <task> or set DEVKIT_TASK)")
+    td = task_dir(task)
+    if td is None or not os.path.isdir(td): return None, None, err("usage: unknown task '%s'" % task)
+    return task, td, 0
+def main(argv):
+    args, as_json, task, clean, i = list(argv), False, None, [], 0
+    while i < len(args):
+        a = args[i]
+        if a == "--json": as_json = True; i += 1
+        elif a in ("-t", "--task"):
+            if i + 1 >= len(args): return err("usage: %s needs a task id" % a)
+            task = args[i + 1]; i += 2
+        elif a in ("-h", "--help"): sys.stdout.write(HELP); return 0
+        else: clean.append(a); i += 1
+    cmd = clean[0] if clean else "workers"
+    if cmd == "snap":
+        if len(clean) < 4 or len(clean) > 5: return err("usage: usage snap <task> <id> <cli> [session-id]")
+        return cmd_snap(clean[1], clean[2], clean[3], clean[4] if len(clean) == 5 else None, as_json)
+    if cmd == "session":
+        if len(clean) != 2: return err("usage: usage session <jsonl|id> [--json]")
+        return cmd_session(clean[1], as_json)
+    if cmd == "roles":
+        if len(clean) != 1: return err("usage: usage roles [-t task] [--json]")
+        t, td, rc = resolve_task(task)
+        if rc: return rc
+        rows = compute_roles(t, td)
+        if as_json: print(json.dumps(rows, indent=2, sort_keys=True))
+        else: print_roles(rows)
+        return 0
+    if cmd == "workers":
+        if len(clean) > 1: return err("usage: usage [-t task] [--json]")
+        t, td, rc = resolve_task(task)
+        if rc: return rc
+        workers, ledger_skipped = collect_workers(t, td)
+        if as_json: print(json.dumps(workers, indent=2, sort_keys=True))
+        else: print_table(workers, ledger_skipped)
+        return 0
+    return err("usage: unknown command '%s'\n%s" % (cmd, HELP.rstrip()))
+if __name__ == "__main__":
+    try: sys.exit(main(sys.argv[1:]))
+    except BrokenPipeError: sys.exit(0)

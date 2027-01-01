@@ -1,0 +1,635 @@
+#!/usr/bin/env bash
+# Desks: long-lived Claude leads in their own Rex workspace and git worktree.
+# Usage: desk open <name> [--repo PATH] [--mode MODE] [--quiet] [--brief FILE | --prompt TEXT]
+#        desk list [--json]
+#        desk close <name> [--discard] [--force]
+#        desk notify <name>                 (Claude Notification hook; JSON on stdin)
+#        desk reopen <name> [--fresh]
+# Desk records live in ${DEVKIT_DESK_HOME:-$HOME/.config/dev-kit/desks}/<name>/.
+set -u
+here=$(cd "$(dirname "$0")" && pwd) || exit 2
+. "$here/wtlock" || { echo "desk: cannot load wtlock" >&2; exit 2; }
+die() { echo "desk: $*" >&2; exit 2; }
+usage() {
+  printf '%s\n' "usage: desk open <name> [--repo PATH] [--mode MODE] [--quiet] [--brief FILE | --prompt TEXT]" \
+    "       desk list [--json]" "       desk close <name> [--discard] [--force]" "       desk notify <name>" "       desk reopen <name> [--fresh]" >&2
+  exit 2
+}
+valid_name() { local n=${1:-}; [[ $n =~ ^[a-z][a-z0-9-]{0,30}$ ]]; }
+desk_home() {
+  if [ -n "${DEVKIT_DESK_HOME:-}" ]; then printf '%s' "$DEVKIT_DESK_HOME"; return 0; fi
+  if [ -n "${HOME:-}" ]; then printf '%s' "$HOME/.config/dev-kit/desks"; return 0; fi
+  return 1
+}
+desk_lock_acquire() { # <dhome> <name>: one lock per desk, held across open, close and reopen
+  mkdir -p "$1" || return 1
+  wt_lock_acquire "$1/.$2.lock"
+}
+rf() { # record file -> value (empty when absent)
+  [ -f "$1/$2" ] && cat "$1/$2" 2>/dev/null
+  return 0
+}
+wf() { printf '%s\n' "$3" > "$1/$2"; }
+clean_text() { # one line, no terminal controls (C0, DEL, UTF-8 C1) or internal field separator, bounded
+  printf '%s' "${1:-}" | tr '\n\r\t|' '    ' | LC_ALL=C sed $'s/\302[\200-\237]//g' | tr -d '\000-\010\013-\037\177' | cut -c1-"${2:-400}"
+}
+real_path() { (cd "$1" 2>/dev/null && pwd -P) || printf '%s' "$1"; }
+is_registered_worktree() { # <repo> <wt>: true only when <wt> is listed as a worktree of <repo>
+  local repo=$1 wt=$2 rp line p
+  [ -n "$repo" ] && [ -n "$wt" ] || return 1
+  rp=$(real_path "$wt")
+  while IFS= read -r line; do
+    case $line in 'worktree '*) p=${line#worktree }; [ "$(real_path "$p")" = "$rp" ] && return 0;; esac
+  done < <(git -C "$repo" worktree list --porcelain 2>/dev/null)
+  return 1
+}
+resolve_repo() { # prints nothing; sets REPO DEVDIR
+  local r=$1 top common main
+  top=$(git -C "$r" rev-parse --show-toplevel 2>/dev/null) || { echo "desk: not a git repository: $r" >&2; return 1; }
+  top=$(cd "$top" 2>/dev/null && pwd -P) || return 1
+  common=$(git -C "$top" rev-parse --git-common-dir 2>/dev/null) || return 1
+  case $common in /*) ;; *) common="$top/$common";; esac
+  common=$(cd "$common" 2>/dev/null && pwd -P) || common="$top/.git"
+  if [ "$(basename "$common")" = .git ]; then main=$(dirname "$common"); else main=$top; fi
+  REPO=$top; DEVDIR="$main/.devkit"
+}
+default_ref() { # <repo>: default branch ref, for the unmerged-commit check
+  local r=$1 ref cur
+  cur=$(git -C "$r" symbolic-ref -q refs/remotes/origin/HEAD 2>/dev/null) || cur=
+  if [ -n "$cur" ] && git -C "$r" rev-parse -q --verify "$cur^{commit}" >/dev/null 2>&1; then printf '%s\n' "$cur"; return 0; fi
+  for ref in refs/heads/main refs/heads/master refs/remotes/origin/main refs/remotes/origin/master; do
+    if git -C "$r" rev-parse -q --verify "$ref^{commit}" >/dev/null 2>&1; then printf '%s\n' "$ref"; return 0; fi
+  done
+  cur=$(git -C "$r" symbolic-ref -q HEAD 2>/dev/null) || cur=
+  case $cur in ''|refs/heads/desk/*) return 1;; esac
+  git -C "$r" rev-parse -q --verify "$cur^{commit}" >/dev/null 2>&1 || return 1
+  printf '%s\n' "$cur"
+}
+is_build_ignored() { # fixed build-output names anywhere in the ignored path
+  local p=${1:-}
+  while [ -n "$p" ]; do
+    case ${p%%/*} in node_modules|dist|build|target|.venv|__pycache__|.next|coverage) return 0;; esac
+    case $p in */*) p=${p#*/};; *) break;; esac
+  done
+  return 1
+}
+jsonq() { # <agents|notify|list> [args]: JSON bridge on perl JSON::PP (core, no python)
+  perl -MJSON::PP -MCwd=realpath -e '
+    my ($mode, @a) = @ARGV;
+    sub clean { my $v = shift // ""; $v =~ s/[\t\r\n|]/ /g; $v }
+    my $dec = sub { eval { JSON::PP->new->utf8->decode(shift) } };
+    if ($mode eq "agents") {
+      binmode STDOUT, ":utf8"; # decoded text goes out as UTF-8, never as lone high bytes
+      local $/; my $d = $dec->(<STDIN>) // [];
+      my $e = ref($d) eq "HASH" ? ((grep { ref($_) eq "ARRAY" } values %$d)[0] // []) : ref($d) eq "ARRAY" ? $d : [];
+      for my $x (@$e) { next unless ref($x) eq "HASH";
+        my $cwd = $x->{cwd} // ""; $cwd = "" unless $cwd;
+        if (length $cwd) { my $r = realpath($cwd); $cwd = $r if defined $r; }
+        my $g = sub { my ($k, $alt) = @_; exists $x->{$k} ? $x->{$k} : $alt ? $x->{$alt} : "" };
+        print join("|", map { clean($_) } ($cwd, $g->("name"), $g->("status", "state"), $g->("waitingFor", "waiting_for"), $g->("pid"), $g->("sessionId", "session_id"))), "\n";
+      }
+    } elsif ($mode eq "notify") {
+      binmode STDOUT, ":utf8"; # decoded text goes out as UTF-8, never as lone high bytes
+      local $/; my $d = $dec->(<STDIN>); exit 1 unless ref($d) eq "HASH";
+      my $t = exists $d->{notification_type} ? $d->{notification_type} : $d->{type}; $t = "" unless defined $t;
+      exit 1 unless $t =~ m{^(permission_prompt|elicitation_dialog|agent_needs_input)$};
+      my $m = $d->{message} // ""; $m =~ s/[\t\r\n]/ /g; print "$t\t$m";
+    } elsif ($mode eq "list") {
+      my ($sf, $hf, $usage) = @a; my (%h, @out);
+      if (open my $fh, "<", $hf) { while (<$fh>) { chomp; my @f = split /\|/, $_, 7; next if @f < 7;
+        push @{ $h{$f[0]} }, { id => $f[1], task => $f[2], running => ($f[3] eq "1" ? JSON::PP::true : JSON::PP::false),
+          reviewed => ($f[4] eq "1" ? JSON::PP::true : JSON::PP::false), state => $f[5], label => $f[6] };
+      } }
+      open my $sfh, "<", $sf or exit 1;
+      while (<$sfh>) { chomp; my @f = split /\|/, $_, 18; next if @f < 18;
+        my %e = ( name => $f[1], status => $f[2], state => $f[2], goal => $f[3], repo => $f[4], worktree => $f[5], branch => $f[6],
+          age => $f[7], age_seconds => $f[8] =~ /^\d+$/ ? 0 + $f[8] : 0, live_name => $f[9], question => $f[10], waiting_for => $f[11],
+          last_ledger => $f[12], last => $f[12], task => $f[13], mode => $f[14],
+          helpers => $h{$f[1]} // [], blocked_helpers => [ grep { length } split /,/, $f[16] ] );
+        if (($usage // "0") eq "1") { $e{context} = $f[17]; $e{context_length} = $f[17]; }
+        push @out, \%e;
+      }
+      print JSON::PP->new->encode(\@out);
+    }' "$@"
+}
+agents_json() { if command -v claude >/dev/null 2>&1; then claude agents --json 2>/dev/null || printf '[]\n'; else printf '[]\n'; fi; }
+marker_matches() { awk -v n="$2" '{ sub(/\r$/, ""); sub(/^[ \t]+/, ""); sub(/[ \t]+$/, ""); if ($0 == n) f=1 } END{exit !f}' "$1" 2>/dev/null; } # <file> <name>: any stripped line is exactly the desk name
+agents_has_name() { printf '%s\n' "$1" | awk -F'|' -v n="$2" '$2==n{f=1} END{exit !f}'; } # <rows> <name>
+live_in_folder() { # <folder>: prints name|pid|status for a live session in that folder; rc 0 when found
+  local w; w=$(real_path "$1")
+  agents_json | jsonq agents | awk -F'|' -v w="$w" '$1==w { print $2 "|" $5 "|" $3; f=1; exit } END{exit !f}'
+}
+live_desk_warning() { # <agent rows> <desk_home> <name>: prints the new desk count when it is at least 6
+  local n wt count=0 live=0 wts= seen= cwd rest
+  for n in "$2"/*; do
+    [ -d "$n" ] || continue
+    n=${n##*/}
+    { [ "$n" = "$3" ] || ! valid_name "$n"; } && continue
+    count=$((10#$count + 1))
+    wt=$(cat "$2/$n/worktree" 2>/dev/null) || wt=
+    [ -z "$wt" ] || { case $'\n'$wts in *$'\n'"$wt"$'\n'*) ;; *) wts="$wts$wt"$'\n';; esac; }
+  done
+  while IFS='|' read -r cwd rest; do
+    [ -n "$cwd" ] || continue
+    case $'\n'$wts in *$'\n'"$cwd"$'\n'*) ;; *) continue;; esac
+    case $'\n'$seen in *$'\n'"$cwd"$'\n'*) ;; *) seen="$seen$cwd"$'\n'; live=$((10#$live + 1));; esac
+  done <<< "$1"
+  [ "$count" -ge "$live" ] || count=$live
+  if [ "$count" -ge 5 ]; then printf '%s\n' "$((10#$count + 1))"; else printf '0\n'; fi
+}
+helper_rows() { # <devdir> <desk name>: rows hid|task|running|reviewed|pid|hstate|label
+  local df hid tdir tname stf hstatus hp rest running reviewed hstate label
+  [ -n "$1" ] && [ -d "$1/tasks" ] || return 0
+  for df in "$1"/tasks/*/run/*.desk; do
+    [ -f "$df" ] || continue
+    marker_matches "$df" "$2" || continue
+    hid=${df##*/}; hid=${hid%.desk}; tdir=${df%/run/*.desk}; tname=${tdir##*/}
+    stf="${df%.desk}.status"; hstatus= hp=
+    [ ! -f "$stf" ] || read -r hstatus hp _rest < "$stf" 2>/dev/null || :
+    running=0
+    if [ "$hstatus" = running ] && [ -n "${hp:-}" ]; then
+      case $hp in *[!0-9]*) ;; *) if kill -0 "$hp" 2>/dev/null; then running=1; fi;; esac
+    fi
+    reviewed=0
+    if [ -f "$tdir/ledger.tsv" ] && awk -F'\t' -v id="$hid" '$2=="accept" && (index($3, id " accepted")==1 || index($3, id " rejected")==1){f=1} END{exit !f}' "$tdir/ledger.tsv" 2>/dev/null; then reviewed=1; fi
+    hstate=
+    [ ! -f "$tdir/view.log" ] || hstate=$(awk -F'\t' -v id="$hid" '$2==id && $3=="view-state"{l=$4} END{print l}' "$tdir/view.log" 2>/dev/null | sed -n 's/.* to=\([a-z]*\).*/\1/p')
+    label=
+    [ "$hstate" != blocked ] || label=blocked
+    [ "$running" = 1 ] && label="${label:+$label,}running"
+    [ "$reviewed" = 0 ] && label="${label:+$label,}unreviewed"
+    printf '%s|%s|%s|%s|%s|%s|%s\n' "$hid" "$tname" "$running" "$reviewed" "${hp:-}" "$hstate" "$label"
+  done
+}
+dirty_submodules() { # <wt>: paths of submodules that carry uncommitted changes
+  git -C "$1" submodule foreach --recursive --quiet 'p=$(git status --porcelain --ignore-submodules=none 2>/dev/null); [ -z "$p" ] || printf "%s\n" "$sm_path"' 2>/dev/null
+}
+worktree_add() { # <repo> <wt> <branch>; one retry while holding the shared repo worktree lock
+  local repo=$1 wt=$2 branch=$3 lock attempt out rc held=${wtlock:-}
+  mkdir -p "$(dirname "$wt")" || return 1
+  lock=$(wt_lock_path "$repo") || return 1
+  wt_lock_acquire "$lock" || return 1
+  for attempt in 1 2; do
+    if git -C "$repo" show-ref --verify --quiet "refs/heads/$branch"; then
+      out=$(git -C "$repo" worktree add -q "$wt" "$branch" 2>&1); rc=$?
+    else
+      out=$(git -C "$repo" worktree add -q "$wt" -b "$branch" 2>&1); rc=$?
+    fi
+    if [ "$rc" -eq 0 ]; then wt_lock_release; wtlock=$held; return 0; fi
+    [ "$attempt" -eq 1 ] || break
+    sleep 0.2 # sleep-ok: one retry after a transient worktree add failure
+  done
+  wt_lock_release; wtlock=$held
+  [ -z "$out" ] || printf '%s\n' "$out" | head -n 5 >&2
+  return 1
+}
+write_settings() { # <file> <desk name>
+  local q="'$(printf '%s' "$here/desk" | sed "s/'/'\\\\''/g")' notify $2"
+  perl -MJSON::PP -e 'print JSON::PP->new->encode({hooks => {Notification => [{hooks => [{type => "command", command => $ARGV[0]}]}]}}), "\n"' "$q" > "$1"
+}
+save_work() { # <worktree> <desk name>: snapshot tracked, untracked and ignored non-build work to refs/devkit/desks/<name>
+  local wt=$1 name=$2 status p entry idx tree commit parent
+  local -a ign_paths=()
+  status=$(git -C "$wt" status --porcelain 2>/dev/null) || return 1
+  while IFS= read -r -d '' entry; do
+    case $entry in '!! '*) p=${entry#!! }; p=${p%/}; is_build_ignored "$p" || ign_paths+=("$p");; esac
+  done < <(git -C "$wt" status --porcelain -z --ignored=matching 2>/dev/null)
+  if [ -z "$status" ] && [ ${#ign_paths[@]} -eq 0 ]; then return 0; fi
+  idx=$(mktemp "${TMPDIR:-/tmp}/desk-index.XXXXXX") || return 1
+  rm -f "$idx"
+  if git -C "$wt" rev-parse --verify -q HEAD >/dev/null 2>&1; then
+    GIT_INDEX_FILE="$idx" git -C "$wt" read-tree HEAD || { rm -f "$idx"; return 1; }
+  fi
+  GIT_INDEX_FILE="$idx" git -C "$wt" add -A || { rm -f "$idx"; return 1; }
+  if [ ${#ign_paths[@]} -gt 0 ]; then
+    for p in "${ign_paths[@]}"; do
+      GIT_INDEX_FILE="$idx" git -C "$wt" add -f -- "$p" || { rm -f "$idx"; return 1; }
+    done
+  fi
+  tree=$(GIT_INDEX_FILE="$idx" git -C "$wt" write-tree) || { rm -f "$idx"; return 1; }
+  rm -f "$idx"
+  parent=$(git -C "$wt" rev-parse --verify -q "refs/devkit/desks/$name^{commit}" 2>/dev/null) || parent=$(git -C "$wt" rev-parse --verify -q HEAD 2>/dev/null) || parent=
+  set -- "$tree"; [ -z "$parent" ] || set -- "$tree" -p "$parent"
+  commit=$(printf 'desk %s: saved work\n' "$name" | GIT_AUTHOR_NAME=dev-kit GIT_AUTHOR_EMAIL=dev-kit@localhost GIT_COMMITTER_NAME=dev-kit GIT_COMMITTER_EMAIL=dev-kit@localhost git -C "$wt" commit-tree "$@") || return 1
+  git -C "$wt" update-ref "refs/devkit/desks/$name" "$commit" || return 1
+  echo "desk: saved uncommitted work of $name to refs/devkit/desks/$name ($commit)"
+  return 0
+}
+load_record() { # <cmd> <name>: sets dhome rec repo devdir wt branch mode backend task goal ws; exits on unknown desk
+  dhome=$(desk_home) || { echo "desk: $1: HOME or DEVKIT_DESK_HOME is not set" >&2; exit 1; }
+  rec="$dhome/$2"
+  [ -d "$rec" ] || { echo "desk: $1: unknown desk '$2'; run bin/desk list to see the desks" >&2; exit 1; }
+  repo=$(rf "$rec" repo); devdir=$(rf "$rec" devkit_dir); wt=$(rf "$rec" worktree)
+  branch=$(rf "$rec" branch); [ -n "$branch" ] || branch="desk/$2"
+  mode=$(rf "$rec" mode); [ -n "$mode" ] || mode=auto
+  backend=$(rf "$rec" backend); [ -n "$backend" ] || backend=rex
+  task=$(rf "$rec" task); goal=$(rf "$rec" goal); ws=$(rf "$rec" ws)
+  [ -n "$devdir" ] || { [ -n "$repo" ] && devdir="$repo/.devkit"; }
+}
+ws_open_record() { # <rec> <name> <wt> <devdir> <backend>: open workspace, record ids, return its rc
+  view_ws_open "$2" "$3" "DEVKIT_DESK=$2" "DEVKIT_DIR=$4" "DEVKIT_VIEW=$5" "CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS=150000" ${DEVKIT_DESK_HOME:+"DEVKIT_DESK_HOME=$DEVKIT_DESK_HOME"}
+  local rc=$?
+  [ -z "${vws:-}" ] || wf "$1" ws "$vws" 2>/dev/null || :
+  [ -z "${vtab:-}" ] || wf "$1" tab "$vtab" 2>/dev/null || :
+  [ -z "${vpane:-}" ] || wf "$1" pane "$vpane" 2>/dev/null || :
+  return $rc
+}
+open_fail() { echo "desk: open: $1; record kept at $rec (clean with bin/desk close $name --force)" >&2; exit 1; }
+reopen_fail() { echo "desk: reopen $name: $1; record kept at $rec" >&2; exit 1; }
+desk_instructions() { # <name> <devdir>: the shared desk prompt prefix
+  printf 'you are desk %s; start tasks as %s-<slug>; ask the user only through AskUserQuestion; keep state.md current; one desk is one deliverable; use swarms; never push without asking. Write reports under %s.' "$1" "$1" "$2"
+}
+desk_start() { # <verb> <name> <mode> <settings> <extra-flag> [launch...]; exits with the open/reopen message on failure
+  local v=$1 n=$2 m=$3 s=$4 x=$5; shift 5
+  if [ "$VIEW_BE" = herdr ] && [ $# -gt 0 ]; then # herdr refuses a line break in an argument: pass a pointer to the text
+    printf '%s\n' "$1" > "$rec/launch.md" && set -- "Read $rec/launch.md and follow it."
+  fi
+  local said
+  said=$(unset DEVKIT_DESK; view_start "$n" claude "$vpane" -n "$n" ${x:+"$x"} --permission-mode "$m" --settings "$s" "$@" 2>&1) && return 0
+  case $said in *agent_not_ready*) # claude is up but asking something, such as trusting a new repo: never answer it here
+    echo "desk: $n is waiting on a startup question; open workspace ${vws:-} and answer it" >&2; return 0;; esac
+  printf '%s\n' "$said" >&2 # the app's reply matters only when it failed
+  [ "$v" = open ] && open_fail "could not start claude in workspace $vws"
+  echo "desk: reopen $n: could not start claude in workspace ${vws:-}; record kept at $rec; clean with bin/desk close $n --force" >&2
+  exit 1
+}
+print_desk() { # <name> <verb> <mode> <repo> <wt> <branch> [task] [workspace]
+  printf 'desk %s %s\nmode: %s\nrepo: %s\nworktree: %s\nbranch: %s\n' "$1" "$2" "$3" "$4" "$5" "$6"
+  [ -z "${7:-}" ] || printf 'task: %s\n' "$7"
+  [ -z "${8:-}" ] || printf 'workspace: %s\n' "$8"
+}
+
+cmd=${1:-}
+[ $# -gt 0 ] && shift
+case $cmd in
+  open)
+    name= repo_arg= mode=auto quiet=0 brief= prompt= have_brief=0 have_prompt=0
+    while [ $# -gt 0 ]; do
+      case $1 in
+        --repo) [ $# -ge 2 ] || die "open: --repo needs a path"; repo_arg=$2; shift 2;;
+        --mode) [ $# -ge 2 ] || die "open: --mode needs a value"; mode=$2; shift 2;;
+        --quiet) quiet=1; shift;;
+        --brief) [ $# -ge 2 ] || die "open: --brief needs a file"; brief=$2; have_brief=1; shift 2;;
+        --prompt) [ $# -ge 2 ] || die "open: --prompt needs text"; prompt=$2; have_prompt=1; shift 2;;
+        -*) die "open: unknown option '$1'";;
+        *) [ -z "$name" ] || die "open: unexpected argument '$1'"; name=$1; shift;;
+      esac
+    done
+    [ -n "$name" ] || die "open: needs a desk name"
+    valid_name "$name" || die "open: name '$name' must match [a-z][a-z0-9-]{0,30}"
+    [ "$have_brief" = 0 ] || [ "$have_prompt" = 0 ] || die "open: use --brief or --prompt, not both"
+    [ -n "$mode" ] || die "open: --mode needs a value"
+    prompt_text=$prompt
+    if [ "$have_brief" = 1 ]; then
+      [ -r "$brief" ] || die "open: cannot read brief $brief"
+      prompt_text=$(cat "$brief") || die "open: cannot read brief $brief"
+    fi
+    command -v claude >/dev/null 2>&1 || die "open: claude is not installed or not on PATH"
+    dhome=$(desk_home) || die "open: HOME or DEVKIT_DESK_HOME is not set"
+    resolve_repo "${repo_arg:-$PWD}" || exit 1
+    if [ -z "${DEVKIT_VIEW:-}" ]; then
+      sview=$("$here/settings" get view 2>/dev/null) || sview=
+      case $sview in herdr|rex|auto|off) DEVKIT_VIEW=$sview;; esac
+    fi
+    # shellcheck source=/dev/null
+    . "$here/view" || die "open: cannot load view driver"
+    view_pick || VIEW_BE=headless
+    case ${VIEW_BE:-} in
+      rex|herdr) BACKEND=$VIEW_BE;;
+      *) echo "desk: open: no workspace app; run inside Rex or HERDR_WORKSPACE_ID or set DEVKIT_VIEW=rex|herdr" >&2; exit 1;;
+    esac
+    mkdir -p "$dhome" || die "open: cannot create desk state at $dhome"
+    desk_lock_acquire "$dhome" "$name" || die "open: could not lock desk '$name'"
+    trap 'wt_lock_release' EXIT
+    rec="$dhome/$name"
+    # exclusive record before any worktree, task, workspace or process side effect
+    mkdir "$rec" 2>/dev/null || die "open: desk '$name' already exists; run bin/desk list or bin/desk close $name"
+    agents=$(agents_json | jsonq agents)
+    if agents_has_name "$agents" "$name"; then
+      rmdir "$rec" 2>/dev/null || :
+      die "open: a session named '$name' is already live; pick another name or close that session"
+    fi
+    nlive=$(live_desk_warning "$agents" "$dhome" "$name")
+    case $nlive in ''|0) ;; *) echo "desk: WARN $nlive live desks; consider closing one with bin/desk close <name>" >&2;; esac
+    wt="$REPO/.devkit/desks/$name"
+    branch="desk/$name"
+    goal=$(clean_text "$(printf '%s\n' "$prompt_text" | awk 'NF{print; exit}')" 200)
+    for kv in "created=$(date +%s)" "repo=$REPO" "devkit_dir=$DEVDIR" "worktree=$wt" "branch=$branch" \
+      "mode=$mode" "quiet=$quiet" "goal=$goal" "backend=$BACKEND"; do
+      wf "$rec" "${kv%%=*}" "${kv#*=}" || die "open: cannot write record $rec"
+    done
+    task=$(env -u DEVKIT_TASK -u DEVKIT_DEPTH -u DEVKIT_WORKER -u DEVKIT_DESK -u CLAUDE_CODE_SESSION_ID DEVKIT_DIR="$DEVDIR" "$here/ledger" start "$name" "desk $name" 2>/dev/null) || open_fail "could not start a dev-kit task in $DEVDIR"
+    wf "$rec" task "$task" || die "open: cannot write record $rec"
+    worktree_add "$REPO" "$wt" "$branch" || open_fail "could not create worktree $wt on $branch"
+    settings="$rec/settings.json"
+    write_settings "$settings" "$name" || open_fail "could not write desk settings $settings"
+    # shellcheck source=/dev/null
+    . "$here/view" || { echo "desk: open: cannot load view driver" >&2; exit 1; }
+    VIEW_BE=$BACKEND; VIEW_RUN_DIR="$rec"
+    ws_open_record "$rec" "$name" "$wt" "$DEVDIR" "$BACKEND" || open_fail "workspace open failed: ${VIEW_ERR:-unknown}"
+    launch=$(desk_instructions "$name" "$DEVDIR")
+    [ -z "$prompt_text" ] || launch="$launch"$'\n\n'"$prompt_text"
+    desk_start open "$name" "$mode" "$settings" "" "$launch"
+    print_desk "$name" open "$mode" "$REPO" "$wt" "$branch" "$task" "$vws"
+    exit 0
+    ;;
+
+  list)
+    json=0
+    while [ $# -gt 0 ]; do
+      case $1 in --json) json=1; shift;; *) die "list: unknown option '$1'";; esac
+    done
+    usage_on=0
+    "$here/settings" is usage >/dev/null 2>&1 && usage_on=1
+    dhome=$(desk_home) || die "list: HOME or DEVKIT_DESK_HOME is not set"
+    td=$(mktemp -d) || { echo "desk: list: cannot create a scratch dir" >&2; exit 1; }
+    trap 'rm -rf "$td"' EXIT
+    fmt_context() { # tokens -> short form like 45k; anything unreadable stays unknown
+      local n=${1:-}
+      case $n in ''|*[!0-9]*) printf 'unknown'; return 0;; esac
+      n=$((10#$n))
+      if [ "$n" -lt 1000 ]; then printf '%s' "$n"
+      elif [ "$n" -lt 1000000 ]; then printf '%sk' $(( (10#$n + 500) / 1000 ))
+      else printf '%sM' $(( (10#$n + 500000) / 1000000 )); fi
+    }
+    latest_transcript() { # <worktree>: newest Claude transcript in that folder's project dir
+      local wt=$1 proj
+      [ -n "$wt" ] || return 0
+      proj="${HOME:-}/.claude/projects/$(printf '%s' "$wt" | sed 's/[^A-Za-z0-9]/-/g')"
+      ls -t "$proj"/*.jsonl 2>/dev/null | head -n 1
+    }
+    agents_json | jsonq agents > "$td/agents.tsv"
+    . "$here/view" || { echo "desk: list: cannot load view driver" >&2; exit 1; }
+    : > "$td/desks.tsv"; : > "$td/helpers.tsv"
+    now=$(date +%s)
+    for rec in "$dhome"/*; do
+      [ -d "$rec" ] || continue
+      name=${rec##*/}
+      valid_name "$name" || continue
+      repo=$(rf "$rec" repo); wt=$(rf "$rec" worktree); branch=$(rf "$rec" branch)
+      goal=$(rf "$rec" goal); backend=$(rf "$rec" backend); ws=$(rf "$rec" ws); pane=$(rf "$rec" pane)
+      task=$(rf "$rec" task); devdir=$(rf "$rec" devkit_dir); mode=$(rf "$rec" mode); created=$(rf "$rec" created)
+      [ -n "$devdir" ] || devdir="$repo/.devkit"
+      # join on cwd == worktree, never on session id
+      best=9 live_name= live_wait= live_status= live_session=
+      wt_cmp=$wt; [ -z "$wt" ] || [ ! -d "$wt" ] || wt_cmp=$(cd "$wt" 2>/dev/null && pwd -P)
+      while IFS='|' read -r acwd aname astatus awaiting apid asid; do
+        [ -n "$wt_cmp" ] && [ "$acwd" = "$wt_cmp" ] || continue
+        r=3
+        case $astatus in waiting|blocked) r=0;; busy|working|active) r=1;; idle|done) r=2;; esac
+        [ -z "$awaiting" ] || r=0
+        if [ "$r" -lt "$best" ]; then best=$r; live_name=$aname; live_wait=$awaiting; live_status=$astatus; live_session=$asid; fi
+      done < "$td/agents.tsv"
+      question=
+      if [ "$best" = 9 ]; then
+        be=$backend; [ -n "$be" ] || be=rex
+        if [ -n "$ws" ] && { [ "$be" = rex ] || [ "$be" = herdr ]; } && VIEW_BE=$be view_ws_owns "$ws" "$name" 2>/dev/null; then
+          status=needs-you; rank=0
+          question='open the workspace: claude is not running or is asking something'
+        else status=gone; rank=3; fi
+      elif [ "$best" = 0 ]; then status=needs-you; rank=0
+      elif [ "$best" = 1 ]; then status=working; rank=1
+      else status=idle; rank=2
+      fi
+      if [ "$status" != gone ] && [ -n "$pane" ] && [ -n "$ws" ] && [ -z "$question" ]; then
+        [ "$backend" != rex ] || question=$(REX_SESSION=$ws VIEW_BE=rex view_question "$name" "$pane" 2>/dev/null) || :
+        [ "$backend" != herdr ] || question=$(VIEW_BE=herdr view_question "$name" "$pane" 2>/dev/null) || :
+        question=$(clean_text "$question" 300)
+        [ -z "$question" ] || { status=needs-you; rank=0; }
+      fi
+      helpers_text= blocked_ids=
+      while IFS='|' read -r hid tname running reviewed hp hstate label; do
+        [ -n "$hid" ] || continue
+        printf '%s|%s|%s|%s|%s|%s|%s\n' "$name" "$hid" "$tname" "$running" "$reviewed" "$hstate" "$label" >> "$td/helpers.tsv"
+        [ -z "$label" ] || helpers_text="${helpers_text:+$helpers_text }$hid($label)"
+        [ -z "$label" ] || blocked_ids="${blocked_ids:+$blocked_ids,}$hid"
+      done < <(helper_rows "$devdir" "$name")
+      last=
+      [ -z "$task" ] || [ ! -f "$devdir/tasks/$task/ledger.tsv" ] || last=$(awk -F'\t' 'NR>1 && $2!="prune"{ph=$2; dec=$3} END{if(ph!="") print ph ": " dec}' "$devdir/tasks/$task/ledger.tsv" 2>/dev/null)
+      last=$(clean_text "$last" 200)
+      # current context length from bin/usage session: live session id, else transcript found for the desk folder
+      ctx=
+      if [ "$usage_on" = 1 ]; then
+        ctx=unknown; ctx_src=$live_session
+        [ -n "$ctx_src" ] || ctx_src=$(latest_transcript "$wt_cmp")
+        if [ -n "$ctx_src" ]; then
+          ctx_val=$("$here/usage" session "$ctx_src" --json 2>/dev/null | awk -F: '/"last_context"/{gsub(/[ ",]/,"",$2); print $2; exit}')
+          ctx=$(fmt_context "${ctx_val:-}")
+        fi
+      fi
+      case $created in ''|*[!0-9]*) created=0;; esac
+      age_s=$((10#$now-10#$created)); [ "$age_s" -ge 0 ] || age_s=0
+      if [ "$age_s" -lt 60 ]; then age="${age_s}s"
+      elif [ "$age_s" -lt 3600 ]; then age="$((10#$age_s/60))m"
+      elif [ "$age_s" -lt 86400 ]; then age="$((10#$age_s/3600))h"
+      else age="$((10#$age_s/86400))d"; fi
+      goal=$(clean_text "$goal" 200); repo=$(clean_text "$repo" 300); wt=$(clean_text "$wt" 300)
+      branch=$(clean_text "$branch" 100); live_name=$(clean_text "$live_name" 100); live_wait=$(clean_text "$live_wait" 100)
+      task=$(clean_text "$task" 100); mode=$(clean_text "$mode" 60); helpers_text=$(clean_text "$helpers_text" 250)
+      blocked_ids=$(clean_text "$blocked_ids" 250)
+      printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' \
+        "$rank" "$name" "$status" "$goal" "$repo" "$wt" "$branch" "$age" "$age_s" "$live_name" "$question" "$live_wait" "$last" "$task" "$mode" "$helpers_text" "$blocked_ids" "$ctx" >> "$td/desks.tsv"
+    done
+    LC_ALL=C sort -t '|' -k1,1n -k2,2 "$td/desks.tsv" > "$td/sorted.tsv"
+    if [ "$json" = 1 ]; then
+      jsonq list "$td/sorted.tsv" "$td/helpers.tsv" "$usage_on"
+    else
+      while IFS='|' read -r rank name status goal repo wt branch age age_s live_name question waiting last task mode helpers_text blocked context; do
+        line="$status  $name  repo=$repo  age=$age"
+        [ "$usage_on" != 1 ] || line="$line  context=$context"
+        [ -z "$goal" ] || line="$line  goal=$goal"
+        [ -z "$live_name" ] || [ "$live_name" = "$name" ] || line="$line  live=$live_name"
+        [ -z "$question" ] || line="$line  question=$question"
+        [ -z "$helpers_text" ] || line="$line  helpers=$helpers_text"
+        [ -z "$last" ] || line="$line  last=$last"
+        printf '%s\n' "$line"
+      done < "$td/sorted.tsv"
+    fi
+    exit 0
+    ;;
+
+  close)
+    discard=0 force=0 name=
+    while [ $# -gt 0 ]; do
+      case $1 in
+        --discard) discard=1; shift;;
+        --force) force=1; shift;;
+        -*) die "close: unknown option '$1'";;
+        *) [ -z "$name" ] || die "close: unexpected argument '$1'"; name=$1; shift;;
+      esac
+    done
+    [ -n "$name" ] || die "close: needs a desk name"
+    valid_name "$name" || die "close: name '$name' must match [a-z][a-z0-9-]{0,30}"
+    dhome=$(desk_home) || { echo "desk: close: HOME or DEVKIT_DESK_HOME is not set" >&2; exit 1; }
+    desk_lock_acquire "$dhome" "$name" || die "close: could not lock desk '$name'"
+    trap 'wt_lock_release' EXIT
+    load_record close "$name"
+    close_fail() { echo "desk: close $name: $*" >&2; exit 1; }
+    blockers=0; bmsgs=
+    add_blocker() { bmsgs="$bmsgs$1"$'\n'; blockers=$((10#$blockers+1)); }
+    # helpers of this desk: <DEVKIT_DIR>/tasks/*/run/<id>.desk containing its exact name
+    [ "$force" = 1 ] || while IFS='|' read -r hid tname running reviewed hp hstate label; do
+      [ -n "$hid" ] || continue
+      if [ "$running" = 1 ]; then
+        add_blocker "helper $hid is still running (task $tname, pid $hp); wait for it to finish, or rerun with --force"; continue
+      fi
+      [ "$reviewed" = 1 ] || add_blocker "helper $hid has no accepted/rejected ledger row (task $tname); review it and record bin/ledger -t $tname accept \"$hid accepted\", or rerun with --force"
+    done < <(helper_rows "$devdir" "$name")
+    wt_exists=0; git_ok=0; wt_dirty=0; ign_bad=0; ign_list=; unmerged_rev=
+    if [ -n "$wt" ] && [ -d "$wt" ]; then wt_exists=1
+      if is_registered_worktree "$repo" "$wt"; then git_ok=1; fi
+      if [ "$git_ok" = 0 ]; then
+        [ "$force" = 1 ] || add_blocker "worktree $wt is not a git worktree; inspect and remove it yourself, or rerun with --force"
+      else
+        while IFS= read -r smp; do
+          [ -n "$smp" ] || continue
+          add_blocker "submodule $smp has uncommitted changes; save them in $wt/$smp with (cd \"$wt/$smp\" && git add -A && git commit -m save) or git stash -u, then retry; --force does not waive submodule work"
+        done < <(dirty_submodules "$wt")
+        st_out=$(git -C "$wt" status --porcelain 2>/dev/null) || st_out=error
+        [ -z "$st_out" ] || wt_dirty=1
+        [ "$wt_dirty" = 0 ] || [ "$force" = 1 ] || add_blocker "worktree has uncommitted changes; commit or stash them, or rerun with --force to save them to refs/devkit/desks/$name"
+        while IFS= read -r -d '' entry; do
+          case $entry in '!! '*) p=${entry#!! }; p=${p%/}; if ! is_build_ignored "$p"; then
+              ign_bad=$((10#$ign_bad+1)); ign_list="${ign_list:+$ign_list, }$p"; fi;; esac
+        done < <(git -C "$wt" status --porcelain -z --ignored=matching 2>/dev/null)
+        [ "$ign_bad" = 0 ] || [ "$force" = 1 ] || add_blocker "ignored files are not known build output: $ign_list; remove or commit them, or rerun with --force"
+        if [ "$force" = 0 ] && [ "$discard" = 0 ]; then
+          target=$(default_ref "$repo" 2>/dev/null) || target=
+          [ -n "$target" ] || target=$(git -C "$repo" rev-parse --verify -q HEAD 2>/dev/null) || target=
+          wt_head=$(git -C "$wt" rev-parse --verify -q HEAD 2>/dev/null) || wt_head=
+          branch_ref=$(git -C "$repo" rev-parse --verify -q "refs/heads/$branch" 2>/dev/null) || branch_ref=
+          for rev in "$wt_head" "$branch_ref"; do
+            [ -n "$rev" ] || continue
+            [ -z "$unmerged_rev" ] || break
+            if [ -z "$target" ] || ! git -C "$repo" merge-base --is-ancestor "$rev" "$target" 2>/dev/null; then unmerged_rev=$rev; fi
+          done
+          [ -z "$unmerged_rev" ] || {
+            defname=${target:-HEAD}; defname=${defname#refs/heads/}; defname=${defname#refs/remotes/}
+            add_blocker "unmerged commits ($unmerged_rev) are not in $defname; merge or cherry-pick them into $defname, or rerun with --discard to close and keep branch $branch"
+          }
+        fi
+      fi
+    fi
+    if [ "$blockers" -gt 0 ]; then printf '%s' "$bmsgs" | while IFS= read -r msg; do echo "desk: close $name: $msg" >&2; done; exit 1; fi
+    # --force saves tracked and untracked work (and ignored non-build files) before anything is removed
+    if [ "$force" = 1 ] && [ "$wt_exists" = 1 ] && [ "$git_ok" = 1 ]; then save_work "$wt" "$name" || close_fail "could not save uncommitted work to refs/devkit/desks/$name; nothing removed"; fi
+    # close only the workspace that still belongs to this desk; find it by label when an interrupted open did not record it
+    if [ -n "$ws" ] || [ "$backend" = rex ] || [ "$backend" = herdr ]; then
+      # shellcheck source=/dev/null
+      . "$here/view" || close_fail "cannot load view driver; record kept at $rec"
+      if [ -z "$ws" ]; then
+        ws=$(VIEW_BE=$backend "view_${backend}_ws_find" "$name" 2>/dev/null); frc=$?
+        if [ "$frc" -eq 0 ]; then :
+        elif [ "$frc" -eq 1 ]; then ws=
+        else close_fail "could not check for a $backend workspace labelled $name; record kept at $rec; check $backend and retry"
+        fi
+      fi
+      if [ -n "$ws" ]; then
+        VIEW_BE=$backend view_ws_owns "$ws" "$name" 2>/dev/null; ownrc=$?
+        if [ "$ownrc" -eq 0 ]; then VIEW_BE=$backend view_ws_close "$ws" || close_fail "could not close workspace $ws; record kept at $rec; close it in $backend and retry"
+        elif [ "$ownrc" -eq 1 ]; then echo "desk: close $name: workspace $ws is not owned by this desk (or already gone); left untouched" >&2
+        else close_fail "could not check workspace $ws ownership in $backend; record kept at $rec; check $backend and retry"
+        fi
+      fi
+    fi
+    if [ -n "$wt" ] && [ -d "$wt" ]; then
+      if is_registered_worktree "$repo" "$wt"; then
+        git -C "$repo" rev-parse --git-dir >/dev/null 2>&1 || close_fail "cannot remove worktree $wt: $repo is not a git repository; record kept at $rec"
+        git -C "$repo" worktree remove --force "$wt" >/dev/null 2>&1 || {
+          is_registered_worktree "$repo" "$wt" || close_fail "could not remove worktree $wt; record kept at $rec; remove it yourself and rerun"
+          case $wt in "$repo"/.devkit/desks/*) rm -rf -- "$wt" 2>/dev/null || :; git -C "$repo" worktree prune >/dev/null 2>&1 || :;; esac
+        }
+        [ ! -d "$wt" ] || close_fail "could not remove worktree $wt; record kept at $rec; remove it yourself and rerun"
+      else
+        echo "desk: close $name: worktree $wt is not a registered worktree of $repo; left untouched" >&2
+      fi
+    fi
+    [ -z "$repo" ] || git -C "$repo" worktree prune >/dev/null 2>&1 || :
+    dtask=$(rf "$rec" task) note=
+    if [ -n "$dtask" ] && [ -f "$devdir/tasks/$dtask/ledger.tsv" ]; then
+      # done only when the task holds its header and start row: recorded work is never marked done unverified
+      if [ "$(awk 'END{print NR}' "$devdir/tasks/$dtask/ledger.tsv")" -le 2 ]; then
+        env -u DEVKIT_WORKER -u DEVKIT_DEPTH DEVKIT_DIR="$devdir" "$here/ledger" -t "$dtask" done --waive "desk closed with nothing recorded" "desk $name closed" >/dev/null 2>&1 || note="task $dtask is still open"
+      elif ! awk -F'\t' '$2=="done"{f=1} END{exit !f}' "$devdir/tasks/$dtask/ledger.tsv"; then
+        note="task $dtask is still open; finish it with bin/ledger -t $dtask done"
+      fi
+    fi
+    rm -rf -- "$rec" || close_fail "could not remove record $rec"
+    [ -z "$note" ] || echo "desk: $note"
+    echo "closed $name (branch $branch kept)"
+    exit 0
+    ;;
+
+  notify)
+    [ $# -eq 1 ] || die "notify: usage: desk notify <name>"
+    name=$1
+    valid_name "$name" || die "notify: bad desk name '$name'"
+    dhome=$(desk_home) || die "notify: HOME or DEVKIT_DESK_HOME is not set"
+    rec="$dhome/$name"
+    [ -d "$rec" ] || exit 0
+    [ "$(rf "$rec" quiet)" = 1 ] && exit 0
+    payload=$(cat)
+    parsed=$(printf '%s' "$payload" | jsonq notify) || parsed=
+    [ -n "$parsed" ] || exit 0
+    type=${parsed%%$'\t'*}; msg=${parsed#*$'\t'}
+    backend=$(rf "$rec" backend); [ -n "$backend" ] || backend=rex
+    . "$here/view" || exit 0
+    VIEW_BE=$backend
+    body=$(clean_text "${msg:-$type}" 300)
+    view_notify "desk $name needs you" "$body" request || :
+    exit 0
+    ;;
+
+  reopen)
+    name= fresh=0
+    while [ $# -gt 0 ]; do
+      case $1 in --fresh) fresh=1; shift;; -*) die "reopen: unknown option '$1'";; *) [ -z "$name" ] || die "reopen: unexpected argument '$1'"; name=$1; shift;; esac
+    done
+    [ -n "$name" ] || die "reopen: needs a desk name"
+    valid_name "$name" || die "reopen: name '$name' must match [a-z][a-z0-9-]{0,30}"
+    dhome=$(desk_home) || { echo "desk: reopen: HOME or DEVKIT_DESK_HOME is not set" >&2; exit 1; }
+    desk_lock_acquire "$dhome" "$name" || die "reopen: could not lock desk '$name'"
+    trap 'wt_lock_release' EXIT
+    load_record reopen "$name"
+    [ "$backend" = rex ] || [ "$backend" = herdr ] || { echo "desk: reopen $name: unsupported backend '$backend'; record kept at $rec" >&2; exit 1; }
+    [ -n "$wt" ] && [ -d "$wt" ] || { echo "desk: reopen $name: worktree $wt is missing; nothing to reopen" >&2; exit 1; }
+    live=$(live_in_folder "$wt") || live=
+    if [ -n "$live" ]; then
+      lname= lpid= lstatus=
+      IFS='|' read -r lname lpid lstatus <<< "$live"
+      where="$wt"; [ -z "$ws" ] || where="$where (workspace $ws)"
+      echo "desk: reopen $name: a session${lname:+ $lname}${lpid:+, pid $lpid} is already live in $where; nothing recreated; use bin/desk list to see it" >&2
+      exit 1
+    fi
+    settings="$rec/settings.json"
+    [ -f "$settings" ] || write_settings "$settings" "$name" || reopen_fail "could not write desk settings $settings"
+    # shellcheck source=/dev/null
+    . "$here/view" || reopen_fail "cannot load view driver; record kept at $rec"
+    VIEW_BE=$backend; VIEW_RUN_DIR="$rec"
+    # an old workspace is closed only while it still belongs to this desk; gone or foreign is left untouched
+    if [ -n "$ws" ]; then
+      VIEW_BE=$backend view_ws_owns "$ws" "$name" 2>/dev/null; ownrc=$?
+      if [ "$ownrc" -eq 0 ]; then view_ws_close "$ws" || reopen_fail "could not close old workspace $ws; record kept at $rec"
+      elif [ "$ownrc" -eq 1 ]; then :
+      else reopen_fail "could not check old workspace $ws ownership in $backend; record kept at $rec; check $backend and retry"
+      fi
+    fi
+    ws_open_record "$rec" "$name" "$wt" "$devdir" "$backend" || reopen_fail "workspace open failed: ${VIEW_ERR:-unknown}"
+    if [ "$fresh" = 1 ]; then
+      statefile="$devdir/tasks/$task/state.md"
+      [ -n "$task" ] || statefile="$wt/state.md"
+      launch=$(desk_instructions "$name" "$devdir")
+      launch="$launch"$'\n\n'"resume this desk from its state notes at $statefile; read that file first and continue where the previous session stopped."
+      [ -z "$goal" ] || launch="$launch"$'\n\n'"$goal"
+      desk_start reopen "$name" "$mode" "$settings" "" "$launch"
+    else
+      desk_start reopen "$name" "$mode" "$settings" --continue
+    fi
+    print_desk "$name" reopened "$mode" "$repo" "$wt" "$branch" "" "$vws"
+    exit 0
+    ;;
+
+  help|-h|--help) usage;;
+  '') usage;;
+  *) die "unknown command '$cmd'";;
+esac

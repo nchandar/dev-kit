@@ -24,7 +24,7 @@ One line: skills, small bash tools and a shared library that make any agent CLI 
 | Entry rules | `AGENTS.md` (routes and always-rules, max 6144 B), `CLAUDE.md` | Main agent, every session |
 | Skills | `skills/dev-*/SKILL.md`: twelve skills: an entry point (dev-mode), eight routes, each a checklist, and three formal-verification support skills (dev-formal-verification-skill, dev-create-formal-verification-skill, dev-maintain-formal-verification-skill; explicit-only, not routes) | Main agent, one per task |
 | Library | `library/`: principles, core, deep, recipes | Main agent or workers, on demand |
-| Tools | `bin/`: ledger, state, reconcile, spawn, run, learn, setup, chart-svg, diagram, lint-budget, mutate, prove, pick, land, check-doc, settings, abba, always-on | Agents run them; people can too |
+| Tools | `bin/`: ledger, state, reconcile, spawn, desk, usage, run, learn, setup, chart-svg, diagram, lint-budget, mutate, prove, pick, land, check-doc, settings, abba, always-on | Agents run them; people can too |
 | Per-task files | `.devkit/tasks/<id>/` in the project repo, git-ignored | Agents resuming or reviewing a task |
 | Learning inbox | `~/.agents/learnings/` (local, outside any repo) | `learn`, then the dev-learn skill |
 | Install links | `install.sh` symlinks into each CLI's skills folder | The CLIs |
@@ -148,6 +148,8 @@ Defaults live in `bin/defaults` (an env var of the same name overrides it); `tes
 | `DEVKIT_TIMEOUT` | 7200 s | 0 disables; hung worker is TERMed, then KILLed |
 | `DEVKIT_STOP_TIMEOUT` | 10 s | Cap on `opencode session delete` at worker exit (at least 1; TERM, then KILL) |
 | `DEVKIT_SAFE` | unset | Restricted permissions instead of skipping them |
+| `DEVKIT_DESK` | unset | Desk name inside a desk, inherited by its helpers; `bin/spawn` records it in `run/<id>.desk`, prefixes herdr helper names and targets the desk's workspace. Unset for the desk lead itself |
+| `DEVKIT_DESK_HOME` | ~/.config/dev-kit/desks | Where `bin/desk` keeps per-desk records (tests use a scratch dir) |
 | `DEVKIT_DRYRUN` | unset | Print the CLI command and exit |
 | `DEVKIT_VIEW` | herdr | View backend: `herdr`, `rex`, `auto` (Rex inside a Rex pane, else herdr when it is up, else headless) or `off` (headless). A forced backend that is down exits 2. `DEVKIT_VIEW_KEEP=1` keeps a finished view (`--close-views` closes it); `DEVKIT_VIEW_NOTIFY=all` notifies on success |
 | `DEVKIT_VIEW_READY` | 60 | Seconds the Rex prompt gate waits for a working, idle or done agent before it refuses with `agent not ready`; a blocked dialog or still-starting TUI never gets a keystroke |
@@ -257,6 +259,12 @@ Cheap workers write most code, so scripts catch their mistakes and the main agen
 - `bin/settings show|get|role|is|set|asked|mark-asked|explain|check|detect|test`: roles, feature switches and `view` come from project, computer, then kit `settings.conf`; the first file with a key wins. Files are data, never sourced; malformed lines warn with file:line and are ignored; a `#` after a space or tab starts an inline comment, and `set` keeps it; an existing unreadable file or folder is named as an error (`check` exits 1, other loads and `set` exit 2). With `HOME` empty or unset there is no computer file and `set --computer` exits 2. `explain` prints the kit comment block above a key; `check` exits 1 naming file:line for unknown key, bad value, duplicate key, a kit feature with no comment block, or both review1 and review2 on the same cli and model as build; it warns with exit 0 when a role in force names a CLI not installed here, naming the job, the file and `/dev-setup`. `set` writes through a symlinked settings file and keeps the link and file mode; it locks the resolved target (dead owner takeover, 10 s wait then exit 2 naming the lock, signals clean lock and temp) and a project write adds `.devkit/` to the repo's local git exclude like `ledger start`. `set --computer` and `set --kit` refuse `feature.always-on on` with exit 2; `always-on = on` in either file counts as off with a warning. `detect` is read-only: one line per CLI (installed or not, version, models listed one per indented line or "cannot list models; name one and test it") with a 20 s limit per CLI, CLI output stripped of control and escape characters, ending with the computer file path and whether it exists. `test [<cli>[:<model>]]` makes one tiny headless call ("Reply with the single word ok") from an empty temp folder with stdin closed, 90 s limit and process group killed, passes only when a line of the answer, without surrounding punctuation and spaces, is exactly `ok` in any case (ANSI colours allowed), and prints `ok` or `FAIL` plus the first error line stripped of control and escape characters (exit 0 pass, 1 fail, 2 usage or CLI not installed); with no argument it tests each distinct choice in force once.
 - `bin/always-on run` works through a task's `plan.json` alone. It refuses unless the project turned `always-on` on with a run limit, `GOALS.md` is valid and the branch is not main. It only commits locally; `always-on stop` ends it after the current slice.
 
+### 3.15 desks and usage (`bin/desk`, `bin/usage`)
+
+- `bin/desk open <name> [--repo PATH] [--mode MODE] [--quiet] [--brief FILE | --prompt TEXT]`: a long-lived Claude lead (claude only) in its own Rex session or herdr workspace, worktree `<repo>/.devkit/desks/<name>` on branch `desk/<name>`, and its own dev-kit task in the repo's main `.devkit`; `claude -n <name>` runs at depth 0 with a Notification hook. Records live in `${DEVKIT_DESK_HOME:-~/.config/dev-kit/desks}/<name>/`.
+- `bin/desk list [--json]` joins records with `claude agents --json` on the worktree folder, ordered needs-you, working, idle, gone. A desk whose workspace exists and is its own but has no claude session in its folder is `needs-you` with question `open the workspace: claude is not running or is asking something` (never answered by `desk`); `gone` means no workspace. With `feature.usage = on` it shows context length through `bin/usage session` and JSON has `context` and `context_length`; off it has neither and never calls `bin/usage`. `bin/desk close <name> [--discard] [--force]` refuses live or unreviewed helpers, uncommitted changes, ignored non-build files and unmerged commits; `--force` saves uncommitted work to `refs/devkit/desks/<name>` first; it keeps branch `desk/<name>` and closes only a workspace labelled for the desk. `bin/desk reopen <name> [--fresh]` resumes with `claude --continue` or starts from `state.md`. `bin/desk notify <name>` is the Notification hook; `--quiet` silences it. Guide: [docs/desks.md](docs/desks.md).
+- `bin/usage [-t task] [--json]`, `roles`, `session <jsonl|id>`, `snap <task> <id> <cli> [session-id]`: tokens, context, wall time and outcome per worker, role and model, or session from Claude transcripts, opencode exports and ledger rows; missing values are `unknown`. Works by hand whether `feature.usage` is on or off. With `feature.usage = on` `bin/spawn` snapshots to `run/<id>.usage` at worker exit before an opencode session delete; off runs no snapshot and deletes the session as before. Kit default is off (`settings.conf`).
+
 ## 4. Data model
 
 ```
@@ -274,6 +282,8 @@ Cheap workers write most code, so scripts catch their mistakes and the main agen
     run/<wid>.status           running|done|failed|timeout|violation (spawn)
     run/<wid>.claim/           live spawn of this id: pid, start, wpid (spawn)
     run/<wid>.checklist        n/m closed items of the worker checklist, or missing (spawn)
+    run/<wid>.desk             desk name that spawned this worker (spawn); absent otherwise
+    run/<wid>.usage            usage snapshot saved at worker exit when feature.usage is on (spawn via bin/usage)
     runs/NNN.log, wt/<wid>/    command logs (run), worker worktrees (spawn)
 ```
 

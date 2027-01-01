@@ -382,4 +382,44 @@ ok "a command link into another worktree of this repo counts as linked" 'printf 
 rm "$t/wh/.claude/commands/dev-setup.md"; ln -s /tmp/elsewhere.md "$t/wh/.claude/commands/dev-setup.md"
 wout=$(HOME="$t/wh" PATH="$t/wbin:/usr/bin:/bin" "$t/k2/bin/setup" --check 2>&1)
 ok "a command link to somewhere else is still missing" 'printf "%s\n" "$wout" | grep -q "^missing  commands"'
+# --- several opencode on PATH: warn only when reported versions differ, naming paths and versions, never fail
+multi="$t/bin-multi"; mkdir -p "$multi/a" "$multi/b"
+for f in "$fb"/*; do case ${f##*/} in opencode) ;; *) ln -s "$f" "$multi/${f##*/}";; esac; done
+fakeoc() { # file version
+  cat > "$1" <<EOF
+#!/bin/bash
+case "\${1:-}" in
+  --version) echo "$2";;
+  "service status") echo "http://127.0.0.1:49374";;
+  *) :;;
+esac
+EOF
+  chmod +x "$1"
+}
+fakeoc "$multi/a/opencode" "2.7.0"; fakeoc "$multi/b/opencode" "2.6.0"
+Hmulti="$t/home-multi"; copy_home "$H" "$Hmulti"; before_m=$(hash_tree "$Hmulti")
+run "$Hmulti" "$multi/a:$multi/b:$multi:$base_path" "$t/multi.out"; rc=$?
+ok "multi opencode: exits 0 and stays ready" '[ $rc -eq 0 ] && grep -qx "verdict: ready" "$t/multi.out"'
+ok "multi opencode: warns with both paths and versions" 'grep -q "^warn  opencode  " "$t/multi.out" && grep -qF "$multi/a/opencode" "$t/multi.out" && grep -qF "$multi/b/opencode" "$t/multi.out" && grep -q "2\\.7\\.0" "$t/multi.out" && grep -q "2\\.6\\.0" "$t/multi.out"'
+ok "multi opencode: check changes nothing in HOME" '[ "$before_m" = "$(hash_tree "$Hmulti")" ]'
+fakeoc "$multi/b/opencode" "2.7.0"
+run "$Hmulti" "$multi/a:$multi/b:$multi:$base_path" "$t/samever.out"; rc=$?
+ok "multi opencode: two binaries with the same version do not warn" '[ $rc -eq 0 ] && ! grep -q "^warn  opencode" "$t/samever.out"'
+# same binary behind two links: not a warning, and its version is read once
+same="$t/bin-samelink"; mkdir -p "$same/a" "$same/b"
+for f in "$multi"/*; do case ${f##*/} in a|b) ;; *) ln -s "$f" "$same/${f##*/}";; esac; done
+realoc="$same/real-opencode"; count="$t/samelink.count"; : > "$count"
+cat > "$realoc" <<EOF
+#!/bin/bash
+case "\${1:-}" in
+  --version) echo "2.7.0"; echo x >> "$count";;
+  "service status") echo "http://127.0.0.1:49374";;
+  *) :;;
+esac
+EOF
+chmod +x "$realoc"
+ln -s ../real-opencode "$same/a/opencode"; ln -s ../real-opencode "$same/b/opencode"
+run "$Hmulti" "$same/a:$same/b:$same:$base_path" "$t/samelink.out"; rc=$?
+ok "same binary via two links: no warning and one version probe" '[ $rc -eq 0 ] && ! grep -q "^warn  opencode" "$t/samelink.out" && [ "$(wc -l < "$count" 2>/dev/null | tr -d " ")" = 1 ]'
+
 echo "$pass passed, $fail failed"; [ $fail -eq 0 ]

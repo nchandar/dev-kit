@@ -63,6 +63,30 @@ resolve_path() { # follow symlinks portably, then make the result absolute
   ( cd "$dir" 2>/dev/null && printf '%s/%s\n' "$(pwd -P)" "$(basename "$p")" )
 }
 
+opencode_versions() { # warn when two installs on PATH report different versions; links to one binary count once
+  local oldifs=$IFS d found real v rows= seen_real= seen_ver= nv=0 nl=$'\n'
+  IFS=:
+  set -f
+  for d in ${PATH:-}; do
+    IFS=$oldifs
+    [ -n "$d" ] || d=.
+    found=$d/opencode
+    [ -f "$found" ] && [ -x "$found" ] || continue
+    real=$(resolve_path "$found" 2>/dev/null) || real=
+    [ -n "$real" ] || real=$found
+    case "$nl$seen_real$nl" in *"$nl$real$nl"*) continue;; esac
+    seen_real="$seen_real$nl$real"
+    v=$(LC_ALL=C "$found" --version 2>/dev/null | head -n 1 | tr -d '\r')
+    [ -n "$v" ] || v=unknown
+    rows="$rows${rows:+; }$found $v"
+    case "$nl$seen_ver$nl" in *"$nl$v$nl"*) ;; *) seen_ver="$seen_ver$nl$v"; nv=$((10#$nv+1));; esac
+  done
+  set +f
+  IFS=$oldifs
+  [ "$nv" -le 1 ] || say warn opencode "multiple versions on PATH: $rows"
+  return 0
+}
+
 pkg_version() { # tlachart's version lives in its package.json, not a --version flag
   p=$(resolve_path "$1") || return 1
   [ -n "$p" ] || return 1
@@ -373,6 +397,7 @@ else
   else say optional todo "off (set experimental.todo true, then opencode service restart)"; fi
   if opencode service status 2>&1 | grep -q '^http'; then ok_line service up
   else say optional service "down (run opencode service start once)"; fi
+  opencode_versions
 fi
 
 sync_check_all

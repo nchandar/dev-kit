@@ -16,6 +16,9 @@ Open the host todo list (todowrite, TodoWrite or TaskCreate, whichever exists; e
 - A long task nobody watches: also follow library/deep/overnight.
 - Not for small edits, or a step whose result you need in context to decide the next one.
 
+## Swarm
+When `feature.swarm` is on, fan work out without asking: scouts by question, builders by independent slice (`@build`), two blind builders for risky slices, reviewers and hunters on the diff. Start them a few seconds apart. Off: one worker at a time.
+
 **You own:** delegated work and the decision to accept or reject each handoff.
 
 **Reads:** always library/principles (step 0), library/state. For a long task nobody watches: library/deep/overnight.
@@ -38,6 +41,9 @@ Any CLI can be the main agent and any CLI the worker; it is always the same bash
 |---|---|
 | "open a codex instance and run X" | `bin/spawn --prompt "X" <id> codex` |
 | "have opencode review this diff" | scout brief naming the diff command, then `bin/spawn --shape scout <id> opencode <brief>` |
+| "open a desk for X" | `bin/desk open <name> --prompt "X"` |
+| "what's at the desks" | `bin/desk list` |
+| "close the X desk" | `bin/desk close X` |
 | "run these two in parallel on claude and codex" | two spawns, each as its own background command (within the worker cap) |
 | "use model M for this" | add `--model <name>` (name as that CLI expects it) |
 | "always use model M for reviews", "turn X on" | `bin/settings set [--computer] role.review1 <cli>:<model>`, `bin/settings set feature.X on` |

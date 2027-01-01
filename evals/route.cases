@@ -29,3 +29,5 @@ dev-research	Compare two queue libraries and implement the winner
 dev-eval	Did my change to the debug skill make the agent better? Compare the old and new version
 dev-eval	Test whether the new grill wording gets better answers from the agent
 dev-eval	Run a blind comparison of two versions of this prompt and tell me which to keep
+none	open a desk for the login bug
+none	open a desk for the stuck deploy

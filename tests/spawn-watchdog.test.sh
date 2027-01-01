@@ -85,6 +85,9 @@ true
 H
 cat > "$hs/opencode" <<'O'
 #!/usr/bin/env bash
+if [ "$1 $2" = "session export" ]; then # spawn deletes a session only after its usage was saved
+  echo '{"info":{"tokens":{"input":1,"output":1,"cache":{"read":0,"write":0}}},"messages":[]}'
+fi
 if [ "$1 $2" = "session delete" ]; then
   echo $$ > "$FAKE_DEL_PID"
   while [ -e "$FAKE_DEL_HOLD" ]; do sleep 0.1; done # sleep-ok: bounded by the test, which removes the hold

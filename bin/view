@@ -17,6 +17,11 @@
 #   view_close <tab>                           closes the view
 #   view_notify <title> <body> <sound>         desktop notification
 #   view_cache_state                           rc 0 when a state read may be reused within one poll cycle
+#   view_ws_open <name> <cwd> [K=V...]         a new workspace of its own (Rex session, herdr workspace), never focused;
+#     sets vws, vtab, vpane and VIEW_ERR; start and prompt then work on vpane as after view_open
+#   view_ws_owns <ws> <name>                   rc 0 only while workspace <ws> still exists under the label <name>
+#   view_ws_close <ws>                         closes the workspace and everything in it
+#   view_question <name> <pane>                prints the question a person must answer, or nothing
 view_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd) || return 2
 . "$view_dir/view-herdr" || return 2
 . "$view_dir/view-headless" || return 2
@@ -81,4 +86,8 @@ view_read() { "view_${VIEW_BE}_read" "$@"; }
 # close with the backend that opened it: an explicit backend arg, else VIEW_BE, else herdr for an old .tab with no .be
 view_close() { local tab=${1:-} be=${2:-${VIEW_BE:-herdr}}; "view_${be}_close" "$tab"; }
 view_notify() { "view_${VIEW_BE}_notify" "$@"; }
+view_ws_open() { "view_${VIEW_BE}_ws_open" "$@"; }
+view_ws_owns() { "view_${VIEW_BE}_ws_owns" "$@"; }
+view_ws_close() { "view_${VIEW_BE}_ws_close" "$@"; }
+view_question() { "view_${VIEW_BE}_question" "$@"; }
 view_cache_state() { "view_${VIEW_BE}_cache_state"; } # rc 0: one state read may serve a whole poll cycle (a backend where each read costs a process)
