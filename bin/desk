@@ -29,7 +29,6 @@ rf() { # record file -> value (empty when absent), read without starting a progr
   local v=
   [ -f "$1/$2" ] || return 0
   { IFS= read -r -d '' v < "$1/$2"; } 2>/dev/null
-  while [[ $v == *$'\n' ]]; do v=${v%$'\n'}; done
   printf '%s' "$v"
 }
 wf() { printf '%s\n' "$3" > "$1/$2"; }
