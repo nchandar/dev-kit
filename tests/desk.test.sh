@@ -510,6 +510,16 @@ s0=$(perl -MTime::HiRes=time -e 'printf "%d", time*1000')
 out=$("$desk" list); rc=$?
 s1=$(perl -MTime::HiRes=time -e 'printf "%d", time*1000')
 ok "list: 5 desks with context tokens stay under 1 s" '[ $rc -eq 0 ] && [ "$(printf "%s\n" "$out" | grep -c "context=45k")" -eq 5 ] && [ $((s1-s0)) -lt 1000 ]'
+# slow Intel CI broke the bound above: plain record fields must not start a program each
+shim="$t/shim"; mkdir -p "$shim"
+for c in tr cut cat; do
+  printf '#!/bin/sh\necho %s >> "%s"\nexec %s "$@"\n' "$c" "$t/shim.log" "$(command -v $c)" > "$shim/$c"; chmod +x "$shim/$c"
+done
+: > "$t/shim.log"; PATH="$shim:$PATH" "$desk" list > /dev/null; one=$(wc -l < "$t/shim.log" | tr -d ' ')
+ok "list: 5 desks start fewer than 20 tr/cut/cat processes" '[ "$one" -lt 20 ]'
+printf 'a|b\tc\033[31m %0300d\n' 0 > "$DEVKIT_DESK_HOME/d1/goal"
+out=$("$desk" list | grep " d1 "); g=${out#*goal=}; g=${g%%  last=*}
+ok "list: a dirty, long goal is still cleaned and cut to 200" 'case $g in "a b c[31m 0"*) [ ${#g} -le 200 ] ;; *) false ;; esac'
 no_agents
 
 # --- empty HOME is an explicit error, never /.config

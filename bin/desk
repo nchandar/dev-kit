@@ -25,12 +25,24 @@ desk_lock_acquire() { # <dhome> <name>: one lock per desk, held across open, clo
   mkdir -p "$1" || return 1
   wt_lock_acquire "$1/.$2.lock"
 }
-rf() { # record file -> value (empty when absent)
-  [ -f "$1/$2" ] && cat "$1/$2" 2>/dev/null
-  return 0
+rf() { # record file -> value (empty when absent), read without starting a program
+  local v=
+  [ -f "$1/$2" ] || return 0
+  { IFS= read -r -d '' v < "$1/$2"; } 2>/dev/null
+  while [[ $v == *$'\n' ]]; do v=${v%$'\n'}; done
+  printf '%s' "$v"
 }
 wf() { printf '%s\n' "$3" > "$1/$2"; }
 clean_text() { # one line, no terminal controls (C0, DEL, UTF-8 C1) or internal field separator, bounded
+  local v=${1:-} n=${2:-400} LC_ALL_WAS=${LC_ALL-}
+  # a clean short value starts no program: desk list cleans a dozen fields per desk
+  LC_ALL=C
+  case $v in
+    *[[:cntrl:]]*|*'|'*|*$'\302'*) ;;
+    *) if [ -n "$LC_ALL_WAS" ]; then LC_ALL=$LC_ALL_WAS; else unset LC_ALL; fi
+       [ "${#v}" -gt "$n" ] || { printf '%s' "$v"; return 0; } ;;
+  esac
+  if [ -n "$LC_ALL_WAS" ]; then LC_ALL=$LC_ALL_WAS; else unset LC_ALL; fi
   printf '%s' "${1:-}" | tr '\n\r\t|' '    ' | LC_ALL=C sed $'s/\302[\200-\237]//g' | tr -d '\000-\010\013-\037\177' | cut -c1-"${2:-400}"
 }
 real_path() { (cd "$1" 2>/dev/null && pwd -P) || printf '%s' "$1"; }
