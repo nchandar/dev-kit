@@ -52,7 +52,7 @@ Recover work saved by `close --force` (the ref is the latest snapshot; each snap
 |---|---|---|
 | Per worker in a task | `bin/usage [-t <task>] [--json]` | Claude transcript plus subagents, opencode export, or saved `run/<id>.usage`; spawn and accept ledger rows |
 | Per role and model | `bin/usage roles [-t <task>] [--json]` | Same sources, grouped by role and model; adds `workers`, `accepted`, `total_tokens`, `tokens_per_accepted` |
-| A desk or other session | `bin/usage session <jsonl\|id> [--json]` | Claude transcript path or session id, or an opencode `ses_*` id |
+| A desk or other session | `bin/usage session <jsonl\|id> [--json]`; `bin/usage session --batch [--json]` reads one target per line on stdin | Claude transcript path or session id, or an opencode `ses_*` id; batch prints `<label>\t<cli>\t<last_context>` per line |
 | Save a snapshot now | `bin/usage snap <task> <id> <cli> [session-id]` | Same sources; writes `<task>/run/<id>.usage` |
 
 `bin/usage` run by hand works whether `feature.usage` is on or off. `bin/spawn` writes snapshots only when it is on; `bin/desk list` shows context only when it is on.

@@ -7,7 +7,7 @@ OPENCODE_EXPORT_TIMEOUT = 5 # under spawn's 6 s opencode snapshot cap, so a slow
 COUNT_FIELDS = ("turns", "fresh_input", "cache_write", "cache_read", "output", "peak_context", "last_context")
 WORKER_COLS = ("id", "cli", "model", "role", "turns", "fresh_input", "cache_write", "cache_read", "output", "peak_context", "last_context", "cache_hit", "wall_seconds", "outcome", "skipped")
 ROLE_COLS = ("role", "model", "workers", "accepted", "turns", "fresh_input", "cache_write", "cache_read", "output", "total_tokens", "tokens_per_accepted")
-HELP = "usage: usage snap <task> <id> <cli> [session-id]\n       usage [-t task] [--json]\n       usage roles [-t task] [--json]\n       usage session <jsonl|id> [--json]\n"
+HELP = "usage: usage snap <task> <id> <cli> [session-id]\n       usage [-t task] [--json]\n       usage roles [-t task] [--json]\n       usage session <jsonl|id> [--json]\n       usage session --batch [--json]  (one <jsonl|id> per line on stdin)\n"
 def run(argv, timeout=30):
     try: p = subprocess.run(argv, capture_output=True, timeout=timeout)
     except Exception: return None
@@ -395,23 +395,44 @@ def session_record(label, cli, data):
 def emit_session(rec, as_json):
     if as_json: print(json.dumps(rec, indent=2, sort_keys=True)); return
     print_table([dict(rec, id=rec["session"], role=UNKNOWN, wall_seconds=UNKNOWN, outcome=UNKNOWN)])
-def cmd_session(arg, as_json):
-    cli = "claude"
+def session_for_target(arg):
     if os.path.isfile(arg):
         path = arg; label = os.path.basename(arg)
         if label.endswith(".jsonl"): label = label[:-6]
-    elif arg.startswith("ses_"):
+        return label, "claude", claude_data_for_paths(path)
+    if arg.startswith("ses_"):
         txt = run(["opencode", "session", "export", arg], timeout=OPENCODE_EXPORT_TIMEOUT)
-        if txt is None: return err("usage: session '%s' could not be exported" % arg, 2)
-        emit_session(session_record(arg, "opencode", parse_opencode_export(txt)), as_json)
+        if txt is None: return None
+        return arg, "opencode", parse_opencode_export(txt)
+    root = os.path.join(home_dir(), ".claude", "projects")
+    matches = sorted(glob.glob(os.path.join(root, "*", arg + ".jsonl")))
+    if not matches: matches = sorted(glob.glob(os.path.join(root, "*", arg)))
+    if not matches: return None
+    path = matches[0]; label = arg[:-6] if arg.endswith(".jsonl") else arg
+    return label, "claude", claude_data_for_paths(path)
+def cmd_session(arg, as_json):
+    res = session_for_target(arg)
+    if res is None:
+        if arg.startswith("ses_"): return err("usage: session '%s' could not be exported" % arg, 2)
+        return err("usage: session '%s' not found" % arg, 2)
+    label, cli, data = res
+    emit_session(session_record(label, cli, data), as_json)
+    return 0
+def cmd_session_batch(targets, as_json):
+    recs = []
+    for arg in targets:
+        res = session_for_target(arg)
+        if res is None:
+            rec = session_record(clean_text(arg), UNKNOWN, {})
+        else:
+            label, cli, data = res
+            rec = session_record(clean_text(label), cli, data)
+        recs.append(rec)
+    if as_json:
+        print(json.dumps(recs, indent=2, sort_keys=True))
         return 0
-    else:
-        root = os.path.join(home_dir(), ".claude", "projects")
-        matches = sorted(glob.glob(os.path.join(root, "*", arg + ".jsonl")))
-        if not matches: matches = sorted(glob.glob(os.path.join(root, "*", arg)))
-        if not matches: return err("usage: session '%s' not found" % arg, 2)
-        path = matches[0]; label = arg[:-6] if arg.endswith(".jsonl") else arg
-    emit_session(session_record(label, cli, claude_data_for_paths(path)), as_json)
+    for rec in recs:
+        print("\t".join(clean_text(str(x)) for x in (rec["session"], rec["cli"], fmt_cell("last_context", rec.get("last_context", UNKNOWN)))))
     return 0
 # --- table and json output ---
 CTL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
@@ -476,10 +497,11 @@ def resolve_task(task):
     if td is None or not os.path.isdir(td): return None, None, err("usage: unknown task '%s'" % task)
     return task, td, 0
 def main(argv):
-    args, as_json, task, clean, i = list(argv), False, None, [], 0
+    args, as_json, batch, task, clean, i = list(argv), False, False, None, [], 0
     while i < len(args):
         a = args[i]
         if a == "--json": as_json = True; i += 1
+        elif a == "--batch": batch = True; i += 1
         elif a in ("-t", "--task"):
             if i + 1 >= len(args): return err("usage: %s needs a task id" % a)
             task = args[i + 1]; i += 2
@@ -490,6 +512,10 @@ def main(argv):
         if len(clean) < 4 or len(clean) > 5: return err("usage: usage snap <task> <id> <cli> [session-id]")
         return cmd_snap(clean[1], clean[2], clean[3], clean[4] if len(clean) == 5 else None, as_json)
     if cmd == "session":
+        if batch:
+            if len(clean) != 1: return err("usage: usage session --batch [--json]")
+            targets = [ln[:-1] if ln.endswith("\r") else ln for ln in sys.stdin.read().split("\n")]
+            return cmd_session_batch([t for t in targets if t], as_json)
         if len(clean) != 2: return err("usage: usage session <jsonl|id> [--json]")
         return cmd_session(clean[1], as_json)
     if cmd == "roles":

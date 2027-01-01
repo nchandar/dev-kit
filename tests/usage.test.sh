@@ -187,6 +187,11 @@ out=$("$usage" session "$S1"); rc=$?
 ok "session table prints header and the session id" '[ $rc -eq 0 ] && printf %s "$out" | grep -q "turns" && printf %s "$out" | grep -q "$S1"'
 out=$("$usage" session ses_dk_tk_w2_1700000000 --json); rc=$?
 ok "session by opencode id exports tokens" '[ $rc -eq 0 ] && [ "$(printf %s "$out" | python3 -c "import json,sys; d=json.load(sys.stdin); print(d[\"cli\"], d[\"turns\"], d[\"fresh_input\"], d[\"cache_write\"], d[\"cache_read\"], d[\"output\"], d[\"peak_context\"])")" = "opencode 2 100 10 400 20 360" ]'
+# batch session: one process for many targets, one line each; a missing target is unknown, not a fatal error
+out=$(printf '%s\n%s\n%s\n%s\n' "$P/$S1.jsonl" "$S1" "ses_dk_tk_w2_1700000000" "no-such-session" | "$usage" session --batch); rc=$?
+ok "batch session prints label, cli and last_context per target and unknown for a missing one" '[ $rc -eq 0 ] && [ "$(printf "%s\n" "$out" | python3 -c "import sys; r=[l.split(chr(9)) for l in sys.stdin.read().splitlines()]; print(len(r), r[0][0], r[0][1], r[0][2], r[1][2], r[2][1], r[2][2], r[3][1], r[3][2])")" = "4 $S1 claude 322 322 opencode 360 unknown unknown" ]'
+out=$(printf '%s\n' "$S1" | "$usage" session --batch --json); rc=$?
+ok "batch session --json prints a JSON array in input order" '[ $rc -eq 0 ] && [ "$(printf %s "$out" | python3 -c "import json,sys; d=json.load(sys.stdin); print(len(d), d[0][\"session\"], d[0][\"last_context\"])")" = "1 $S1 322" ]'
 
 # --- codex: unknown unless files carry counts; broken files skipped and counted ---
 C="$DEVKIT_DIR/tasks/tc"; mkdir -p "$C/run"

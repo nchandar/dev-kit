@@ -31,18 +31,25 @@ rf() { # record file -> value (empty when absent), read without starting a progr
   { IFS= read -r -d '' v < "$1/$2"; } 2>/dev/null
   printf '%s' "$v"
 }
+rfv() { # <rec> <field>: sets RF like rf, without a command-substitution subshell
+  RF=
+  [ -f "$1/$2" ] || return 0
+  { IFS= read -r -d '' RF < "$1/$2"; } 2>/dev/null
+  while [[ $RF == *$'\n' ]]; do RF=${RF%$'\n'}; done
+  return 0
+}
 wf() { printf '%s\n' "$3" > "$1/$2"; }
-clean_text() { # one line, no terminal controls (C0, DEL, UTF-8 C1) or internal field separator, bounded
+clean_text() { # <value> [max]: sets CLEAN to one line, no terminal controls (C0, DEL, UTF-8 C1) or internal field separator, bounded
   local v=${1:-} n=${2:-400} LC_ALL_WAS=${LC_ALL-}
-  # a clean short value starts no program: desk list cleans a dozen fields per desk
+  # a clean short value starts no program and no subshell: desk list cleans a dozen fields per desk
   LC_ALL=C
   case $v in
     *[[:cntrl:]]*|*'|'*|*$'\302'*) ;;
     *) if [ -n "$LC_ALL_WAS" ]; then LC_ALL=$LC_ALL_WAS; else unset LC_ALL; fi
-       [ "${#v}" -gt "$n" ] || { printf '%s' "$v"; return 0; } ;;
+       [ "${#v}" -gt "$n" ] || { CLEAN=$v; return 0; } ;;
   esac
   if [ -n "$LC_ALL_WAS" ]; then LC_ALL=$LC_ALL_WAS; else unset LC_ALL; fi
-  printf '%s' "${1:-}" | tr '\n\r\t|' '    ' | LC_ALL=C sed $'s/\302[\200-\237]//g' | tr -d '\000-\010\013-\037\177' | cut -c1-"${2:-400}"
+  CLEAN=$(printf '%s' "${1:-}" | tr '\n\r\t|' '    ' | LC_ALL=C sed $'s/\302[\200-\237]//g' | tr -d '\000-\010\013-\037\177' | cut -c1-"${2:-400}")
 }
 real_path() { (cd "$1" 2>/dev/null && pwd -P) || printf '%s' "$1"; }
 is_registered_worktree() { # <repo> <wt>: true only when <wt> is listed as a worktree of <repo>
@@ -324,7 +331,7 @@ case $cmd in
     case $nlive in ''|0) ;; *) echo "desk: WARN $nlive live desks; consider closing one with bin/desk close <name>" >&2;; esac
     wt="$REPO/.devkit/desks/$name"
     branch="desk/$name"
-    goal=$(clean_text "$(printf '%s\n' "$prompt_text" | awk 'NF{print; exit}')" 200)
+    clean_text "$(printf '%s\n' "$prompt_text" | awk 'NF{print; exit}')" 200; goal=$CLEAN
     for kv in "created=$(date +%s)" "repo=$REPO" "devkit_dir=$DEVDIR" "worktree=$wt" "branch=$branch" \
       "mode=$mode" "quiet=$quiet" "goal=$goal" "backend=$BACKEND"; do
       wf "$rec" "${kv%%=*}" "${kv#*=}" || die "open: cannot write record $rec"
@@ -355,13 +362,13 @@ case $cmd in
     dhome=$(desk_home) || die "list: HOME or DEVKIT_DESK_HOME is not set"
     td=$(mktemp -d) || { echo "desk: list: cannot create a scratch dir" >&2; exit 1; }
     trap 'rm -rf "$td"' EXIT
-    fmt_context() { # tokens -> short form like 45k; anything unreadable stays unknown
+    fmt_context() { # tokens -> sets CTX_FMT to a short form like 45k; anything unreadable stays unknown
       local n=${1:-}
-      case $n in ''|*[!0-9]*) printf 'unknown'; return 0;; esac
+      case $n in ''|*[!0-9]*) CTX_FMT=unknown; return 0;; esac
       n=$((10#$n))
-      if [ "$n" -lt 1000 ]; then printf '%s' "$n"
-      elif [ "$n" -lt 1000000 ]; then printf '%sk' $(( (10#$n + 500) / 1000 ))
-      else printf '%sM' $(( (10#$n + 500000) / 1000000 )); fi
+      if [ "$n" -lt 1000 ]; then CTX_FMT=$n
+      elif [ "$n" -lt 1000000 ]; then CTX_FMT="$(( (10#$n + 500) / 1000 ))k"
+      else CTX_FMT="$(( (10#$n + 500000) / 1000000 ))M"; fi
     }
     latest_transcript() { # <worktree>: newest Claude transcript in that folder's project dir
       local wt=$1 proj
@@ -371,19 +378,31 @@ case $cmd in
     }
     agents_json | jsonq agents > "$td/agents.tsv"
     . "$here/view" || { echo "desk: list: cannot load view driver" >&2; exit 1; }
-    : > "$td/desks.tsv"; : > "$td/helpers.tsv"
+    : > "$td/helpers.tsv"; : > "$td/targets"; : > "$td/desks.tsv"
+    rows=(); target_n=0 list_pwd=$PWD
     now=$(date +%s)
     for rec in "$dhome"/*; do
       [ -d "$rec" ] || continue
       name=${rec##*/}
       valid_name "$name" || continue
-      repo=$(rf "$rec" repo); wt=$(rf "$rec" worktree); branch=$(rf "$rec" branch)
-      goal=$(rf "$rec" goal); backend=$(rf "$rec" backend); ws=$(rf "$rec" ws); pane=$(rf "$rec" pane)
-      task=$(rf "$rec" task); devdir=$(rf "$rec" devkit_dir); mode=$(rf "$rec" mode); created=$(rf "$rec" created)
+      rfv "$rec" repo; repo=$RF
+      rfv "$rec" worktree; wt=$RF
+      rfv "$rec" branch; branch=$RF
+      rfv "$rec" goal; goal=$RF
+      rfv "$rec" backend; backend=$RF
+      rfv "$rec" ws; ws=$RF
+      rfv "$rec" pane; pane=$RF
+      rfv "$rec" task; task=$RF
+      rfv "$rec" devkit_dir; devdir=$RF
+      rfv "$rec" mode; mode=$RF
+      rfv "$rec" created; created=$RF
       [ -n "$devdir" ] || devdir="$repo/.devkit"
-      # join on cwd == worktree, never on session id
+      # join on cwd == worktree, never on session id; physicalize without a subshell
       best=9 live_name= live_wait= live_status= live_session=
-      wt_cmp=$wt; [ -z "$wt" ] || [ ! -d "$wt" ] || wt_cmp=$(cd "$wt" 2>/dev/null && pwd -P)
+      wt_cmp=$wt
+      if [ -n "$wt" ] && [ -d "$wt" ]; then
+        if cd -P -- "$wt" 2>/dev/null; then wt_cmp=$PWD; cd -- "$list_pwd" 2>/dev/null || :; fi
+      fi
       while IFS='|' read -r acwd aname astatus awaiting apid asid; do
         [ -n "$wt_cmp" ] && [ "$acwd" = "$wt_cmp" ] || continue
         r=3
@@ -405,27 +424,30 @@ case $cmd in
       if [ "$status" != gone ] && [ -n "$pane" ] && [ -n "$ws" ] && [ -z "$question" ]; then
         [ "$backend" != rex ] || question=$(REX_SESSION=$ws VIEW_BE=rex view_question "$name" "$pane" 2>/dev/null) || :
         [ "$backend" != herdr ] || question=$(VIEW_BE=herdr view_question "$name" "$pane" 2>/dev/null) || :
-        question=$(clean_text "$question" 300)
+        clean_text "$question" 300; question=$CLEAN
         [ -z "$question" ] || { status=needs-you; rank=0; }
       fi
       helpers_text= blocked_ids=
-      while IFS='|' read -r hid tname running reviewed hp hstate label; do
-        [ -n "$hid" ] || continue
-        printf '%s|%s|%s|%s|%s|%s|%s\n' "$name" "$hid" "$tname" "$running" "$reviewed" "$hstate" "$label" >> "$td/helpers.tsv"
-        [ -z "$label" ] || helpers_text="${helpers_text:+$helpers_text }$hid($label)"
-        [ -z "$label" ] || blocked_ids="${blocked_ids:+$blocked_ids,}$hid"
-      done < <(helper_rows "$devdir" "$name")
+      if [ -d "$devdir/tasks" ]; then
+        helper_rows "$devdir" "$name" > "$td/hrows"
+        while IFS='|' read -r hid tname running reviewed hp hstate label; do
+          [ -n "$hid" ] || continue
+          printf '%s|%s|%s|%s|%s|%s|%s\n' "$name" "$hid" "$tname" "$running" "$reviewed" "$hstate" "$label" >> "$td/helpers.tsv"
+          [ -z "$label" ] || helpers_text="${helpers_text:+$helpers_text }$hid($label)"
+          [ -z "$label" ] || blocked_ids="${blocked_ids:+$blocked_ids,}$hid"
+        done < "$td/hrows"
+      fi
       last=
       [ -z "$task" ] || [ ! -f "$devdir/tasks/$task/ledger.tsv" ] || last=$(awk -F'\t' 'NR>1 && $2!="prune"{ph=$2; dec=$3} END{if(ph!="") print ph ": " dec}' "$devdir/tasks/$task/ledger.tsv" 2>/dev/null)
-      last=$(clean_text "$last" 200)
-      # current context length from bin/usage session: live session id, else transcript found for the desk folder
-      ctx=
+      clean_text "$last" 200; last=$CLEAN
+      # current context length: collect targets now, ask bin/usage once for all desks after the loop
+      ctx_idx=0
       if [ "$usage_on" = 1 ]; then
-        ctx=unknown; ctx_src=$live_session
+        ctx_src=$live_session
         [ -n "$ctx_src" ] || ctx_src=$(latest_transcript "$wt_cmp")
         if [ -n "$ctx_src" ]; then
-          ctx_val=$("$here/usage" session "$ctx_src" --json 2>/dev/null | awk -F: '/"last_context"/{gsub(/[ ",]/,"",$2); print $2; exit}')
-          ctx=$(fmt_context "${ctx_val:-}")
+          printf '%s\n' "$ctx_src" >> "$td/targets"
+          target_n=$((10#$target_n + 1)); ctx_idx=$target_n
         fi
       fi
       case $created in ''|*[!0-9]*) created=0;; esac
@@ -434,12 +456,36 @@ case $cmd in
       elif [ "$age_s" -lt 3600 ]; then age="$((10#$age_s/60))m"
       elif [ "$age_s" -lt 86400 ]; then age="$((10#$age_s/3600))h"
       else age="$((10#$age_s/86400))d"; fi
-      goal=$(clean_text "$goal" 200); repo=$(clean_text "$repo" 300); wt=$(clean_text "$wt" 300)
-      branch=$(clean_text "$branch" 100); live_name=$(clean_text "$live_name" 100); live_wait=$(clean_text "$live_wait" 100)
-      task=$(clean_text "$task" 100); mode=$(clean_text "$mode" 60); helpers_text=$(clean_text "$helpers_text" 250)
-      blocked_ids=$(clean_text "$blocked_ids" 250)
-      printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' \
-        "$rank" "$name" "$status" "$goal" "$repo" "$wt" "$branch" "$age" "$age_s" "$live_name" "$question" "$live_wait" "$last" "$task" "$mode" "$helpers_text" "$blocked_ids" "$ctx" >> "$td/desks.tsv"
+      clean_text "$goal" 200; goal=$CLEAN
+      clean_text "$repo" 300; repo=$CLEAN
+      clean_text "$wt" 300; wt=$CLEAN
+      clean_text "$branch" 100; branch=$CLEAN
+      clean_text "$live_name" 100; live_name=$CLEAN
+      clean_text "$live_wait" 100; live_wait=$CLEAN
+      clean_text "$task" 100; task=$CLEAN
+      clean_text "$mode" 60; mode=$CLEAN
+      clean_text "$helpers_text" 250; helpers_text=$CLEAN
+      clean_text "$blocked_ids" 250; blocked_ids=$CLEAN
+      rows+=("$rank|$name|$status|$goal|$repo|$wt|$branch|$age|$age_s|$live_name|$question|$live_wait|$last|$task|$mode|$helpers_text|$blocked_ids|@$ctx_idx")
+    done
+    ctx_vals=()
+    if [ "$usage_on" = 1 ] && [ -s "$td/targets" ]; then
+      "$here/usage" session --batch < "$td/targets" > "$td/ctx.tsv" 2>/dev/null || :
+      while IFS=$'\t' read -r _ctx_label _ctx_cli ctx_val; do ctx_vals+=("$ctx_val"); done < "$td/ctx.tsv"
+    fi
+    : > "$td/desks.tsv"
+    for row in ${rows[@]+"${rows[@]}"}; do
+      idx=${row##*|@}; row=${row%|@*}
+      ctx=
+      if [ "$usage_on" = 1 ]; then
+        if [ "$idx" = 0 ]; then ctx=unknown
+        else
+          ctx_val=${ctx_vals[$((10#$idx - 1))]:-}
+          fmt_context "${ctx_val:-}"
+          ctx=$CTX_FMT
+        fi
+      fi
+      printf '%s|%s\n' "$row" "$ctx" >> "$td/desks.tsv"
     done
     LC_ALL=C sort -t '|' -k1,1n -k2,2 "$td/desks.tsv" > "$td/sorted.tsv"
     if [ "$json" = 1 ]; then
@@ -586,7 +632,7 @@ case $cmd in
     backend=$(rf "$rec" backend); [ -n "$backend" ] || backend=rex
     . "$here/view" || exit 0
     VIEW_BE=$backend
-    body=$(clean_text "${msg:-$type}" 300)
+    clean_text "${msg:-$type}" 300; body=$CLEAN
     view_notify "desk $name needs you" "$body" request || :
     exit 0
     ;;
